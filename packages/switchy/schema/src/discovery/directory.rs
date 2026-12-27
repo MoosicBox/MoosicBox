@@ -142,6 +142,13 @@ impl Migration<'static> for FileMigration {
         Ok(())
     }
 
+    fn is_transactional(&self) -> bool {
+        [&self.up_sql, &self.down_sql]
+            .into_iter()
+            .flatten()
+            .all(|x| super::is_transactional_sql(x))
+    }
+
     async fn up_checksum(&self) -> Result<bytes::Bytes> {
         let mut hasher = Sha256::new();
         match &self.up_sql {

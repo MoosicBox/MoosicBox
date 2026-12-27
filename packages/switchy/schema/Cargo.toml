@@ -23,8 +23,11 @@ hex                  = { workspace = true }
 log                  = { workspace = true }
 moosicbox_json_utils = { workspace = true, features = ["database"] }
 sha2                 = { workspace = true }
-switchy_async        = { workspace = true, features = ["sync", "time"] }
+# `native` is only the floor, for the clock of the lock: the simulator, Tokio or an
+# injected runtime are used where they're enabled.
+switchy_async        = { workspace = true, features = ["native", "sync", "time"] }
 switchy_database     = { workspace = true, features = ["cascade", "schema"] }
+switchy_uuid         = { workspace = true, features = ["uuid"] }
 thiserror            = { workspace = true, features = ["std"] }
 
 # Optional dependencies for discovery features
@@ -41,6 +44,7 @@ duckdb = { workspace = true }
 switchy_async = { workspace = true, features = ["macros", "tokio"] }
 switchy_database_connection = { workspace = true, features = [
     "duckdb-bundled",
+    "postgres-sqlx",
     "sqlite-sqlx",
     "turso",
 ] }
@@ -49,6 +53,7 @@ switchy_schema_test_utils = { workspace = true, features = [
     "snapshots",
     "sqlite",
 ] }
+switchy_time = { workspace = true, features = ["simulator"] }
 tempfile = { workspace = true }
 test-log = { workspace = true }
 
@@ -63,6 +68,7 @@ fail-on-warnings = [
     "switchy_async/fail-on-warnings",
     "switchy_database/fail-on-warnings",
     "switchy_fs?/fail-on-warnings",
+    "switchy_uuid/fail-on-warnings",
 ]
 
 all-discovery = ["code", "directory", "embedded"]

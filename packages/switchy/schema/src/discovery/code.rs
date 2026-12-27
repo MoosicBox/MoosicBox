@@ -242,12 +242,12 @@ impl<'a> CodeMigration<'a> {
             id,
             up_sql,
             down_sql,
-            transactional: false,
+            transactional: true,
         }
     }
 
-    /// Set whether the migration is run in one transaction with its record: see
-    /// [`Migration::is_transactional`]
+    /// Set whether the migration is run in one transaction with its record, which it
+    /// is by default: see [`Migration::is_transactional`]
     #[must_use]
     pub const fn with_transactional(mut self, transactional: bool) -> Self {
         self.transactional = transactional;

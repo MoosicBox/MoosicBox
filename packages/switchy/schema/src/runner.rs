@@ -36,7 +36,8 @@
 //!
 //! - `ExecutionStrategy::All` - Run all pending migrations
 //! - `ExecutionStrategy::UpTo(id)` - Run migrations up to a specific ID
-//! - `ExecutionStrategy::Steps(n)` - Run a specific number of migrations
+//! - `ExecutionStrategy::Steps(n)` - Run the next pending migrations
+//! - `ExecutionStrategy::StepsUpTo(n, id)` - Both limits at once
 //! - `ExecutionStrategy::DryRun` - Validate without executing
 //!
 //! ## Specialized Constructors
@@ -79,11 +80,12 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use crate::{
-    Result,
-    migration::{MigrationSource, MigrationStatus},
-    version::VersionTracker,
+    MigrationError, Result,
+    lock::{LockConfig, MigrationLock},
+    migration::{Migration, MigrationSource, MigrationStatus},
+    version::{MigrationRecord, VersionTracker, known_checksum},
 };
-use switchy_database::Database;
+use switchy_database::{Database, DatabaseTransaction};
 
 #[cfg(feature = "embedded")]
 use include_dir;
@@ -115,11 +117,16 @@ use include_dir;
 pub enum ExecutionStrategy {
     /// Run all pending migrations
     All,
-    /// Run migrations up to a specific migration ID
+    /// Run pending migrations up to a specific migration ID, which has to exist
     UpTo(String),
-    /// Run a specific number of migrations
+    /// Run a specific number of pending migrations
     Steps(usize),
-    /// Dry run - validate migrations without executing
+    /// Run a specific number of pending migrations, but none after a specific
+    /// migration ID, which has to exist
+    StepsUpTo(usize, String),
+    /// Dry run of all pending migrations - validate them without executing
+    ///
+    /// Use [`MigrationRunner::dry_run`] for a dry run of the others.
     DryRun,
 }
 
@@ -150,7 +157,8 @@ pub enum ExecutionStrategy {
 pub enum RollbackStrategy {
     /// Roll back the most recent migration
     Last,
-    /// Roll back to (but not including) a specific migration ID
+    /// Roll back to (but not including) a specific migration ID, which has to be
+    /// applied
     DownTo(String),
     /// Roll back N migrations
     Steps(usize),
@@ -415,8 +423,27 @@ pub struct MigrationRunner<'a> {
     hooks: MigrationHooks,
     dry_run: bool,
     allow_dirty: bool,
-    auto_retry_failed: bool,
     checksum_config: ChecksumConfig,
+    lock_config: LockConfig,
+}
+
+/// The migrations of a source by ID, which is the order they're run in.
+type Migrations<'a> = BTreeMap<String, Arc<dyn Migration<'a> + 'a>>;
+
+/// Commit a transaction, or roll it back when what was done in it failed.
+pub(crate) async fn finish(
+    transaction: Box<dyn DatabaseTransaction>,
+    result: Result<()>,
+) -> Result<()> {
+    match result {
+        Ok(()) => Ok(transaction.commit().await?),
+        Err(e) => {
+            if let Err(rollback) = transaction.rollback().await {
+                log::error!("Failed to roll back a transaction: {rollback:?}");
+            }
+            Err(e)
+        }
+    }
 }
 
 impl<'a> MigrationRunner<'a> {
@@ -430,8 +457,8 @@ impl<'a> MigrationRunner<'a> {
             hooks: MigrationHooks::default(),
             dry_run: false,
             allow_dirty: false,
-            auto_retry_failed: false,
             checksum_config: ChecksumConfig::default(),
+            lock_config: LockConfig::default(),
         }
     }
 
@@ -463,7 +490,7 @@ impl<'a> MigrationRunner<'a> {
         self
     }
 
-    /// Enable dry run mode
+    /// Enable dry run mode, in which nothing in the database is changed
     #[must_use]
     pub const fn dry_run(mut self) -> Self {
         self.dry_run = true;
@@ -477,26 +504,12 @@ impl<'a> MigrationRunner<'a> {
         self
     }
 
-    /// Automatically retry failed migrations
+    /// Retry failed migrations, which every run does with or without this
     ///
-    /// When enabled, failed migrations will be automatically removed and retried
-    /// during normal `run()` operations. This is useful for programmatic usage
-    /// where you want to automatically recover from failed migrations.
-    ///
-    /// # Safety
-    ///
-    /// This feature is opt-in by default because automatic retries can be dangerous:
-    /// * SQL migrations are often not idempotent
-    /// * Retrying without manual fixes can cause data corruption
-    /// * Concurrent processes may retry the same migration
-    ///
-    /// Only enable this when:
-    /// * Your migrations are designed to be idempotent
-    /// * You understand the retry behavior
-    /// * You have appropriate error handling in place
+    /// A failed one is pending like any other. If it didn't run in a transaction, it
+    /// has to cope with what the attempt before left behind.
     #[must_use]
-    pub const fn with_auto_retry_failed(mut self, auto_retry_failed: bool) -> Self {
-        self.auto_retry_failed = auto_retry_failed;
+    pub const fn with_auto_retry_failed(self, _auto_retry_failed: bool) -> Self {
         self
     }
 
@@ -516,6 +529,13 @@ impl<'a> MigrationRunner<'a> {
     #[must_use]
     pub const fn with_checksum_config(mut self, config: ChecksumConfig) -> Self {
         self.checksum_config = config;
+        self
+    }
+
+    /// Configure how long to wait for another migration runner
+    #[must_use]
+    pub const fn with_lock_config(mut self, config: LockConfig) -> Self {
+        self.lock_config = config;
         self
     }
 
@@ -550,171 +570,243 @@ impl<'a> MigrationRunner<'a> {
     ///
     /// # Errors
     ///
-    /// * If the database query fails
     /// * If in-progress migrations exist and `allow_dirty` is false
-    async fn check_dirty_state(&self, db: &dyn Database) -> Result<()> {
-        let in_progress_migrations = self.version_tracker.get_in_progress_migrations(db).await?;
-
-        if !in_progress_migrations.is_empty() && !self.allow_dirty {
-            return Err(crate::MigrationError::DirtyState {
-                migrations: in_progress_migrations.into_iter().map(|r| r.id).collect(),
-            });
+    fn check_dirty_state(&self, records: &[MigrationRecord]) -> Result<()> {
+        if self.allow_dirty || !is_dirty(records) {
+            return Ok(());
         }
+        Err(MigrationError::DirtyState {
+            migrations: records
+                .iter()
+                .filter(|x| x.status == MigrationStatus::InProgress)
+                .map(|x| x.id.clone())
+                .collect(),
+            owner: None,
+        })
+    }
 
+    /// Check the checksums if that's required
+    ///
+    /// # Errors
+    ///
+    /// * If a migration was changed since it was applied
+    async fn check_checksums(
+        &self,
+        migrations: &Migrations<'a>,
+        records: &[MigrationRecord],
+    ) -> Result<()> {
+        if self.checksum_config.require_validation {
+            let mismatches = checksum_mismatches(migrations, records).await?;
+            if !mismatches.is_empty() {
+                return Err(MigrationError::ChecksumValidationFailed { mismatches });
+            }
+        }
         Ok(())
     }
 
+    fn is_dry_run(&self) -> bool {
+        self.dry_run || self.strategy == ExecutionStrategy::DryRun
+    }
+
+    async fn migrations(&self) -> Result<Migrations<'a>> {
+        Ok(self
+            .source
+            .migrations()
+            .await?
+            .into_iter()
+            .map(|x| (x.id().to_string(), x))
+            .collect())
+    }
+
+    async fn lock(&self, db: &dyn Database, allow_dirty: bool) -> Result<MigrationLock> {
+        MigrationLock::acquire(db, &self.version_tracker, &self.lock_config, allow_dirty).await
+    }
+
+    /// The IDs of the migrations that [`run`](Self::run) would run now, in that order
+    ///
+    /// Nothing is changed.
+    ///
+    /// # Errors
+    ///
+    /// * If the migration to run up to doesn't exist
+    /// * If migration discovery fails
+    /// * If the database query fails
+    pub async fn plan(&self, db: &dyn Database) -> Result<Vec<String>> {
+        let records = self.version_tracker.history(db).await?.records;
+        self.select_pending(&self.migrations().await?, &records)
+    }
+
+    /// The IDs of the migrations that [`rollback`](Self::rollback) would roll back
+    /// now, in that order
+    ///
+    /// Nothing is changed.
+    ///
+    /// # Errors
+    ///
+    /// * If the migration to roll back to isn't applied
+    /// * If a migration to roll back isn't in the source
+    /// * If migration discovery fails
+    /// * If the database query fails
+    pub async fn plan_rollback(
+        &self,
+        db: &dyn Database,
+        strategy: &RollbackStrategy,
+    ) -> Result<Vec<String>> {
+        let records = self.version_tracker.history(db).await?.records;
+        select_applied(&self.migrations().await?, &records, strategy)
+    }
+
     /// Run migrations according to the configured strategy
+    ///
+    /// Only one runner at a time changes a database. Others wait for it, as set with
+    /// [`with_lock_config`](Self::with_lock_config).
+    ///
+    /// Each migration runs in a transaction with its record, unless it
+    /// [opts out](crate::migration::Migration::is_transactional) or the database
+    /// can't undo changes to the schema. When one of the others is stopped half way,
+    /// it stays in progress, which is an error from then on.
     ///
     /// # Errors
     ///
     /// * If the migrations table fails to be created
     /// * If fails to select existing ran migrations
     /// * If fails to insert new migration runs
+    /// * If the migration to run up to doesn't exist
+    /// * If another runner has the lock for too long
+    /// * If a migration was left in progress and that isn't allowed
     /// * If migration execution fails
-    ///
-    /// # Limitations
-    ///
-    /// * Each migration runs independently, and only in a transaction when it says so
-    ///   with [`is_transactional`](crate::migration::Migration::is_transactional).
-    ///   Another one that's stopped half way stays in progress, which is an error
-    ///   from then on
     pub async fn run(&self, db: &dyn Database) -> Result<()> {
-        // Ensure the version tracking table exists
+        let migrations = self.migrations().await?;
+        let history = self.version_tracker.history(db).await?;
+        let pending = self.select_pending(&migrations, &history.records)?;
+
+        if self.is_dry_run() {
+            self.check_dirty_state(&history.records)?;
+            self.check_checksums(&migrations, &history.records).await?;
+            for id in &pending {
+                if let Some(hook) = &self.hooks.before_migration {
+                    hook(id);
+                }
+            }
+            return Ok(());
+        }
+
+        // Most of the time there's nothing to do, and nothing to wait for
+        if pending.is_empty() && history.is_current && !is_dirty(&history.records) {
+            return self.check_checksums(&migrations, &history.records).await;
+        }
+
+        let lock = self.lock(db, self.allow_dirty).await?;
+        let result = self.run_locked(db, &lock, &migrations).await;
+        lock.release(db).await;
+        result
+    }
+
+    async fn run_locked(
+        &self,
+        db: &dyn Database,
+        lock: &MigrationLock,
+        migrations: &Migrations<'a>,
+    ) -> Result<()> {
         self.version_tracker.ensure_table_exists(db).await?;
 
-        // Check for dirty state (migrations in progress)
-        self.check_dirty_state(db).await?;
+        // Another runner may have been at work until now
+        let records = self.version_tracker.history(db).await?.records;
+        self.check_dirty_state(&records)?;
+        self.check_checksums(migrations, &records).await?;
 
-        // Handle failed migrations if auto-retry is enabled
-        if self.auto_retry_failed {
-            // Get all migrations to check for failed ones
-            let migrations = self.source.migrations().await?;
-            for migration in &migrations {
-                let migration_id = migration.id();
-                if let Some(record) = self
-                    .version_tracker
-                    .get_migration_status(db, migration_id)
-                    .await?
-                    && record.status == MigrationStatus::Failed
-                {
-                    // Remove failed record so it can be retried
-                    self.version_tracker
-                        .remove_migration(db, migration_id)
-                        .await?;
-                }
-            }
-        }
-
-        // Validate checksums if strict mode is enabled
-        if self.checksum_config.require_validation {
-            let mismatches = self.validate_checksums(db).await?;
-            if !mismatches.is_empty() {
-                return Err(crate::MigrationError::ChecksumValidationFailed { mismatches });
-            }
-        }
-
-        // Get all migrations from the source
-        let migrations = self.source.migrations().await?;
-
-        // Create a BTreeMap for deterministic ordering by migration ID
-        let mut migration_map = BTreeMap::new();
-        for migration in migrations {
-            migration_map.insert(migration.id().to_string(), migration);
-        }
-
-        // Apply execution strategy
-        let migrations_to_run = self.apply_strategy(&migration_map);
-
-        // Execute migrations
-        for (migration_id, migration) in migrations_to_run {
-            // Check if migration has already been run
-            if self
-                .version_tracker
-                .is_migration_applied(db, &migration_id)
-                .await?
-            {
-                continue;
-            }
-
-            // Call before hook
-            if let Some(ref hook) = self.hooks.before_migration {
-                hook(&migration_id);
-            }
-
-            // Execute migration (unless dry run)
-            if !self.dry_run {
-                match self.apply(db, &**migration).await {
-                    Ok(()) => {
-                        // Call after hook
-                        if let Some(ref hook) = self.hooks.after_migration {
-                            hook(&migration_id);
-                        }
-                    }
-                    Err(e) => {
-                        // Call error hook
-                        if let Some(ref hook) = self.hooks.on_error {
-                            hook(&migration_id, &e);
-                        }
-
-                        return Err(e);
-                    }
-                }
-            }
+        for id in self.select_pending(migrations, &records)? {
+            let migration = &*migrations[&id];
+            self.with_hooks_around(&id, self.apply(db, lock, migration))
+                .await?;
         }
 
         Ok(())
     }
 
+    /// Call the hooks before and after a migration is run or rolled back
+    async fn with_hooks_around(
+        &self,
+        id: &str,
+        migration: impl Future<Output = Result<()>> + Send,
+    ) -> Result<()> {
+        if let Some(hook) = &self.hooks.before_migration {
+            hook(id);
+        }
+        let result = migration.await;
+        match &result {
+            Ok(()) => {
+                if let Some(hook) = &self.hooks.after_migration {
+                    hook(id);
+                }
+            }
+            Err(e) => {
+                if let Some(hook) = &self.hooks.on_error {
+                    hook(id, e);
+                }
+            }
+        }
+        result
+    }
+
     /// Run one migration and record how it went
     ///
-    /// A [transactional](crate::migration::Migration::is_transactional) one is only
-    /// recorded once it's done: until then, neither it nor its record exist for
-    /// anyone else, or after a crash.
+    /// In a transaction, neither the migration nor its record exist for anyone else,
+    /// or after a crash, until it's done.
     async fn apply(
         &self,
         db: &dyn Database,
-        migration: &(dyn crate::migration::Migration<'a> + 'a),
-    ) -> Result<()> {
-        if !migration.is_transactional() {
-            return self.apply_recorded(db, migration).await;
-        }
-
-        let tx = db.begin_transaction().await?;
-        match self.apply_recorded(&*tx, migration).await {
-            Ok(()) => Ok(tx.commit().await?),
-            Err(e) => {
-                if let Err(rollback) = tx.rollback().await {
-                    log::error!("Failed to roll back {}: {rollback:?}", migration.id());
-                }
-                Err(e)
-            }
-        }
-    }
-
-    /// Record one migration as started, run it, and record how it went
-    async fn apply_recorded(
-        &self,
-        db: &dyn Database,
-        migration: &(dyn crate::migration::Migration<'a> + 'a),
+        lock: &MigrationLock,
+        migration: &(dyn Migration<'a> + 'a),
     ) -> Result<()> {
         let id = migration.id();
         let up_checksum = migration.up_checksum().await?;
         let down_checksum = migration.down_checksum().await?;
-        self.version_tracker
-            .record_migration_started(db, id, &up_checksum, &down_checksum)
-            .await?;
-
-        let result = migration.up(db).await;
-        let (status, reason) = match &result {
-            Ok(()) => (MigrationStatus::Completed, None),
-            // The transaction this is in is about to be rolled back
-            Err(_) if migration.is_transactional() => return result,
-            Err(e) => (MigrationStatus::Failed, Some(e.to_string())),
+        // Unless it's transactional, others see it in progress from here on
+        let start = async |db: &dyn Database| {
+            lock.renew(db).await?;
+            self.version_tracker
+                .record_migration_started(db, id, &up_checksum, &down_checksum)
+                .await
         };
-        self.version_tracker
-            .update_migration_status(db, id, status, reason)
-            .await?;
+
+        if !runs_in_transaction(db, migration) {
+            start(db).await?;
+            let result = migration.up(db).await;
+            let (status, reason) = match &result {
+                Ok(()) => (MigrationStatus::Completed, None),
+                Err(e) => (MigrationStatus::Failed, Some(e.to_string())),
+            };
+            self.version_tracker
+                .update_migration_status(db, id, status, reason)
+                .await?;
+            return result;
+        }
+
+        let tx = db.begin_transaction().await?;
+        let result = async {
+            start(&*tx).await?;
+            migration.up(&*tx).await?;
+            self.version_tracker
+                .update_migration_status(&*tx, id, MigrationStatus::Completed, None)
+                .await
+        }
+        .await;
+        let result = finish(tx, result).await;
+        db.clear_connection_cache().await;
+
+        if let Err(e) = &result
+            && !matches!(e, MigrationError::LockLost)
+        {
+            // What was recorded in the transaction is gone
+            let recorded = self
+                .version_tracker
+                .record_migration_failed(db, id, &up_checksum, &down_checksum, e.to_string())
+                .await;
+            if let Err(e) = recorded {
+                log::error!("Failed to record that {id} failed: {e:?}");
+            }
+        }
         result
     }
 
@@ -722,50 +814,70 @@ impl<'a> MigrationRunner<'a> {
     async fn revert(
         &self,
         db: &dyn Database,
-        migration: &(dyn crate::migration::Migration<'a> + 'a),
+        lock: &MigrationLock,
+        migration: &(dyn Migration<'a> + 'a),
     ) -> Result<()> {
-        migration.down(db).await?;
-        self.version_tracker
-            .remove_migration(db, migration.id())
-            .await
-    }
+        let id = migration.id();
+        let tracker = &self.version_tracker;
 
-    /// Apply the execution strategy to filter migrations
-    #[allow(clippy::borrowed_box)]
-    fn apply_strategy<'b>(
-        &self,
-        migration_map: &'b BTreeMap<String, Arc<dyn crate::migration::Migration<'a> + 'a>>,
-    ) -> BTreeMap<String, &'b Arc<dyn crate::migration::Migration<'a> + 'a>> {
-        let mut result = BTreeMap::new();
-
-        match &self.strategy {
-            ExecutionStrategy::All => {
-                for (id, migration) in migration_map {
-                    result.insert(id.clone(), migration);
-                }
+        if !runs_in_transaction(db, migration) {
+            lock.renew(db).await?;
+            // It's half undone when this is stopped, and nobody takes the lock over
+            tracker
+                .update_migration_status(db, id, MigrationStatus::InProgress, None)
+                .await?;
+            let result = migration.down(db).await;
+            if result.is_ok() {
+                tracker.remove_migration(db, id).await?;
+            } else {
+                tracker
+                    .update_migration_status(db, id, MigrationStatus::Completed, None)
+                    .await?;
             }
-            ExecutionStrategy::UpTo(target_id) => {
-                for (id, migration) in migration_map {
-                    result.insert(id.clone(), migration);
-                    if id == target_id {
-                        break;
-                    }
-                }
-            }
-            ExecutionStrategy::Steps(max_steps) => {
-                for (id, migration) in migration_map.iter().take(*max_steps) {
-                    result.insert(id.clone(), migration);
-                }
-            }
-            ExecutionStrategy::DryRun => {
-                // DryRun is handled by the dry_run flag, include all migrations
-                for (id, migration) in migration_map {
-                    result.insert(id.clone(), migration);
-                }
-            }
+            return result;
         }
 
+        let tx = db.begin_transaction().await?;
+        let result = async {
+            lock.renew(&*tx).await?;
+            migration.down(&*tx).await?;
+            tracker.remove_migration(&*tx, id).await
+        }
+        .await;
+        let result = finish(tx, result).await;
+        db.clear_connection_cache().await;
         result
+    }
+
+    /// The pending migrations that the execution strategy selects
+    fn select_pending(
+        &self,
+        migrations: &Migrations<'a>,
+        records: &[MigrationRecord],
+    ) -> Result<Vec<String>> {
+        let (steps, target) = match &self.strategy {
+            ExecutionStrategy::All | ExecutionStrategy::DryRun => (None, None),
+            ExecutionStrategy::UpTo(target) => (None, Some(target)),
+            ExecutionStrategy::Steps(steps) => (Some(*steps), None),
+            ExecutionStrategy::StepsUpTo(steps, target) => (Some(*steps), Some(target)),
+        };
+        if let Some(target) = target
+            && !migrations.contains_key(target)
+        {
+            return Err(MigrationError::UnknownMigration(target.clone()));
+        }
+
+        Ok(migrations
+            .keys()
+            .take_while(|id| target.is_none_or(|target| *id <= target))
+            .filter(|id| {
+                !records
+                    .iter()
+                    .any(|x| x.id == **id && x.status == MigrationStatus::Completed)
+            })
+            .take(steps.unwrap_or(usize::MAX))
+            .cloned()
+            .collect())
     }
 
     /// Roll back migrations according to the specified strategy
@@ -779,11 +891,9 @@ impl<'a> MigrationRunner<'a> {
     ///
     /// * If database operations fail
     /// * If a migration's `down()` method fails
-    ///
-    /// # Panics
-    ///
-    /// This method does not panic. The use of `unwrap()` is safe as it is only called after
-    /// checking that the migrations list is not empty.
+    /// * If the migration to roll back to isn't applied
+    /// * If a migration to roll back isn't in the source
+    /// * If another runner has the lock for too long
     ///
     /// # Examples
     ///
@@ -815,96 +925,45 @@ impl<'a> MigrationRunner<'a> {
     /// # }
     /// ```
     pub async fn rollback(&self, db: &dyn Database, strategy: RollbackStrategy) -> Result<()> {
-        // Ensure migrations table exists
-        self.version_tracker.ensure_table_exists(db).await?;
+        let migrations = self.migrations().await?;
+        let records = self.version_tracker.history(db).await?.records;
+        let applied = select_applied(&migrations, &records, &strategy)?;
 
-        // Get all applied migrations in reverse chronological order
-        let applied_migrations = self
-            .version_tracker
-            .get_applied_migration_ids(db, MigrationStatus::Completed)
-            .await?;
-
-        // Determine which migrations to roll back based on strategy
-        let migrations_to_rollback = match strategy {
-            RollbackStrategy::Last => {
-                if applied_migrations.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![applied_migrations.last().unwrap().clone()]
+        if applied.is_empty() {
+            return Ok(());
+        }
+        if self.is_dry_run() {
+            for id in &applied {
+                if let Some(hook) = &self.hooks.before_migration {
+                    hook(id);
                 }
             }
-            RollbackStrategy::Steps(n) => applied_migrations.into_iter().rev().take(n).collect(),
-            RollbackStrategy::DownTo(target_id) => {
-                let mut result = Vec::new();
-                for migration_id in applied_migrations.into_iter().rev() {
-                    if migration_id == *target_id {
-                        break;
-                    }
-                    result.push(migration_id);
-                }
-                result
-            }
-            RollbackStrategy::All => applied_migrations.into_iter().rev().collect(),
-        };
-
-        // If no migrations to rollback, return early
-        if migrations_to_rollback.is_empty() {
             return Ok(());
         }
 
-        // Get all available migrations
-        let mut migration_map = std::collections::BTreeMap::new();
-        for migration in self.source.migrations().await? {
-            migration_map.insert(migration.id().to_string(), migration);
-        }
+        let lock = self.lock(db, self.allow_dirty).await?;
+        let result = self
+            .rollback_locked(db, &lock, &migrations, &strategy)
+            .await;
+        lock.release(db).await;
+        result
+    }
 
-        // Roll back each migration
-        for migration_id in migrations_to_rollback {
-            // Find the migration
-            let migration = migration_map.get(&migration_id).ok_or_else(|| {
-                crate::MigrationError::Execution(format!(
-                    "Migration '{migration_id}' not found in migration source"
-                ))
-            })?;
+    async fn rollback_locked(
+        &self,
+        db: &dyn Database,
+        lock: &MigrationLock,
+        migrations: &Migrations<'a>,
+        strategy: &RollbackStrategy,
+    ) -> Result<()> {
+        self.version_tracker.ensure_table_exists(db).await?;
 
-            // Call before hook
-            if let Some(ref hook) = self.hooks.before_migration {
-                hook(&migration_id);
-            }
-
-            // Execute rollback (unless dry run)
-            if !self.dry_run {
-                let result = if migration.is_transactional() {
-                    let tx = db.begin_transaction().await?;
-                    match self.revert(&*tx, &**migration).await {
-                        Ok(()) => tx.commit().await.map_err(Into::into),
-                        Err(e) => {
-                            if let Err(rollback) = tx.rollback().await {
-                                log::error!("Failed to roll back {migration_id}: {rollback:?}");
-                            }
-                            Err(e)
-                        }
-                    }
-                } else {
-                    self.revert(db, &**migration).await
-                };
-                match result {
-                    Ok(()) => {
-                        // Call after hook
-                        if let Some(ref hook) = self.hooks.after_migration {
-                            hook(&migration_id);
-                        }
-                    }
-                    Err(e) => {
-                        // Call error hook
-                        if let Some(ref hook) = self.hooks.on_error {
-                            hook(&migration_id, &e);
-                        }
-
-                        return Err(e);
-                    }
-                }
-            }
+        // Another runner may have been at work until now
+        let records = self.version_tracker.history(db).await?.records;
+        for id in select_applied(migrations, &records, strategy)? {
+            let migration = &*migrations[&id];
+            self.with_hooks_around(&id, self.revert(db, lock, migration))
+                .await?;
         }
 
         Ok(())
@@ -943,9 +1002,6 @@ impl<'a> MigrationRunner<'a> {
         &self,
         db: &dyn Database,
     ) -> Result<Vec<crate::migration::MigrationInfo>> {
-        // Ensure migrations table exists to avoid errors when querying applied migrations
-        self.version_tracker.ensure_table_exists(db).await?;
-
         // Get all available migrations from the source
         let mut migrations = self.source.list().await?;
 
@@ -954,12 +1010,10 @@ impl<'a> MigrationRunner<'a> {
             .version_tracker
             .get_applied_migration_ids(db, MigrationStatus::Completed)
             .await?;
-        let applied_set: std::collections::HashSet<String> =
-            applied_migrations.into_iter().collect();
 
         // Update applied status for each migration
         for migration in &mut migrations {
-            migration.applied = applied_set.contains(&migration.id);
+            migration.applied = applied_migrations.contains(&migration.id);
         }
 
         // Sort by migration ID for consistent ordering
@@ -999,36 +1053,39 @@ impl<'a> MigrationRunner<'a> {
     /// * If migration source cannot provide the migration
     /// * If migration execution fails
     pub async fn retry_migration(&self, db: &dyn Database, migration_id: &str) -> Result<()> {
-        // First check migration exists and is in failed state
-        let migration_status = self
+        let lock = self.lock(db, true).await?;
+        let result = self.retry_locked(db, &lock, migration_id).await;
+        lock.release(db).await;
+        result
+    }
+
+    async fn retry_locked(
+        &self,
+        db: &dyn Database,
+        lock: &MigrationLock,
+        migration_id: &str,
+    ) -> Result<()> {
+        self.version_tracker.ensure_table_exists(db).await?;
+
+        match self
             .version_tracker
             .get_migration_status(db, migration_id)
-            .await?;
-
-        match migration_status {
+            .await?
+        {
             Some(record) if record.status == MigrationStatus::Failed => {
-                // Delete the failed record
-                self.version_tracker
-                    .remove_migration(db, migration_id)
-                    .await?;
+                let migrations = self.migrations().await?;
+                let migration = migrations.get(migration_id).ok_or_else(|| {
+                    MigrationError::Discovery(format!(
+                        "Migration '{migration_id}' not found in source"
+                    ))
+                })?;
 
-                // Get migration from source by ID
-                let migrations = self.source.migrations().await?;
-                let migration = migrations
-                    .iter()
-                    .find(|m| m.id() == migration_id)
-                    .ok_or_else(|| {
-                        crate::MigrationError::Discovery(format!(
-                            "Migration '{migration_id}' not found in source"
-                        ))
-                    })?;
-
-                self.apply(db, &**migration).await
+                self.apply(db, lock, &**migration).await
             }
-            Some(_) => Err(crate::MigrationError::Validation(format!(
+            Some(_) => Err(MigrationError::Validation(format!(
                 "Migration '{migration_id}' is not in failed state"
             ))),
-            None => Err(crate::MigrationError::Validation(format!(
+            None => Err(MigrationError::Validation(format!(
                 "Migration '{migration_id}' not found"
             ))),
         }
@@ -1044,6 +1101,15 @@ impl<'a> MigrationRunner<'a> {
         db: &dyn Database,
         migration_id: &str,
     ) -> Result<String> {
+        let lock = self.lock(db, true).await?;
+        let result = self.mark_completed_locked(db, migration_id).await;
+        lock.release(db).await;
+        result
+    }
+
+    async fn mark_completed_locked(&self, db: &dyn Database, migration_id: &str) -> Result<String> {
+        self.version_tracker.ensure_table_exists(db).await?;
+
         // First check if migration exists
         let migration_status = self
             .version_tracker
@@ -1159,6 +1225,17 @@ impl<'a> MigrationRunner<'a> {
         db: &dyn Database,
         scope: MarkCompletedScope,
     ) -> Result<MarkAllCompletedSummary> {
+        let lock = self.lock(db, true).await?;
+        let result = self.mark_all_completed_locked(db, scope).await;
+        lock.release(db).await;
+        result
+    }
+
+    async fn mark_all_completed_locked(
+        &self,
+        db: &dyn Database,
+        scope: MarkCompletedScope,
+    ) -> Result<MarkAllCompletedSummary> {
         // Ensure the version tracking table exists
         self.version_tracker.ensure_table_exists(db).await?;
 
@@ -1270,7 +1347,10 @@ impl<'a> MigrationRunner<'a> {
     ///
     /// * If the table drop operation fails
     pub async fn drop_tracking_table(&self, db: &dyn Database) -> Result<()> {
-        self.version_tracker.drop_table(db).await
+        let lock = self.lock(db, true).await?;
+        let result = self.version_tracker.drop_table(db).await;
+        lock.release(db).await;
+        result
     }
 
     /// Ensure the migration tracking table exists with the correct schema
@@ -1281,7 +1361,10 @@ impl<'a> MigrationRunner<'a> {
     ///
     /// * If the table creation fails
     pub async fn ensure_tracking_table_exists(&self, db: &dyn Database) -> Result<()> {
-        self.version_tracker.ensure_table_exists(db).await
+        let lock = self.lock(db, true).await?;
+        let result = self.version_tracker.ensure_table_exists(db).await;
+        lock.release(db).await;
+        result
     }
 
     /// Validate checksums of applied migrations against current migration content
@@ -1289,6 +1372,9 @@ impl<'a> MigrationRunner<'a> {
     /// Compares stored checksums in the database with current migration content to detect
     /// if migrations have been modified since they were applied. This is crucial for
     /// detecting migration drift in production environments.
+    ///
+    /// Checksums that aren't known, such as those of migrations that were marked as
+    /// completed by hand, are left out.
     ///
     /// # Errors
     ///
@@ -1330,60 +1416,91 @@ impl<'a> MigrationRunner<'a> {
         &self,
         db: &dyn Database,
     ) -> Result<Vec<crate::ChecksumMismatch>> {
-        let mut mismatches = vec![];
-
-        // Get all applied migrations with their stored checksums
-        let applied = self
-            .version_tracker
-            .get_applied_migrations(db, MigrationStatus::Completed)
-            .await?;
-        // Get all available migrations from source
-        let available = self.source.migrations().await?;
-
-        for record in applied {
-            if let Some(migration) = available.iter().find(|m| m.id() == record.id) {
-                // Validate UP migration checksum
-                let current_up = migration.up_checksum().await?;
-                let stored_up = hex::decode(&record.up_checksum).map_err(|e| {
-                    crate::MigrationError::Validation(format!(
-                        "Failed to decode stored up_checksum for migration '{}': {}",
-                        record.id, e
-                    ))
-                })?;
-
-                if current_up.as_ref() != stored_up.as_slice() {
-                    mismatches.push(crate::ChecksumMismatch {
-                        migration_id: record.id.clone(),
-                        checksum_type: crate::ChecksumType::Up,
-                        stored_checksum: record.up_checksum.clone(),
-                        current_checksum: hex::encode(&current_up),
-                    });
-                }
-
-                // Validate DOWN migration checksum
-                let current_down = migration.down_checksum().await?;
-                let stored_down = hex::decode(&record.down_checksum).map_err(|e| {
-                    crate::MigrationError::Validation(format!(
-                        "Failed to decode stored down_checksum for migration '{}': {}",
-                        record.id, e
-                    ))
-                })?;
-
-                if current_down.as_ref() != stored_down.as_slice() {
-                    mismatches.push(crate::ChecksumMismatch {
-                        migration_id: record.id.clone(),
-                        checksum_type: crate::ChecksumType::Down,
-                        stored_checksum: record.down_checksum.clone(),
-                        current_checksum: hex::encode(&current_down),
-                    });
-                }
-            }
-            // Note: We silently skip migrations that exist in database but not in source
-            // This could be reported in the future as a separate issue type
-        }
-
-        Ok(mismatches)
+        let records = self.version_tracker.history(db).await?.records;
+        checksum_mismatches(&self.migrations().await?, &records).await
     }
+}
+
+fn is_dirty(records: &[MigrationRecord]) -> bool {
+    records
+        .iter()
+        .any(|x| x.status == MigrationStatus::InProgress)
+}
+
+fn runs_in_transaction<'a>(db: &dyn Database, migration: &(dyn Migration<'a> + 'a)) -> bool {
+    migration.is_transactional() && db.has_transactional_ddl()
+}
+
+/// The applied migrations that the rollback strategy selects, last one first
+fn select_applied(
+    migrations: &Migrations<'_>,
+    records: &[MigrationRecord],
+    strategy: &RollbackStrategy,
+) -> Result<Vec<String>> {
+    let applied = records
+        .iter()
+        .rev()
+        .filter(|x| x.status == MigrationStatus::Completed)
+        .map(|x| x.id.clone())
+        .collect::<Vec<_>>();
+    let count = match strategy {
+        RollbackStrategy::Last => 1,
+        RollbackStrategy::Steps(steps) => *steps,
+        RollbackStrategy::DownTo(target) => applied
+            .iter()
+            .position(|x| x == target)
+            .ok_or_else(|| MigrationError::NotApplied(target.clone()))?,
+        RollbackStrategy::All => applied.len(),
+    };
+    let selected = applied.into_iter().take(count).collect::<Vec<_>>();
+    if let Some(id) = selected.iter().find(|id| !migrations.contains_key(*id)) {
+        return Err(MigrationError::Execution(format!(
+            "Migration '{id}' not found in migration source"
+        )));
+    }
+    Ok(selected)
+}
+
+/// The migrations whose checksum is another one than when they were applied
+///
+/// Those that aren't in the source any more are left out.
+async fn checksum_mismatches(
+    migrations: &Migrations<'_>,
+    records: &[MigrationRecord],
+) -> Result<Vec<crate::ChecksumMismatch>> {
+    let mut mismatches = vec![];
+    for record in records
+        .iter()
+        .filter(|x| x.status == MigrationStatus::Completed)
+    {
+        let Some(migration) = migrations.get(&record.id) else {
+            continue;
+        };
+        for (checksum_type, stored, current) in [
+            (
+                crate::ChecksumType::Up,
+                &record.up_checksum,
+                migration.up_checksum().await?,
+            ),
+            (
+                crate::ChecksumType::Down,
+                &record.down_checksum,
+                migration.down_checksum().await?,
+            ),
+        ] {
+            if let (Some(stored), Some(current)) = (stored, known_checksum(hex::encode(current)))
+                && *stored != current
+            {
+                mismatches.push(crate::ChecksumMismatch {
+                    migration_id: record.id.clone(),
+                    checksum_type,
+                    stored_checksum: stored.clone(),
+                    current_checksum: current,
+                });
+            }
+        }
+    }
+    Ok(mismatches)
 }
 
 #[cfg(test)]
@@ -1568,10 +1685,10 @@ mod tests {
             migration_map.insert("001_test".to_string(), migration1);
             migration_map.insert("002_test".to_string(), migration2);
 
-            let result = runner.apply_strategy(&migration_map);
+            let result = runner.select_pending(&migration_map, &[]).unwrap();
             assert_eq!(result.len(), 2);
-            assert!(result.contains_key("001_test"));
-            assert!(result.contains_key("002_test"));
+            assert!(result.contains(&"001_test".to_string()));
+            assert!(result.contains(&"002_test".to_string()));
         }
 
         #[switchy_async::test]
@@ -1597,10 +1714,10 @@ mod tests {
             migration_map.insert("001_test".to_string(), migration1);
             migration_map.insert("002_test".to_string(), migration2);
 
-            let result = runner.apply_strategy(&migration_map);
+            let result = runner.select_pending(&migration_map, &[]).unwrap();
             assert_eq!(result.len(), 1);
-            assert!(result.contains_key("001_test"));
-            assert!(!result.contains_key("002_test"));
+            assert!(result.contains(&"001_test".to_string()));
+            assert!(!result.contains(&"002_test".to_string()));
         }
 
         #[switchy_async::test]
@@ -1626,9 +1743,9 @@ mod tests {
             migration_map.insert("001_test".to_string(), migration1);
             migration_map.insert("002_test".to_string(), migration2);
 
-            let result = runner.apply_strategy(&migration_map);
+            let result = runner.select_pending(&migration_map, &[]).unwrap();
             assert_eq!(result.len(), 1);
-            assert!(result.contains_key("001_test"));
+            assert!(result.contains(&"001_test".to_string()));
         }
 
         #[test]
@@ -1956,11 +2073,12 @@ mod tests {
                 .expect("Failed to record migration start");
 
             // Verify dirty state check fails
-            let result = runner.check_dirty_state(&*db).await;
+            let history = runner.version_tracker.history(&*db).await.unwrap();
+            let result = runner.check_dirty_state(&history.records);
             assert!(result.is_err(), "Should fail with dirty migrations");
 
             match result {
-                Err(crate::MigrationError::DirtyState { migrations }) => {
+                Err(crate::MigrationError::DirtyState { migrations, .. }) => {
                     assert_eq!(migrations.len(), 1);
                     assert_eq!(migrations[0], "test_migration");
                 }
@@ -1996,7 +2114,8 @@ mod tests {
                 .expect("Failed to record migration start");
 
             // Verify dirty state check passes with allow_dirty = true
-            let result = runner.check_dirty_state(&*db).await;
+            let history = runner.version_tracker.history(&*db).await.unwrap();
+            let result = runner.check_dirty_state(&history.records);
             assert!(result.is_ok(), "Should pass with allow_dirty = true");
         }
 
@@ -2654,11 +2773,10 @@ mod tests {
             assert_eq!(status2.status, MigrationStatus::Completed);
 
             // Verify checksums are not all zeros (stored as hex strings)
-            let zero_checksum = hex::encode(vec![0u8; 32]);
-            assert_ne!(status1.up_checksum, zero_checksum);
-            assert_ne!(status1.down_checksum, zero_checksum);
-            assert_ne!(status2.up_checksum, zero_checksum);
-            assert_ne!(status2.down_checksum, zero_checksum);
+            assert!(status1.up_checksum.is_some());
+            assert!(status1.down_checksum.is_some());
+            assert!(status2.up_checksum.is_some());
+            assert!(status2.down_checksum.is_some());
         }
 
         #[switchy_async::test]
@@ -3096,9 +3214,8 @@ mod tests {
             assert_eq!(status1.status, MigrationStatus::Completed);
 
             // Verify checksums are not all zeros
-            let zero_checksum = hex::encode(vec![0u8; 32]);
-            assert_ne!(status1.up_checksum, zero_checksum);
-            assert_ne!(status1.down_checksum, zero_checksum);
+            assert!(status1.up_checksum.is_some());
+            assert!(status1.down_checksum.is_some());
         }
 
         #[switchy_async::test]
@@ -3154,31 +3271,31 @@ mod tests {
 
             // Verify checksums exist and are hex strings
             assert_eq!(
-                first.up_checksum.len(),
-                64,
+                first.up_checksum.as_ref().map(String::len),
+                Some(64),
                 "Up checksum should be 64 char hex string"
             );
             assert_eq!(
-                first.down_checksum.len(),
-                64,
+                first.down_checksum.as_ref().map(String::len),
+                Some(64),
                 "Down checksum should be 64 char hex string"
             );
             assert_eq!(
-                second.up_checksum.len(),
-                64,
+                second.up_checksum.as_ref().map(String::len),
+                Some(64),
                 "Up checksum should be 64 char hex string"
             );
             assert_eq!(
-                second.down_checksum.len(),
-                64,
+                second.down_checksum.as_ref().map(String::len),
+                Some(64),
                 "Down checksum should be 64 char hex string"
             );
 
             // Verify checksums are valid hex
-            hex::decode(&first.up_checksum).expect("Should be valid hex");
-            hex::decode(&first.down_checksum).expect("Should be valid hex");
-            hex::decode(&second.up_checksum).expect("Should be valid hex");
-            hex::decode(&second.down_checksum).expect("Should be valid hex");
+            hex::decode(first.up_checksum.as_ref().unwrap()).expect("Should be valid hex");
+            hex::decode(first.down_checksum.as_ref().unwrap()).expect("Should be valid hex");
+            hex::decode(second.up_checksum.as_ref().unwrap()).expect("Should be valid hex");
+            hex::decode(second.down_checksum.as_ref().unwrap()).expect("Should be valid hex");
         }
 
         #[switchy_async::test]
@@ -3797,11 +3914,12 @@ mod tests {
                 .await
                 .expect("Failed to record migration start");
 
-            let result = runner.check_dirty_state(&*db).await;
+            let history = runner.version_tracker.history(&*db).await.unwrap();
+            let result = runner.check_dirty_state(&history.records);
             assert!(result.is_err(), "Should fail with dirty migrations");
 
             match result {
-                Err(crate::MigrationError::DirtyState { migrations }) => {
+                Err(crate::MigrationError::DirtyState { migrations, .. }) => {
                     assert_eq!(migrations.len(), 1);
                     assert_eq!(migrations[0], "test_migration");
                 }
@@ -3829,7 +3947,8 @@ mod tests {
                 .await
                 .expect("Failed to record migration start");
 
-            let result = runner.check_dirty_state(&*db).await;
+            let history = runner.version_tracker.history(&*db).await.unwrap();
+            let result = runner.check_dirty_state(&history.records);
             assert!(result.is_ok(), "Should pass with allow_dirty = true");
         }
 

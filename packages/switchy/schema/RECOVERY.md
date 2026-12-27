@@ -12,9 +12,9 @@ This guide provides comprehensive procedures for recovering from migration failu
 
 ## Common Failure Scenarios
 
-These are about migrations that aren't
-[transactional](README.md#transactional-migrations). Transactional ones are rolled
-back when they're interrupted or fail, and run again next time.
+These are about migrations that don't run in a
+[transaction](README.md#transactional-migrations), such as all of them on MySQL. The
+others are rolled back when they're interrupted or fail, and run again next time.
 
 ### 1. Network Interruption During Migration
 
@@ -272,7 +272,7 @@ watch -n 1 "switchy-migrate status --show-failed"
 
 ### Use Transactions Where Possible
 
-The switchy_schema system automatically wraps migrations in transactions where supported by the database. This ensures:
+The switchy_schema system automatically wraps migrations in transactions where supported by the database, unless they [opt out](README.md#transactional-migrations). This ensures:
 
 - Failed migrations don't leave partial changes
 - Rollback on error is automatic

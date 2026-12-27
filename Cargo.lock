@@ -21162,6 +21162,8 @@ dependencies = [
  "switchy_database_connection",
  "switchy_fs 0.6.0",
  "switchy_schema_test_utils",
+ "switchy_time",
+ "switchy_uuid",
  "tempfile",
  "test-log",
  "thiserror 2.0.21",

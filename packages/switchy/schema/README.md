@@ -366,11 +366,37 @@ The system tracks four migration states:
 
 ### Transactional Migrations
 
-A migration whose `is_transactional()` is true, such as
-`CodeMigration::new(...).with_transactional(true)`, runs in one transaction with
-its record. When it fails, or the process is stopped half way, the database rolls
-back both, and the next run starts it again: there's nothing to recover. Such a
-migration can't begin or commit a transaction itself.
+Each migration runs in one transaction with its record. When it fails, or the
+process is stopped half way, the database rolls back both, and the next run starts it
+again: there's nothing to recover. A failure is recorded afterwards, with its reason.
+
+Such a migration can't begin or commit a transaction itself. It cannot change a column
+with the typed call on a SQLite table that other rows refer to. To run one outside of
+a transaction:
+
+- Return `false` from `is_transactional()`, or use
+  `CodeMigration::new(...).with_transactional(false)`.
+- Add the line `-- no-transaction` to its `up.sql` or `down.sql`. Either counts for both.
+  It isn't needed if one of them has a statement or a line that starts with `PRAGMA`,
+  `COMMIT`, `VACUUM`, `START TRANSACTION` or `BEGIN` with `;`, `TRANSACTION`, `IMMEDIATE`,
+  `EXCLUSIVE` or `DEFERRED`, or has the word `CONCURRENTLY`.
+
+MySQL can't undo changes to the schema, so there no migration runs in a transaction.
+
+### Several Runners at Once
+
+Only one runner at a time changes a database. It has the lock, which is a row in the
+table `__switchy_migrations_lock`, and others wait for it:
+
+- After 60 seconds they give up with `MigrationError::Locked`.
+- When a runner crashed, the next one takes the lock over after 10 seconds.
+- It doesn't when a migration outside of a transaction is in progress. That's a
+  `MigrationError::DirtyState` after the 10 seconds, also when the migration is only slow.
+  The error names the runner. Only when that's gone, say how it ended with
+  `switchy-migrate mark-completed`, or run it again with `switchy-migrate migrate --force`.
+
+`MigrationRunner::with_lock_config` changes both times. A run with nothing to do needs
+no lock.
 
 ### Recovery Workflows
 
@@ -408,6 +434,9 @@ use switchy_database::Database;
 
 let runner = MigrationRunner::new(Box::new(source))
     .with_table_name("__switchy_migrations");
+
+// The IDs of the migrations that would be run, without changing anything
+let pending = runner.plan(db).await?;
 
 // Run all pending migrations
 runner.run(db).await?;
@@ -599,15 +628,21 @@ let migrations: Vec<Box<dyn Migration<'a> + 'a>> = source.migrations().await?;
 
 The system creates a `__switchy_migrations` table to track migration state:
 
-| Column           | Type        | Description                           |
-| ---------------- | ----------- | ------------------------------------- |
-| `id`             | TEXT        | Unique migration identifier           |
-| `run_on`         | DATETIME    | When migration started                |
-| `finished_on`    | DATETIME    | When migration completed              |
-| `up_checksum`    | VARCHAR(64) | Content hash for up migration         |
-| `down_checksum`  | VARCHAR(64) | Content hash for down migration       |
-| `status`         | TEXT        | Current state (pending/completed/etc) |
-| `failure_reason` | TEXT        | Error message if failed               |
+| Column           | Type         | Description                           |
+| ---------------- | ------------ | ------------------------------------- |
+| `id`             | VARCHAR(255) | Unique migration identifier           |
+| `run_on`         | DATETIME     | When migration started                |
+| `finished_on`    | DATETIME     | When migration completed              |
+| `up_checksum`    | VARCHAR(64)  | Content hash for up migration         |
+| `down_checksum`  | VARCHAR(64)  | Content hash for down migration       |
+| `status`         | TEXT         | Current state (pending/completed/etc) |
+| `failure_reason` | TEXT         | Error message if failed               |
+| `run_order`      | BIGINT       | Counts up with every migration run    |
+
+Tables of earlier versions are upgraded by the next run, and migrations that they recorded
+more than once are merged into one record. A checksum of 64 zeros isn't known, such as that
+of a migration that was marked as completed by hand, and is left out when checksums are
+validated.
 
 ## Error Handling & Recovery
 
@@ -619,7 +654,7 @@ use switchy_schema::{Result, MigrationError};
 // Handle different error types
 match runner.run(db).await {
     Ok(()) => println!("Migrations completed successfully"),
-    Err(MigrationError::DirtyState { migrations }) => {
+    Err(MigrationError::DirtyState { migrations, .. }) => {
         println!("Migrations in progress - may need recovery: {:?}", migrations);
         // Use runner.retry_migration(db, &id) or CLI recovery commands
     }
@@ -639,6 +674,10 @@ match runner.run(db).await {
 
 The system provides structured migration errors:
 
+- **UnknownMigration**: The migration to run up to doesn't exist
+- **NotApplied**: The migration to roll back to isn't applied
+- **Locked**: Another runner has the lock for too long
+- **LockLost**: Another runner took the lock over
 - **DirtyState**: Migrations currently running (in-progress state)
 - **ChecksumValidationFailed**: Migration file(s) changed after execution
 - **Database**: Database connectivity or SQL errors

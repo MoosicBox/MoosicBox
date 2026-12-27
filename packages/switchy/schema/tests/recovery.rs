@@ -137,7 +137,7 @@ async fn test_dirty_state_detection() {
     let result = runner.run(&*db).await;
     assert!(result.is_err());
 
-    if let Err(MigrationError::DirtyState { migrations }) = result {
+    if let Err(MigrationError::DirtyState { migrations, .. }) = result {
         assert_eq!(migrations.len(), 1);
         assert_eq!(migrations[0], "001_interrupted_migration");
     } else {
@@ -727,7 +727,7 @@ async fn test_in_progress_migrations_still_block() {
     let result = runner.run(&*db).await;
     assert!(result.is_err());
 
-    if let Err(MigrationError::DirtyState { migrations }) = result {
+    if let Err(MigrationError::DirtyState { migrations, .. }) = result {
         assert_eq!(migrations.len(), 1);
         assert_eq!(migrations[0], "001_in_progress_migration");
     } else {

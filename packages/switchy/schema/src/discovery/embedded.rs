@@ -147,6 +147,13 @@ impl Migration<'static> for EmbeddedMigration {
         Ok(())
     }
 
+    fn is_transactional(&self) -> bool {
+        [&self.up_content, &self.down_content]
+            .into_iter()
+            .flatten()
+            .all(|x| super::is_transactional_sql(&String::from_utf8_lossy(x)))
+    }
+
     async fn up_checksum(&self) -> Result<bytes::Bytes> {
         let mut hasher = Sha256::new();
         match &self.up_content {

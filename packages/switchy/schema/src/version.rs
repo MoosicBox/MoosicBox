@@ -22,6 +22,7 @@
 //! * `finished_on` (DATETIME): When the migration completed (NULL for in-progress)
 //! * `status` (TEXT): Migration status ('`in_progress`', 'completed', 'failed')
 //! * `failure_reason` (TEXT): Error message if migration failed (NULL otherwise)
+//! * `run_order` (BIGINT): Counts up with every migration that's run
 //!
 //! ## Usage
 //!
@@ -49,17 +50,22 @@
 //! # }
 //! ```
 
+use std::collections::BTreeSet;
+
 use crate::{Result, migration::MigrationStatus};
 use chrono::NaiveDateTime;
 use moosicbox_json_utils::{MissingValue, ParseError, ToValueType, database::ToValue};
 use switchy_database::{
     Database, DatabaseValue, Row,
-    query::{FilterableQuery, where_eq, where_not_eq},
-    schema::{Column, DataType},
+    query::FilterableQuery,
+    schema::{Column, DataType, TableInfo},
 };
 
 /// Default name for the migration tracking table
 pub const DEFAULT_MIGRATIONS_TABLE: &str = "__switchy_migrations";
+
+/// What the IDs are, which are often the names of directories.
+const ID_TYPE: DataType = DataType::VarChar(255);
 
 /// Migration record information
 ///
@@ -78,9 +84,76 @@ pub struct MigrationRecord {
     /// Error message if migration failed (None otherwise)
     pub failure_reason: Option<String>,
     /// Hex-encoded SHA-256 checksum of the up migration (64 characters)
-    pub up_checksum: String,
-    /// Hex-encoded SHA-256 checksum of the down migration (64 characters)
-    pub down_checksum: String,
+    ///
+    /// `None` when it isn't known: the migration was marked as completed by hand,
+    /// or recorded before there were checksums. The table has 64 zeros for that.
+    pub up_checksum: Option<String>,
+    /// Hex-encoded SHA-256 checksum of the down migration (64 characters), or
+    /// `None` like [`up_checksum`](Self::up_checksum)
+    pub down_checksum: Option<String>,
+}
+
+/// What the table has for a checksum that isn't known.
+fn unknown_checksum() -> String {
+    hex::encode([0_u8; 32])
+}
+
+/// A checksum as it's recorded, or `None` for one that isn't known.
+pub(crate) fn known_checksum(checksum: String) -> Option<String> {
+    (checksum != unknown_checksum()).then_some(checksum)
+}
+
+/// A row of the tracking table.
+struct StoredRecord {
+    run_order: Option<i64>,
+    record: MigrationRecord,
+}
+
+/// What the tracking table says.
+pub(crate) struct History {
+    /// One record for each migration, in the order they were run.
+    pub records: Vec<MigrationRecord>,
+    /// Whether the table exists and needs no upgrade.
+    pub is_current: bool,
+}
+
+/// Bring the rows in the order they were run, with one for each migration.
+///
+/// Earlier versions added a row for every attempt. A completed one stands for all
+/// of them, then one that's in progress, and among equals the last.
+fn merge(mut rows: Vec<StoredRecord>) -> Vec<StoredRecord> {
+    const fn rank(row: &StoredRecord) -> u8 {
+        match row.record.status {
+            MigrationStatus::Completed => 2,
+            MigrationStatus::InProgress => 1,
+            MigrationStatus::Failed => 0,
+        }
+    }
+
+    // Rows without an order were added by an earlier version, after the others
+    rows.sort_by_key(|x| (x.run_order.is_none(), x.run_order, x.record.run_on));
+
+    let mut merged: Vec<StoredRecord> = Vec::with_capacity(rows.len());
+    for row in rows {
+        match merged.iter().position(|x| x.record.id == row.record.id) {
+            Some(index) if rank(&merged[index]) > rank(&row) => {}
+            Some(index) => {
+                merged.remove(index);
+                merged.push(row);
+            }
+            None => merged.push(row),
+        }
+    }
+    merged
+}
+
+/// Whether the database itself keeps an ID from being recorded twice.
+fn has_key(table: &TableInfo) -> bool {
+    table.columns.get("id").is_some_and(|x| x.is_primary_key)
+        || table
+            .indexes
+            .values()
+            .any(|x| x.unique && x.columns == ["id"])
 }
 
 impl MissingValue<MigrationRecord> for &Row {}
@@ -106,9 +179,11 @@ impl ToValueType<MigrationRecord> for &Row {
                 .map_err(|e| ParseError::ConvertType(format!("failure_reason: {e}")))?,
             up_checksum: self
                 .to_value("up_checksum")
+                .map(known_checksum)
                 .map_err(|e| ParseError::ConvertType(format!("up_checksum: {e}")))?,
             down_checksum: self
                 .to_value("down_checksum")
+                .map(known_checksum)
                 .map_err(|e| ParseError::ConvertType(format!("down_checksum: {e}")))?,
         })
     }
@@ -133,6 +208,7 @@ impl ToValueType<MigrationRecord> for &Row {
 /// * `finished_on` (DATETIME): Timestamp when migration completed (NULL for in-progress)
 /// * `status` (TEXT): Migration status ('`in_progress`', 'completed', 'failed')
 /// * `failure_reason` (TEXT): Error message if migration failed (NULL otherwise)
+/// * `run_order` (BIGINT): Counts up with every migration that's run
 ///
 /// ## Custom Table Names
 ///
@@ -174,23 +250,12 @@ impl VersionTracker {
         &self.table_name
     }
 
-    async fn upgrade_existing_table(
-        &self,
-        db: &dyn Database,
-        table: &switchy_database::schema::TableInfo,
-    ) -> Result<()> {
-        let has_id = table.columns.contains_key("id");
-        let has_name = table.columns.contains_key("name");
-        if !table.columns.contains_key("run_on") || !has_id && !has_name {
-            return Err(crate::MigrationError::Validation(format!(
-                "Migration tracking table '{}' has an incompatible schema",
-                self.table_name
-            )));
-        }
+    async fn upgrade_existing_table(&self, db: &dyn Database, table: &TableInfo) -> Result<()> {
+        self.check_is_compatible(table)?;
 
-        let unknown_checksum = DatabaseValue::String(hex::encode([0_u8; 32]));
+        let unknown_checksum = DatabaseValue::String(unknown_checksum());
         let mut statement = switchy_database::schema::alter_table(&self.table_name);
-        if !has_id {
+        if !table.columns.contains_key("id") {
             statement = statement.rename_column("name".to_string(), "id".to_string());
         }
         for (name, data_type, nullable, default) in [
@@ -216,6 +281,8 @@ impl VersionTracker {
                 )),
             ),
             ("failure_reason", DataType::Text, true, None),
+            // An earlier version can still add rows, without it
+            ("run_order", DataType::BigInt, true, None),
         ] {
             if !table.columns.contains_key(name) {
                 statement = statement.add_column(name.to_string(), data_type, nullable, default);
@@ -230,7 +297,166 @@ impl VersionTracker {
             }
             transaction.commit().await?;
         }
+
+        self.merge_stored_records(db).await?;
+
+        if !has_key(table) {
+            if !db.can_index_text() {
+                switchy_database::schema::alter_table(&self.table_name)
+                    .modify_column("id".to_string(), ID_TYPE, Some(false), None)
+                    .execute(db)
+                    .await?;
+            }
+            db.create_index(&format!("ux_{}_id", self.table_name))
+                .table(&self.table_name)
+                .column("id")
+                .unique(true)
+                .execute(db)
+                .await?;
+        }
         Ok(())
+    }
+
+    fn check_is_compatible(&self, table: &TableInfo) -> Result<()> {
+        let has = |name| table.columns.contains_key(name);
+        if has("run_on") && (has("id") || has("name")) {
+            return Ok(());
+        }
+        Err(crate::MigrationError::Validation(format!(
+            "Migration tracking table '{}' has an incompatible schema",
+            self.table_name
+        )))
+    }
+
+    /// The rows of the table, also of one that isn't upgraded yet.
+    async fn stored_records(
+        &self,
+        db: &dyn Database,
+        table: &TableInfo,
+    ) -> Result<Vec<StoredRecord>> {
+        self.check_is_compatible(table)?;
+
+        let id = if table.columns.contains_key("id") {
+            "id"
+        } else {
+            "name"
+        };
+        let defaults = [
+            ("finished_on", DatabaseValue::Null),
+            ("status", MigrationStatus::Completed.to_string().into()),
+            ("failure_reason", DatabaseValue::Null),
+            ("up_checksum", unknown_checksum().into()),
+            ("down_checksum", unknown_checksum().into()),
+            ("run_order", DatabaseValue::Null),
+        ];
+        let (stored, missing): (Vec<_>, Vec<_>) = defaults
+            .into_iter()
+            .partition(|(name, _)| table.columns.contains_key(*name));
+        let mut columns = vec![id, "run_on"];
+        columns.extend(stored.iter().map(|(name, _)| *name));
+
+        db.select(&self.table_name)
+            .columns(&columns)
+            .execute(db)
+            .await?
+            .into_iter()
+            .map(|mut row| {
+                for (name, _) in &mut row.columns {
+                    if name == "name" {
+                        *name = "id".to_string();
+                    }
+                }
+                row.columns
+                    .extend(missing.iter().map(|(k, v)| ((*k).to_string(), v.clone())));
+                Ok(StoredRecord {
+                    run_order: row.get("run_order").and_then(|x| x.as_i64()),
+                    record: (&row).to_value_type().map_err(|e| {
+                        crate::MigrationError::Validation(format!("Row conversion failed: {e}"))
+                    })?,
+                })
+            })
+            .collect()
+    }
+
+    /// Read the table without changing anything, whether it exists or not.
+    pub(crate) async fn history(&self, db: &dyn Database) -> Result<History> {
+        let Some(table) = db.get_table_info(&self.table_name).await? else {
+            return Ok(History {
+                records: vec![],
+                is_current: false,
+            });
+        };
+        let rows = self.stored_records(db, &table).await?;
+        Ok(History {
+            // The order is the last column that was added, and the key comes after it
+            is_current: has_key(&table)
+                && table.columns.contains_key("run_order")
+                && rows.iter().all(|x| x.run_order.is_some()),
+            records: merge(rows).into_iter().map(|x| x.record).collect(),
+        })
+    }
+
+    /// Leave one row for each migration, and give an order to those without one.
+    async fn merge_stored_records(&self, db: &dyn Database) -> Result<()> {
+        let Some(table) = db.get_table_info(&self.table_name).await? else {
+            return Ok(());
+        };
+        let rows = self.stored_records(db, &table).await?;
+        let count = |id: &str| rows.iter().filter(|x| x.record.id == id).count();
+        let duplicates = rows
+            .iter()
+            .map(|x| x.record.id.clone())
+            .filter(|id| count(id) > 1)
+            .collect::<BTreeSet<_>>();
+        let mut last = rows.iter().filter_map(|x| x.run_order).max().unwrap_or(0);
+        if duplicates.is_empty() && rows.iter().all(|x| x.run_order.is_some()) {
+            return Ok(());
+        }
+
+        let transaction = db.begin_transaction().await?;
+        let result = async {
+            for StoredRecord { run_order, record } in merge(rows) {
+                let run_order = run_order.unwrap_or_else(|| {
+                    last += 1;
+                    last
+                });
+                if duplicates.contains(&record.id) {
+                    transaction
+                        .delete(&self.table_name)
+                        .where_eq("id", &record.id)
+                        .execute(&*transaction)
+                        .await?;
+                    transaction
+                        .insert(&self.table_name)
+                        .value("id", record.id)
+                        .value("run_on", record.run_on)
+                        .value("finished_on", record.finished_on)
+                        .value("status", record.status.to_string())
+                        .value("failure_reason", record.failure_reason)
+                        .value(
+                            "up_checksum",
+                            record.up_checksum.unwrap_or_else(unknown_checksum),
+                        )
+                        .value(
+                            "down_checksum",
+                            record.down_checksum.unwrap_or_else(unknown_checksum),
+                        )
+                        .value("run_order", run_order)
+                        .execute(&*transaction)
+                        .await?;
+                } else {
+                    transaction
+                        .update(&self.table_name)
+                        .value("run_order", run_order)
+                        .where_eq("id", &record.id)
+                        .execute(&*transaction)
+                        .await?;
+                }
+            }
+            Ok(())
+        }
+        .await;
+        crate::runner::finish(transaction, result).await
     }
 
     /// Ensure the migrations tracking table exists and upgrade recognized legacy schemas.
@@ -238,7 +464,8 @@ impl VersionTracker {
     /// Tables using the historical `name`/`run_on` schema are upgraded in place.
     /// Existing migration identifiers and timestamps are preserved, while fields
     /// unavailable in the legacy schema receive completed/unknown defaults.
-    /// Interrupted compatible upgrades are completed idempotently.
+    /// Migrations that earlier versions recorded more than once are merged into one
+    /// record. Interrupted compatible upgrades are completed idempotently.
     ///
     /// # Errors
     ///
@@ -256,7 +483,7 @@ impl VersionTracker {
                 name: "id".to_string(),
                 nullable: false,
                 auto_increment: false,
-                data_type: DataType::Text,
+                data_type: ID_TYPE,
                 default: None,
             })
             .column(Column {
@@ -301,6 +528,14 @@ impl VersionTracker {
                 data_type: DataType::Text,
                 default: None,
             })
+            .column(Column {
+                name: "run_order".to_string(),
+                nullable: true,
+                auto_increment: false,
+                data_type: DataType::BigInt,
+                default: None,
+            })
+            .primary_key("id")
             .execute(db)
             .await?;
 
@@ -347,49 +582,86 @@ impl VersionTracker {
         db: &dyn Database,
         migration_id: &str,
     ) -> Result<bool> {
-        let results = db
-            .select(&self.table_name)
-            .columns(&["id", "status"])
-            .where_eq("id", migration_id)
-            .execute(db)
-            .await?;
-
-        // Check if any result has status = 'completed'
-        for row in &results {
-            if let Some(status_value) = row.get("status")
-                && let Some(status_str) = status_value.as_str()
-                && status_str == MigrationStatus::Completed.to_string()
-            {
-                return Ok(true);
-            }
-        }
-
-        Ok(false)
+        Ok(self
+            .get_migration_status(db, migration_id)
+            .await?
+            .is_some_and(|x| x.status == MigrationStatus::Completed))
     }
 
     /// Record a migration as completed
     ///
     /// This method records a migration as completed in the new schema.
     /// For migrations that need progress tracking, use `record_migration_started()`
-    /// followed by `update_migration_status()`.
+    /// followed by `update_migration_status()`. Its checksums aren't known. An
+    /// earlier record of the migration is replaced.
     ///
     /// # Errors
     ///
     /// * If the database insert fails
     pub async fn record_migration(&self, db: &dyn Database, migration_id: &str) -> Result<()> {
-        // Use default checksums (32 zero bytes each) for direct completed migrations
-        let up_checksum_hex = hex::encode(vec![0u8; 32]);
-        let down_checksum_hex = hex::encode(vec![0u8; 32]);
+        self.record(
+            db,
+            migration_id,
+            MigrationStatus::Completed,
+            None,
+            (unknown_checksum(), unknown_checksum()),
+        )
+        .await
+    }
 
-        db.insert(&self.table_name)
-            .value("id", migration_id)
-            .value("status", MigrationStatus::Completed.to_string())
-            .value("finished_on", DatabaseValue::Now)
-            .value("failure_reason", DatabaseValue::Null)
-            .value("up_checksum", up_checksum_hex)
-            .value("down_checksum", down_checksum_hex)
+    /// Record a migration as run now, instead of what was recorded about it before.
+    async fn record(
+        &self,
+        db: &dyn Database,
+        migration_id: &str,
+        status: MigrationStatus,
+        failure_reason: Option<String>,
+        (up_checksum, down_checksum): (String, String),
+    ) -> Result<()> {
+        let rows = db
+            .select(&self.table_name)
+            .columns(&["id", "run_order"])
             .execute(db)
             .await?;
+        let last = rows
+            .iter()
+            .filter_map(|x| x.get("run_order")?.as_i64())
+            .max()
+            .unwrap_or(0);
+        let is_recorded = rows.iter().any(|x| {
+            x.get("id")
+                .is_some_and(|x| x.as_str() == Some(migration_id))
+        });
+        let finished_on = if status == MigrationStatus::InProgress {
+            DatabaseValue::Null
+        } else {
+            DatabaseValue::Now
+        };
+
+        if is_recorded {
+            db.update(&self.table_name)
+                .value("run_on", DatabaseValue::Now)
+                .value("run_order", last + 1)
+                .value("status", status.to_string())
+                .value("finished_on", finished_on)
+                .value("failure_reason", failure_reason)
+                .value("up_checksum", up_checksum)
+                .value("down_checksum", down_checksum)
+                .where_eq("id", migration_id)
+                .execute(db)
+                .await?;
+        } else {
+            db.insert(&self.table_name)
+                .value("id", migration_id)
+                .value("run_order", last + 1)
+                .value("status", status.to_string())
+                .value("finished_on", finished_on)
+                .value("failure_reason", failure_reason)
+                .value("up_checksum", up_checksum)
+                .value("down_checksum", down_checksum)
+                .execute(db)
+                .await?;
+        }
 
         Ok(())
     }
@@ -398,7 +670,7 @@ impl VersionTracker {
     ///
     /// This method records a migration in '`in_progress`' status and must be
     /// followed by a call to `update_migration_status()` when the migration
-    /// completes or fails.
+    /// completes or fails. An earlier record of the migration is replaced.
     ///
     /// # Errors
     ///
@@ -425,21 +697,33 @@ impl VersionTracker {
             )));
         }
 
-        // Convert to lowercase hex strings (always 64 chars each)
-        let up_checksum_hex = hex::encode(up_checksum);
-        let down_checksum_hex = hex::encode(down_checksum);
+        self.record(
+            db,
+            migration_id,
+            MigrationStatus::InProgress,
+            None,
+            (hex::encode(up_checksum), hex::encode(down_checksum)),
+        )
+        .await
+    }
 
-        db.insert(&self.table_name)
-            .value("id", migration_id)
-            .value("status", MigrationStatus::InProgress.to_string())
-            .value("finished_on", DatabaseValue::Null)
-            .value("failure_reason", DatabaseValue::Null)
-            .value("up_checksum", up_checksum_hex)
-            .value("down_checksum", down_checksum_hex)
-            .execute(db)
-            .await?;
-
-        Ok(())
+    /// Record a migration as failed, when nothing says that it was started.
+    pub(crate) async fn record_migration_failed(
+        &self,
+        db: &dyn Database,
+        migration_id: &str,
+        up_checksum: &bytes::Bytes,
+        down_checksum: &bytes::Bytes,
+        reason: String,
+    ) -> Result<()> {
+        self.record(
+            db,
+            migration_id,
+            MigrationStatus::Failed,
+            Some(reason),
+            (hex::encode(up_checksum), hex::encode(down_checksum)),
+        )
+        .await
     }
 
     /// Update the status of a migration record
@@ -480,30 +764,12 @@ impl VersionTracker {
         db: &dyn Database,
         migration_id: &str,
     ) -> Result<Option<MigrationRecord>> {
-        let results = db
-            .select(&self.table_name)
-            .columns(&[
-                "id",
-                "run_on",
-                "finished_on",
-                "status",
-                "failure_reason",
-                "up_checksum",
-                "down_checksum",
-            ])
-            .where_eq("id", migration_id)
-            .execute(db)
-            .await?;
-
-        results
+        Ok(self
+            .history(db)
+            .await?
+            .records
             .into_iter()
-            .next()
-            .map(|row| {
-                row.to_value_type().map_err(|e| {
-                    crate::MigrationError::Validation(format!("Row conversion failed: {e}"))
-                })
-            })
-            .transpose()
+            .find(|x| x.id == migration_id))
     }
 
     /// Get migrations that are not in 'completed' status (dirty migrations)
@@ -515,34 +781,9 @@ impl VersionTracker {
     ///
     /// * If the database query fails
     pub async fn get_dirty_migrations(&self, db: &dyn Database) -> Result<Vec<MigrationRecord>> {
-        let results = db
-            .select(&self.table_name)
-            .columns(&[
-                "id",
-                "run_on",
-                "finished_on",
-                "status",
-                "failure_reason",
-                "up_checksum",
-                "down_checksum",
-            ])
-            .filter(Box::new(where_not_eq(
-                "status",
-                MigrationStatus::Completed.to_string(),
-            )))
-            .execute(db)
-            .await?;
-
-        let dirty_migrations = results
-            .into_iter()
-            .map(|row| {
-                row.to_value_type().map_err(|e| {
-                    crate::MigrationError::Validation(format!("Row conversion failed: {e}"))
-                })
-            })
-            .collect::<Result<Vec<MigrationRecord>>>()?;
-
-        Ok(dirty_migrations)
+        let mut records = self.history(db).await?.records;
+        records.retain(|x| x.status != MigrationStatus::Completed);
+        Ok(records)
     }
 
     /// Get migrations that are in '`in_progress`' status (blocking migrations)
@@ -557,39 +798,13 @@ impl VersionTracker {
         &self,
         db: &dyn Database,
     ) -> Result<Vec<MigrationRecord>> {
-        let results = db
-            .select(&self.table_name)
-            .columns(&[
-                "id",
-                "run_on",
-                "finished_on",
-                "status",
-                "failure_reason",
-                "up_checksum",
-                "down_checksum",
-            ])
-            .filter(Box::new(where_eq(
-                "status",
-                MigrationStatus::InProgress.to_string(),
-            )))
-            .execute(db)
-            .await?;
-
-        let in_progress_migrations = results
-            .into_iter()
-            .map(|row| {
-                row.to_value_type().map_err(|e| {
-                    crate::MigrationError::Validation(format!("Row conversion failed: {e}"))
-                })
-            })
-            .collect::<Result<Vec<MigrationRecord>>>()?;
-
-        Ok(in_progress_migrations)
+        self.get_applied_migrations(db, MigrationStatus::InProgress)
+            .await
     }
 
     /// Get all successfully applied migration IDs in chronological order
     ///
-    /// Returns migration IDs for all completed migrations, ordered by run time (oldest first).
+    /// Returns migration IDs for all completed migrations, in the order they were run (oldest first).
     /// This method is used by the migration runner to determine rollback order and track applied state.
     ///
     /// This method will return an empty list if the migrations table does not exist.
@@ -602,41 +817,17 @@ impl VersionTracker {
         db: &dyn Database,
         status: impl Into<Option<MigrationStatus>>,
     ) -> Result<Vec<String>> {
-        // Check if the migrations table exists first using the schema feature
-        if db.get_table_info(&self.table_name).await?.is_none() {
-            // Table doesn't exist yet - return empty list (fresh database)
-            return Ok(vec![]);
-        }
-
-        // Table exists, proceed with query
-        let results = db.select(&self.table_name).columns(&["id"]);
-
-        let results = if let Some(status) = status.into() {
-            results.filter(Box::new(where_eq("status", status.to_string())))
-        } else {
-            results
-        };
-
-        let results = results.execute(db).await?;
-
-        let migration_ids: Vec<String> = results
+        Ok(self
+            .get_applied_migrations(db, status)
+            .await?
             .into_iter()
-            .map(|row| {
-                row.to_value("id").map_err(|e| {
-                    crate::MigrationError::Validation(format!(
-                        "Failed to extract migration ID: {e}"
-                    ))
-                })
-            })
-            .collect::<Result<Vec<String>>>()?;
-
-        // Return in chronological order (oldest first) - database returns in insertion order
-        Ok(migration_ids)
+            .map(|x| x.id)
+            .collect())
     }
 
     /// Get all successfully applied migrations with full record details
     ///
-    /// Returns complete migration records for all completed migrations, ordered by run time (oldest first).
+    /// Returns complete migration records for all completed migrations, in the order they were run (oldest first).
     /// This method is used by checksum validation to access stored checksums for comparison.
     ///
     /// This method will return an empty list if the migrations table does not exist.
@@ -650,43 +841,11 @@ impl VersionTracker {
         db: &dyn Database,
         status: impl Into<Option<MigrationStatus>>,
     ) -> Result<Vec<MigrationRecord>> {
-        // Check if the migrations table exists first using the schema feature
-        if db.get_table_info(&self.table_name).await?.is_none() {
-            // Table doesn't exist yet - return empty list (fresh database)
-            return Ok(vec![]);
+        let mut records = self.history(db).await?.records;
+        if let Some(status) = status.into() {
+            records.retain(|x| x.status == status);
         }
-
-        let results = db.select(&self.table_name).columns(&[
-            "id",
-            "run_on",
-            "finished_on",
-            "status",
-            "failure_reason",
-            "up_checksum",
-            "down_checksum",
-        ]);
-
-        let results = if let Some(status) = status.into() {
-            results.filter(Box::new(where_eq("status", status.to_string())))
-        } else {
-            results
-        };
-
-        let results = results.execute(db).await?;
-
-        let migration_records: Vec<MigrationRecord> = results
-            .into_iter()
-            .map(|row| {
-                row.to_value_type().map_err(|e| {
-                    crate::MigrationError::Validation(format!(
-                        "Failed to parse migration record: {e}"
-                    ))
-                })
-            })
-            .collect::<Result<Vec<MigrationRecord>>>()?;
-
-        // Return in chronological order (oldest first) - database returns in insertion order
-        Ok(migration_records)
+        Ok(records)
     }
 
     /// Remove a migration record from the tracking table

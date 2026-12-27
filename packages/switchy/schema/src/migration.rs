@@ -261,14 +261,20 @@ pub trait Migration<'a>: Send + Sync + 'a {
     /// process is stopped half way, the database rolls it back and the next run
     /// starts it again. It can't begin or commit a transaction itself, nor do what
     /// the database only does outside of one, such as changing `SQLite`'s journal
-    /// mode.
+    /// mode or its `foreign_keys` pragma, or creating an index concurrently on
+    /// `PostgreSQL`. Return `false` for a migration that does.
     ///
-    /// The default implementation returns `false`.
+    /// It makes no difference on databases that can't undo changes to the schema: see
+    /// [`Database::has_transactional_ddl`].
+    ///
+    /// The default implementation returns `true`.
     fn is_transactional(&self) -> bool {
-        false
+        true
     }
 
     /// Calculate the checksum for the up migration
+    ///
+    /// 32 zero bytes, which is the default, mean that it isn't known.
     ///
     /// # Errors
     ///
@@ -279,6 +285,8 @@ pub trait Migration<'a>: Send + Sync + 'a {
     }
 
     /// Calculate the checksum for the down migration
+    ///
+    /// 32 zero bytes, which is the default, mean that it isn't known.
     ///
     /// # Errors
     ///

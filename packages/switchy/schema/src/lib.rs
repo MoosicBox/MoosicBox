@@ -153,6 +153,7 @@
 pub mod checksum_database;
 pub mod digest;
 pub mod discovery;
+pub mod lock;
 pub mod migration;
 pub mod runner;
 pub mod version;
@@ -314,6 +315,16 @@ impl std::fmt::Display for ChecksumMismatch {
     }
 }
 
+/// The warning about the owner of the lock in [`MigrationError::DirtyState`].
+fn may_still_run(owner: Option<&str>) -> String {
+    owner.map_or_else(String::new, |owner| {
+        format!(
+            ". The runner {owner} has the lock and may still be running: make sure that it isn't \
+             before you force anything or mark a migration as completed"
+        )
+    })
+}
+
 /// Errors that can occur during migration operations
 ///
 /// This enum covers all possible error conditions in the migration system,
@@ -357,11 +368,41 @@ pub enum MigrationError {
     /// Dirty state detected
     ///
     /// Occurs when there are migrations in '`in_progress`' state that prevent new migrations from running.
-    #[error("Dirty migration state detected. Migrations in progress: {}", migrations.join(", "))]
+    #[error(
+        "Dirty migration state detected. Migrations in progress: {}{}",
+        migrations.join(", "),
+        may_still_run(owner.as_deref())
+    )]
     DirtyState {
         /// List of migration IDs that are in dirty state
         migrations: Vec<String>,
+        /// Who has the lock, and may still be running them
+        ///
+        /// `None` if nobody has it.
+        owner: Option<String>,
     },
+
+    /// The migration to run up to isn't in the source
+    #[error("Migration '{0}' doesn't exist")]
+    UnknownMigration(String),
+
+    /// The migration to roll back to isn't applied
+    #[error("Migration '{0}' isn't applied")]
+    NotApplied(String),
+
+    /// Another migration runner had the lock for longer than the time limit
+    #[error("Another migration runner has the lock: {owner}")]
+    Locked {
+        /// Who has the lock
+        owner: String,
+    },
+
+    /// Another migration runner took the lock over, because this one gave no sign of
+    /// life for too long
+    ///
+    /// The migrations until then are done, and the next one wasn't started.
+    #[error("Another migration runner took the lock over")]
+    LockLost,
 
     /// Invalid checksum
     ///
@@ -580,6 +621,7 @@ mod migration_error_tests {
     fn test_migration_error_dirty_state() {
         let err = MigrationError::DirtyState {
             migrations: vec!["001_first".to_string(), "002_second".to_string()],
+            owner: None,
         };
         let display = err.to_string();
         assert!(display.contains("Dirty migration state"));
@@ -591,9 +633,11 @@ mod migration_error_tests {
     fn test_migration_error_dirty_state_single() {
         let err = MigrationError::DirtyState {
             migrations: vec!["single_migration".to_string()],
+            owner: Some("someone".to_string()),
         };
         let display = err.to_string();
         assert!(display.contains("single_migration"));
+        assert!(display.contains("someone has the lock and may still be running"));
     }
 
     #[test_log::test]
