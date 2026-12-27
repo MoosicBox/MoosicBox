@@ -20,7 +20,8 @@ use std::{
 use async_trait::async_trait;
 use futures::{Stream, StreamExt};
 use sqlx::{
-    Column, Executor, PgPool, Postgres, Row, Statement, Transaction, TypeInfo, Value, ValueRef,
+    Column, Connection as _, Executor, PgPool, Postgres, Row, Statement, Transaction, TypeInfo,
+    Value, ValueRef,
     pool::PoolConnection,
     postgres::{PgArguments, PgRow, PgStatement, PgTypeInfo, PgValueRef},
     query::Query,
@@ -428,6 +429,13 @@ impl<T: Expression + ?Sized> ToSql for T {
 #[derive(Debug)]
 pub struct PostgresSqlxTransaction {
     transaction: Arc<Mutex<Option<Transaction<'static, Postgres>>>>,
+    changed_tables: Arc<AtomicBool>,
+}
+
+impl Drop for PostgresSqlxTransaction {
+    fn drop(&mut self) {
+        super::abandon_transaction(&self.transaction, &self.changed_tables);
+    }
 }
 
 impl PostgresSqlxTransaction {
@@ -436,6 +444,7 @@ impl PostgresSqlxTransaction {
     pub fn new(transaction: Transaction<'static, Postgres>) -> Self {
         Self {
             transaction: Arc::new(Mutex::new(Some(transaction))),
+            changed_tables: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -494,7 +503,14 @@ impl PostgresSqlxDatabase {
     /// This should be called after schema-modifying operations to ensure subsequent queries
     /// see the updated schema metadata.
     pub async fn clear_connection_cache(&self) {
-        self.connection.lock().await.take();
+        let connection = self.connection.lock().await.take();
+        // It goes back to the pool, where its prepared statements would outlive the change
+        if let Some(connection) = connection
+            && let Ok(mut connection) = connection.try_lock()
+            && let Err(e) = connection.clear_cached_statements().await
+        {
+            log::warn!("Failed to clear the prepared statements of a connection: {e}");
+        }
     }
 }
 
@@ -1062,7 +1078,7 @@ impl Database for PostgresSqlxDatabase {
     }
 
     async fn clear_connection_cache(&self) {
-        self.connection.lock().await.take();
+        Self::clear_connection_cache(self).await;
     }
 
     async fn set_password(&self, password: &str) -> Result<(), DatabaseError> {
@@ -1323,6 +1339,7 @@ impl Database for PostgresSqlxTransaction {
         let tx = transaction_guard
             .as_mut()
             .ok_or(DatabaseError::TransactionCommitted)?;
+        self.changed_tables.store(true, Ordering::SeqCst);
 
         postgres_sqlx_exec_create_table(&mut *tx, statement).await?;
 
@@ -1339,6 +1356,7 @@ impl Database for PostgresSqlxTransaction {
         let tx = transaction_guard
             .as_mut()
             .ok_or(DatabaseError::TransactionCommitted)?;
+        self.changed_tables.store(true, Ordering::SeqCst);
 
         #[cfg(feature = "cascade")]
         {
@@ -1412,6 +1430,7 @@ impl Database for PostgresSqlxTransaction {
         let tx = transaction_guard
             .as_mut()
             .ok_or(DatabaseError::TransactionCommitted)?;
+        self.changed_tables.store(true, Ordering::SeqCst);
 
         postgres_sqlx_exec_alter_table(&mut *tx, statement).await?;
 
@@ -1635,6 +1654,7 @@ impl Database for PostgresSqlxTransaction {
 struct PostgresSqlxSavepoint {
     name: String,
     transaction: Arc<Mutex<Option<Transaction<'static, Postgres>>>>,
+    changed_tables: Arc<AtomicBool>,
     released: AtomicBool,
     rolled_back: AtomicBool,
 }
@@ -1691,6 +1711,11 @@ impl crate::Savepoint for PostgresSqlxSavepoint {
 
         let mut transaction_guard = self.transaction.lock().await;
         if let Some(tx) = transaction_guard.as_mut() {
+            if self.changed_tables.load(Ordering::SeqCst) {
+                tx.clear_cached_statements()
+                    .await
+                    .map_err(SqlxDatabaseError::Sqlx)?;
+            }
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "ROLLBACK TO SAVEPOINT {}",
                 self.name
@@ -1714,9 +1739,9 @@ impl crate::Savepoint for PostgresSqlxSavepoint {
 impl crate::DatabaseTransaction for PostgresSqlxTransaction {
     #[allow(clippy::significant_drop_tightening)]
     async fn commit(self: Box<Self>) -> Result<(), DatabaseError> {
-        let mut transaction_guard = self.transaction.lock().await;
-        let tx = transaction_guard
-            .take()
+        let tx = super::take_transaction(&self.transaction, &self.changed_tables)
+            .await
+            .map_err(SqlxDatabaseError::Sqlx)?
             .ok_or(DatabaseError::TransactionCommitted)?;
 
         tx.commit().await.map_err(SqlxDatabaseError::Sqlx)?;
@@ -1726,9 +1751,9 @@ impl crate::DatabaseTransaction for PostgresSqlxTransaction {
 
     #[allow(clippy::significant_drop_tightening)]
     async fn rollback(self: Box<Self>) -> Result<(), DatabaseError> {
-        let mut transaction_guard = self.transaction.lock().await;
-        let tx = transaction_guard
-            .take()
+        let tx = super::take_transaction(&self.transaction, &self.changed_tables)
+            .await
+            .map_err(SqlxDatabaseError::Sqlx)?
             .ok_or(DatabaseError::TransactionCommitted)?;
 
         tx.rollback().await.map_err(SqlxDatabaseError::Sqlx)?;
@@ -1752,6 +1777,7 @@ impl crate::DatabaseTransaction for PostgresSqlxTransaction {
         Ok(Box::new(PostgresSqlxSavepoint {
             name: name.to_string(),
             transaction: Arc::clone(&self.transaction),
+            changed_tables: Arc::clone(&self.changed_tables),
             released: AtomicBool::new(false),
             rolled_back: AtomicBool::new(false),
         }))
@@ -2162,6 +2188,12 @@ async fn postgres_sqlx_exec_drop_table_cascade(
     connection: &mut PgConnection,
     statement: &crate::schema::DropTableStatement<'_>,
 ) -> Result<(), DatabaseError> {
+    // A prepared `SELECT *` or `RETURNING *` would keep the columns of now
+    connection
+        .clear_cached_statements()
+        .await
+        .map_err(SqlxDatabaseError::Sqlx)?;
+
     // Iterative collection of dependent tables
     let mut to_drop = Vec::new();
     let mut to_check = vec![statement.table_name.to_string()];
@@ -2211,6 +2243,12 @@ async fn postgres_sqlx_exec_drop_table_restrict_native(
     connection: &mut PgConnection,
     statement: &crate::schema::DropTableStatement<'_>,
 ) -> Result<(), DatabaseError> {
+    // A prepared `SELECT *` or `RETURNING *` would keep the columns of now
+    connection
+        .clear_cached_statements()
+        .await
+        .map_err(SqlxDatabaseError::Sqlx)?;
+
     let mut query = "DROP TABLE ".to_string();
 
     if statement.if_exists {
@@ -2235,6 +2273,9 @@ async fn postgres_sqlx_exec_drop_table(
     connection: &mut PgConnection,
     statement: &crate::schema::DropTableStatement<'_>,
 ) -> Result<(), SqlxDatabaseError> {
+    // A prepared `SELECT *` or `RETURNING *` would keep the columns of now
+    connection.clear_cached_statements().await?;
+
     #[cfg(feature = "cascade")]
     {
         use crate::schema::DropBehavior;
@@ -2353,6 +2394,9 @@ pub(crate) async fn postgres_sqlx_exec_alter_table(
     statement: &crate::schema::AlterTableStatement<'_>,
 ) -> Result<(), SqlxDatabaseError> {
     use crate::schema::AlterOperation;
+
+    // A prepared `SELECT *` or `RETURNING *` would keep the columns of now
+    connection.clear_cached_statements().await?;
 
     for operation in &statement.operations {
         match operation {
@@ -4421,6 +4465,12 @@ impl PostgresSqlxDatabase {
         let connection = self.get_connection_internal().await?;
         let mut connection = connection.lock().await;
 
+        if super::changes_tables(statement) {
+            connection
+                .clear_cached_statements()
+                .await
+                .map_err(SqlxDatabaseError::Sqlx)?;
+        }
         connection
             .execute(sqlx::AssertSqlSafe((statement).to_string()))
             .await
@@ -4692,6 +4742,12 @@ impl PostgresSqlxTransaction {
             .as_mut()
             .ok_or(DatabaseError::TransactionCommitted)?;
 
+        if super::changes_tables(statement) {
+            self.changed_tables.store(true, Ordering::SeqCst);
+            tx.clear_cached_statements()
+                .await
+                .map_err(SqlxDatabaseError::Sqlx)?;
+        }
         tx.execute(sqlx::AssertSqlSafe((statement).to_string()))
             .await
             .map_err(SqlxDatabaseError::Sqlx)?;

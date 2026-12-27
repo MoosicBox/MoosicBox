@@ -19,6 +19,8 @@ use std::{
 
 use async_trait::async_trait;
 use futures::{Stream, StreamExt};
+#[cfg(any(feature = "raw-sql", feature = "schema"))]
+use sqlx::Connection as _;
 use sqlx::{
     Column, Executor, MySql, MySqlConnection, MySqlPool, Row, Statement, Transaction, TypeInfo,
     Value, ValueRef,
@@ -2095,6 +2097,12 @@ async fn mysql_sqlx_exec_drop_table_cascade(
     connection: &mut MySqlConnection,
     statement: &crate::schema::DropTableStatement<'_>,
 ) -> Result<(), DatabaseError> {
+    // A prepared `SELECT *` or `RETURNING *` would keep the columns of now
+    connection
+        .clear_cached_statements()
+        .await
+        .map_err(SqlxDatabaseError::Sqlx)?;
+
     // Iterative collection
     let mut to_drop = Vec::new();
     let mut to_check = vec![statement.table_name.to_string()];
@@ -2177,6 +2185,9 @@ async fn mysql_sqlx_exec_drop_table_basic(
     connection: &mut MySqlConnection,
     statement: &crate::schema::DropTableStatement<'_>,
 ) -> Result<(), SqlxDatabaseError> {
+    // A prepared `SELECT *` or `RETURNING *` would keep the columns of now
+    connection.clear_cached_statements().await?;
+
     let mut query = "DROP TABLE ".to_string();
 
     if statement.if_exists {
@@ -2200,6 +2211,9 @@ async fn mysql_sqlx_exec_drop_table(
     connection: &mut MySqlConnection,
     statement: &crate::schema::DropTableStatement<'_>,
 ) -> Result<(), SqlxDatabaseError> {
+    // A prepared `SELECT *` or `RETURNING *` would keep the columns of now
+    connection.clear_cached_statements().await?;
+
     #[cfg(feature = "cascade")]
     {
         use crate::schema::DropBehavior;
@@ -2327,6 +2341,9 @@ pub(crate) async fn mysql_sqlx_exec_alter_table(
     statement: &crate::schema::AlterTableStatement<'_>,
 ) -> Result<(), SqlxDatabaseError> {
     use crate::schema::AlterOperation;
+
+    // A prepared `SELECT *` or `RETURNING *` would keep the columns of now
+    connection.clear_cached_statements().await?;
 
     for operation in &statement.operations {
         match operation {
@@ -4064,6 +4081,12 @@ impl MySqlSqlxDatabase {
         let mut connection = pool.acquire().await.map_err(SqlxDatabaseError::Sqlx)?;
         drop(pool);
 
+        if super::changes_tables(statement) {
+            connection
+                .clear_cached_statements()
+                .await
+                .map_err(SqlxDatabaseError::Sqlx)?;
+        }
         connection
             .execute(sqlx::AssertSqlSafe((statement).to_string()))
             .await
@@ -4203,6 +4226,11 @@ impl MysqlSqlxTransaction {
             .as_mut()
             .ok_or(DatabaseError::TransactionCommitted)?;
 
+        if super::changes_tables(statement) {
+            tx.clear_cached_statements()
+                .await
+                .map_err(SqlxDatabaseError::Sqlx)?;
+        }
         tx.execute(sqlx::AssertSqlSafe((statement).to_string()))
             .await
             .map_err(SqlxDatabaseError::Sqlx)?;
