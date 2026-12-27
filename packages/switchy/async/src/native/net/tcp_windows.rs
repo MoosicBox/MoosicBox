@@ -21,11 +21,12 @@ use std::{
 };
 
 use windows_sys::Win32::{
-    Foundation::{HANDLE, INVALID_HANDLE_VALUE},
+    Foundation::HANDLE,
     Networking::WinSock::{FD_ACCEPT, SOCKET, WSAEVENT, WSAEventSelect, WSAGetLastError},
     System::Threading::{
-        CreateEventW, INFINITE, RegisterWaitForSingleObject, UnregisterWaitEx,
-        WT_EXECUTEINWAITTHREAD,
+        CloseThreadpoolWait, CreateEventW, CreateThreadpoolWait,
+        DisassociateCurrentThreadFromCallback, PTP_CALLBACK_INSTANCE, PTP_WAIT, SetThreadpoolWait,
+        WaitForThreadpoolWaitCallbacks,
     },
 };
 
@@ -287,18 +288,22 @@ fn select_events(socket: &impl AsRawSocket, event: HANDLE, events: u32) -> io::R
 #[derive(Default)]
 struct Waiting(Mutex<Option<Waker>>);
 
-/// The thread pool's wait on an event, which wakes who waits each time the event is signalled.
-struct EventWait {
-    wait: HANDLE,
-    waiting: Arc<Waiting>,
-    /// Resets itself. (Dropped after the wait, which `drop` ends.)
-    event: OwnedHandle,
+impl Waiting {
+    fn replace(&self, waker: Option<Waker>) -> Option<Waker> {
+        std::mem::replace(
+            &mut *self.0.lock().unwrap_or_else(PoisonError::into_inner),
+            waker,
+        )
+    }
 }
 
-// SAFETY: a wait handle may be used from any thread; the rest is `Send` itself.
-unsafe impl Send for EventWait {}
-// SAFETY: as above, and only `drop` uses the handle.
-unsafe impl Sync for EventWait {}
+/// The thread pool's wait on an event, which wakes who waits when the event is signalled.
+struct EventWait {
+    wait: PTP_WAIT,
+    waiting: Arc<Waiting>,
+    /// Resets itself. (Closed after the wait, which `drop` ends.)
+    event: OwnedHandle,
+}
 
 impl EventWait {
     fn new() -> io::Result<Self> {
@@ -310,19 +315,15 @@ impl EventWait {
         // SAFETY: a new handle that nothing else owns.
         let event = unsafe { OwnedHandle::from_raw_handle(event) };
         let waiting = Arc::new(Waiting::default());
-        let mut wait = ptr::null_mut();
-        // SAFETY: `waiting` and the event live until `drop` has ended the wait and its callbacks.
-        let registered = unsafe {
-            RegisterWaitForSingleObject(
-                &raw mut wait,
-                event.as_raw_handle(),
+        // SAFETY: `waiting` lives until `drop` has ended the wait and its callbacks.
+        let wait = unsafe {
+            CreateThreadpoolWait(
                 Some(signalled),
-                Arc::as_ptr(&waiting).cast(),
-                INFINITE,
-                WT_EXECUTEINWAITTHREAD,
+                Arc::as_ptr(&waiting).cast_mut().cast(),
+                ptr::null(),
             )
         };
-        if registered == 0 {
+        if wait == 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(Self {
@@ -332,35 +333,40 @@ impl EventWait {
         })
     }
 
+    /// Has the next signal wake `waker`, also one that came already and woke nobody.
     fn wake_later(&self, waker: &Waker) {
-        let mut waiting = self
-            .waiting
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        match &mut *waiting {
-            Some(known) => known.clone_from(waker),
-            None => *waiting = Some(waker.clone()),
-        }
+        // (Dropped here, without the lock.)
+        drop(self.waiting.replace(Some(waker.clone())));
+        // SAFETY: both handles are live. A callback is for one signal, so this asks for the next.
+        unsafe { SetThreadpoolWait(self.wait, self.event.as_raw_handle(), ptr::null()) };
     }
 }
 
 impl Drop for EventWait {
     fn drop(&mut self) {
-        // SAFETY: ends the wait we registered. This call returns only when no callback runs any
-        // more, so none sees `waiting` after it is gone.
-        unsafe { UnregisterWaitEx(self.wait, INVALID_HANDLE_VALUE) };
+        // SAFETY: ends our wait. No callback starts after the first call, and the second returns when
+        // none sees `waiting` any more: one that wakes somebody no longer counts as running, so this
+        // may be called by that waker. Nothing waits on the event when it is closed.
+        unsafe {
+            SetThreadpoolWait(self.wait, ptr::null_mut(), ptr::null());
+            WaitForThreadpoolWaitCallbacks(self.wait, 1);
+            CloseThreadpoolWait(self.wait);
+        }
     }
 }
 
-unsafe extern "system" fn signalled(waiting: *mut c_void, _timed_out: bool) {
-    // SAFETY: `EventWait` keeps it alive while callbacks may run.
-    let waiting = unsafe { &*waiting.cast::<Waiting>() };
-    let waker = waiting
-        .0
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take();
+unsafe extern "system" fn signalled(
+    callback: PTP_CALLBACK_INSTANCE,
+    waiting: *mut c_void,
+    _wait: PTP_WAIT,
+    _result: u32,
+) {
+    // SAFETY: `EventWait` keeps it alive while a callback counts as running, as this one does.
+    let waker = unsafe { &*waiting.cast::<Waiting>() }.replace(None);
+    // The waker may drop the listener, whose `drop` waits for running callbacks. From here on this
+    // one is none, and uses nothing of the listener.
+    // SAFETY: `callback` is the one that runs on this thread.
+    unsafe { DisassociateCurrentThreadFromCallback(callback) };
     if let Some(waker) = waker {
         waker.wake();
     }
@@ -417,7 +423,7 @@ impl TcpListener {
     /// * The OS error
     pub fn poll_accept(&self, cx: &mut Context<'_>) -> Poll<io::Result<(TcpStream, SocketAddr)>> {
         // First, so that a connection that comes meanwhile wakes. The event is signalled again only
-        // after a call of `accept`, also for a connection that waits already.
+        // after a call of `accept`, then also for a connection that waits already.
         self.wait.wake_later(cx.waker());
         let (stream, addr) = match self.listener.accept() {
             Ok(accepted) => accepted,

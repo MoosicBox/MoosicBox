@@ -78,6 +78,115 @@ fn a_dropped_listener_frees_its_port() {
     GenericRuntime::block_on(&runtime, task).unwrap();
 }
 
+/// Runs `test`, which must end.
+fn in_time(test: impl FnOnce() + Send + 'static) {
+    let (done, is_done) = std::sync::mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        test();
+        done.send(()).unwrap();
+    });
+    let result = is_done.recv_timeout(Duration::from_secs(60));
+    assert_ne!(
+        result,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout),
+        "it hangs"
+    );
+    thread.join().unwrap();
+}
+
+/// Wakers may drop what woke them, as those of a runtime that shuts down do.
+#[test]
+fn a_waker_can_drop_the_listener() {
+    use std::{
+        sync::{Arc, Mutex, mpsc},
+        task::{Context, Wake, Waker},
+    };
+    use switchy_async::net::{TcpListener, TcpStream};
+
+    struct Dropper {
+        listener: Mutex<Option<Arc<TcpListener>>>,
+        dropped: mpsc::Sender<bool>,
+    }
+
+    impl Wake for Dropper {
+        fn wake(self: Arc<Self>) {
+            let listener = self.listener.lock().unwrap().take();
+            let is_last = listener.is_some_and(|listener| Arc::into_inner(listener).is_some());
+            self.dropped.send(is_last).unwrap();
+        }
+    }
+
+    in_time(|| {
+        let runtime = runtime();
+        let task = runtime.spawn(async {
+            let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let other_address = other.local_addr().unwrap();
+            for _ in 0..20 {
+                let listener = Arc::new(TcpListener::bind("127.0.0.1:0").await.unwrap());
+                let address = listener.local_addr().unwrap();
+                let (dropped, is_dropped) = mpsc::channel();
+                let waker = Waker::from(Arc::new(Dropper {
+                    listener: Mutex::new(Some(Arc::clone(&listener))),
+                    dropped,
+                }));
+                let polled = listener.poll_accept(&mut Context::from_waker(&waker));
+                assert!(polled.is_pending());
+                drop((listener, waker));
+                let client = std::net::TcpStream::connect(address).unwrap();
+                while let Err(error) = is_dropped.try_recv().map(|is_last| assert!(is_last)) {
+                    assert_eq!(error, mpsc::TryRecvError::Empty);
+                    time::sleep(Duration::from_millis(1)).await;
+                }
+                drop(client);
+                // Others go on.
+                let client = net_runtime::task::spawn(TcpStream::connect(other_address));
+                other.accept().await.unwrap();
+                client.await.unwrap().unwrap();
+            }
+        });
+        GenericRuntime::block_on(&runtime, task).unwrap();
+    });
+}
+
+/// A runtime ends while connections arrive at its listeners.
+#[test]
+fn a_runtime_ends_while_connections_arrive() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use switchy_async::net::TcpListener;
+
+    in_time(|| {
+        for round in 0..20 {
+            let runtime = runtime();
+            let bind = runtime.spawn(TcpListener::bind("127.0.0.1:0"));
+            let listener = GenericRuntime::block_on(&runtime, bind).unwrap().unwrap();
+            let address = listener.local_addr().unwrap();
+            runtime.spawn(async move { while listener.accept().await.is_ok() {} });
+            let is_over = Arc::new(AtomicBool::new(false));
+            let clients: Vec<_> = (0..4)
+                .map(|_| {
+                    let is_over = Arc::clone(&is_over);
+                    std::thread::spawn(move || {
+                        while !is_over.load(Ordering::Relaxed) {
+                            // (It fails once the listener is gone.)
+                            let limit = Duration::from_millis(100);
+                            let _ = std::net::TcpStream::connect_timeout(&address, limit);
+                        }
+                    })
+                })
+                .collect();
+            std::thread::sleep(Duration::from_millis(round % 5));
+            drop(runtime);
+            is_over.store(true, Ordering::Relaxed);
+            for client in clients {
+                client.join().unwrap();
+            }
+        }
+    });
+}
+
 /// Connections that come together are all accepted, by one accept after the other.
 #[test]
 fn connections_that_wait_are_all_accepted() {
