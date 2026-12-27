@@ -521,6 +521,8 @@ struct Pipe {
     writers: usize,
     nonblocking: bool,
     written: Vec<u8>,
+    /// The program under test died, and its ends closed: see [`close_pipes`].
+    abandoned: bool,
 }
 
 /// One delivered signal, kept for the whole run.
@@ -898,6 +900,35 @@ pub fn close_masters(terminals: &[String]) {
         t.console_handles = 1;
         Kernel::close_master(&mut state, terminal);
         Kernel::close_console(&mut state, terminal);
+    }
+    drop(state);
+    kernel.wake();
+}
+
+/// Close every end of a pipe the program under test holds, as the operating system does when
+/// that program dies: a process that reads its standard input from it is at the end, one that
+/// writes its output to it finds the pipe broken.
+///
+/// The ends simulated processes hold stay open. Handles that still exist act as closed.
+pub fn close_pipes() {
+    let kernel = kernel();
+    kernel.switch();
+    let mut state = lock(&kernel.state);
+    for pipe in state.pipes.values_mut() {
+        pipe.abandoned = true;
+        pipe.readers = 0;
+        pipe.writers = 0;
+    }
+    let held: Vec<Stream> = state
+        .processes
+        .values()
+        .filter(|process| process.state == ProcessState::Running)
+        .flat_map(|process| process.streams)
+        .collect();
+    for stream in held {
+        if matches!(stream, Stream::PipeRead(_) | Stream::PipeWrite(_)) {
+            Kernel::hold(&mut state, stream);
+        }
     }
     drop(state);
     kernel.wake();
@@ -1328,6 +1359,17 @@ impl Kernel {
         }
     }
 
+    /// Release an end of a pipe that the program under test held.
+    fn release_own(state: &mut State, stream: Stream) {
+        let (Stream::PipeRead(id) | Stream::PipeWrite(id)) = stream else {
+            return;
+        };
+        // Those of a program that died were closed then.
+        if state.pipes.get(&id).is_some_and(|pipe| !pipe.abandoned) {
+            Self::release(state, stream);
+        }
+    }
+
     fn release(state: &mut State, stream: Stream) {
         match stream {
             Stream::Terminal(t) => {
@@ -1685,6 +1727,7 @@ impl Kernel {
                 writers: 0,
                 nonblocking: false,
                 written: Vec::new(),
+                abandoned: false,
             },
         );
         id
@@ -3005,7 +3048,7 @@ pub(crate) mod backend {
     impl Drop for PipeReader {
         fn drop(&mut self) {
             let mut state = lock(&self.kernel.state);
-            Kernel::release(&mut state, Stream::PipeRead(self.pipe));
+            Kernel::release_own(&mut state, Stream::PipeRead(self.pipe));
             drop(state);
             self.kernel.wake();
         }
@@ -3065,7 +3108,7 @@ pub(crate) mod backend {
     impl Drop for PipeWriter {
         fn drop(&mut self) {
             let mut state = lock(&self.kernel.state);
-            Kernel::release(&mut state, Stream::PipeWrite(self.pipe));
+            Kernel::release_own(&mut state, Stream::PipeWrite(self.pipe));
             drop(state);
             self.kernel.wake();
         }

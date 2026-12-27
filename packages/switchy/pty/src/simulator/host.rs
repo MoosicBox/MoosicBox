@@ -286,7 +286,7 @@ impl PipeRead {
 
 impl Drop for PipeRead {
     fn drop(&mut self) {
-        Kernel::release(&mut lock(&self.kernel.state), Stream::PipeRead(self.pipe));
+        Kernel::release_own(&mut lock(&self.kernel.state), Stream::PipeRead(self.pipe));
         self.kernel.wake();
     }
 }
@@ -351,7 +351,7 @@ impl PipeWrite {
 
 impl Drop for PipeWrite {
     fn drop(&mut self) {
-        Kernel::release(&mut lock(&self.kernel.state), Stream::PipeWrite(self.pipe));
+        Kernel::release_own(&mut lock(&self.kernel.state), Stream::PipeWrite(self.pipe));
         self.kernel.wake();
     }
 }

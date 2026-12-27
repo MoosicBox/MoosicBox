@@ -161,3 +161,48 @@ fn runs_repeat() {
         "the schedule decides the order of three processes' output"
     );
 }
+
+/// A program that dies closes its ends of its children's pipes, whatever still has their handles.
+#[test]
+fn closing_pipes_ends_what_children_read_and_breaks_what_they_write() {
+    for personality in [Personality::Linux, Personality::MacOs, Personality::Windows] {
+        for seed in 0..5 {
+            run(seed, config(personality, quiet()), || {
+                register_program("reads", |process| {
+                    let mut read = [0; 8];
+                    while process.read(&mut read).is_ok_and(|read| read > 0) {}
+                    3
+                });
+                register_program("writes", |process| {
+                    while process.write(b"more").is_ok() {}
+                    4
+                });
+                // Its child holds the pipe its own output goes to, after it is gone.
+                register_program("shares", |process| {
+                    process.spawn(&["writes"], false).unwrap();
+                    5
+                });
+                let piped = |program: &str| {
+                    Command::new(program)
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::piped())
+                        .spawn()
+                        .unwrap()
+                };
+                let (mut reads, mut writes) = (piped("reads"), piped("writes"));
+                let mut shares = piped("shares");
+                assert_eq!(shares.wait().unwrap().code(), Some(5));
+                assert!(reads.try_wait().unwrap().is_none());
+                kernel::close_pipes();
+                assert_eq!(reads.wait().unwrap().code(), Some(3));
+                assert_eq!(writes.wait().unwrap().code(), Some(4));
+                // The handles that are left close nothing of the pipes made since.
+                let mut later = piped("reads");
+                drop((reads, writes, shares));
+                assert!(later.try_wait().unwrap().is_none());
+                drop(later.stdin.take());
+                assert_eq!(later.wait().unwrap().code(), Some(3));
+            });
+        }
+    }
+}
