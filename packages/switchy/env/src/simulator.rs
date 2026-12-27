@@ -235,7 +235,7 @@ struct Sealed(Arc<SimulatorEnv>);
 /// one, else the run's sealed environment, and outside a run the process-wide simulated
 /// environment.
 fn provider() -> Arc<SimulatorEnv> {
-    let isolated = switchy_simulation::state_with(|| Isolated(RwLock::new(None)))
+    let isolated = switchy_simulation::process::state_with(|| Isolated(RwLock::new(None)))
         .0
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -243,7 +243,7 @@ fn provider() -> Arc<SimulatorEnv> {
     isolated.unwrap_or_else(|| {
         if switchy_simulation::in_run() {
             Arc::clone(
-                &switchy_simulation::state_with(|| {
+                &switchy_simulation::process::state_with(|| {
                     Sealed(Arc::new(SimulatorEnv::from_base(sealed_vars)))
                 })
                 .0,
@@ -254,8 +254,8 @@ fn provider() -> Arc<SimulatorEnv> {
     })
 }
 
-/// Give the current simulation run (its `switchy_simulation` context) an environment of its
-/// own, holding exactly `vars`.
+/// Give the current simulation run (its `switchy_simulation` context), or the current process
+/// of one (`switchy_simulation::process`), an environment of its own, holding exactly `vars`.
 ///
 /// Every read and write on threads of that run then sees only
 /// these variables, never the host's, so a run does not depend on where it is executed and
@@ -265,20 +265,44 @@ pub fn isolate(vars: impl IntoIterator<Item = (String, String)>) {
         vars: Arc::new(RwLock::new(vars.into_iter().collect())),
         base: BTreeMap::new,
     };
-    *switchy_simulation::state_with(|| Isolated(RwLock::new(None)))
+    *switchy_simulation::process::state_with(|| Isolated(RwLock::new(None)))
         .0
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(env));
 }
 
-/// Whether the current simulation run has an environment of its own (see [`isolate`]).
+/// Whether the current simulation run, or its current process, has an environment of its own (see [`isolate`]).
 #[must_use]
 pub fn is_isolated() -> bool {
-    switchy_simulation::state_with(|| Isolated(RwLock::new(None)))
+    switchy_simulation::process::state_with(|| Isolated(RwLock::new(None)))
         .0
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .is_some()
+}
+
+/// The program's arguments, the first of which names it (see [`std::env::args_os`]): those of
+/// the current simulated process, or of this one outside any.
+#[must_use]
+pub fn args_os() -> std::vec::IntoIter<std::ffi::OsString> {
+    switchy_simulation::process::current()
+        .map_or_else(
+            || std::env::args_os().collect(),
+            |process| process.args().to_vec(),
+        )
+        .into_iter()
+}
+
+/// The program's file (see [`std::env::current_exe`]): that of the current simulated process,
+/// or of this one outside any.
+///
+/// # Errors
+///
+/// * As [`std::env::current_exe`], outside a simulated process
+pub fn current_exe() -> std::io::Result<std::path::PathBuf> {
+    switchy_simulation::process::current().map_or_else(std::env::current_exe, |process| {
+        Ok(process.executable().to_owned())
+    })
 }
 
 /// Get an environment variable as an `OsString`, as [`std::env::var_os`] does

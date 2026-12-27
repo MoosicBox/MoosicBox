@@ -206,3 +206,94 @@ fn closing_pipes_ends_what_children_read_and_breaks_what_they_write() {
         }
     }
 }
+
+/// Real programs, each with threads, a runtime's worth of state and an environment of its own,
+/// beside each other.
+#[test]
+fn whole_programs_share_nothing_and_end_with_their_threads() {
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct Mine(Mutex<Vec<String>>);
+
+    fn main_of_a_program(seen: &Arc<Mutex<Vec<String>>>) -> i32 {
+        let args: Vec<_> = switchy_env::args_os()
+            .map(|arg| arg.into_string().unwrap())
+            .collect();
+        let name = switchy_env::var("NAME").unwrap();
+        let mine = || switchy_simulation::process::state::<Mine>();
+        // Its threads are in it, too.
+        let thread = switchy_thread::thread::spawn({
+            let name = name.clone();
+            move || mine().0.lock().unwrap().push(name)
+        });
+        thread.join().unwrap();
+        assert_eq!(*mine().0.lock().unwrap(), [name.as_str()]);
+        seen.lock()
+            .unwrap()
+            .push(format!("{name} {} {}", args[1], switchy_process::id()));
+        if args[1] == "serve" {
+            // What is left of it ends with it.
+            switchy_thread::thread::spawn(|| {
+                loop {
+                    switchy_thread::thread::sleep(std::time::Duration::from_secs(1));
+                }
+            });
+            loop {
+                switchy_thread::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        }
+        7
+    }
+
+    for personality in [Personality::Linux, Personality::MacOs, Personality::Windows] {
+        for seed in 0..5 {
+            run(seed, config(personality, quiet()), || {
+                let seen = Arc::new(Mutex::new(Vec::new()));
+                let of_programs = Arc::clone(&seen);
+                register_program("whole", move |process| {
+                    let seen = Arc::clone(&of_programs);
+                    switchy_process::simulator::run_program(process, move || {
+                        main_of_a_program(&seen)
+                    })
+                });
+                let start = |name: &str, what: &str| {
+                    Command::new("whole")
+                        .arg(what)
+                        .env("NAME", name)
+                        .spawn()
+                        .unwrap()
+                };
+                let mut server = start("one", "serve");
+                let mut other = start("two", "ask");
+                assert_eq!(other.wait().unwrap().code(), Some(7));
+                while seen.lock().unwrap().len() < 2 {
+                    switchy_thread::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                assert!(server.try_wait().unwrap().is_none());
+                let ids = [server.id(), other.id()];
+                server.kill().unwrap();
+                assert_ne!(server.wait().unwrap().code(), Some(7));
+                let mut seen = std::mem::take(&mut *seen.lock().unwrap());
+                seen.sort();
+                let expected = [
+                    format!("one serve {}", ids[0]),
+                    format!("two ask {}", ids[1]),
+                ];
+                assert_eq!(seen, expected);
+                // Nothing of either is left.
+                let threads = switchy_thread::simulator::scheduler().snapshot().threads;
+                let left = threads.iter().filter(|thread| {
+                    thread.name.contains("main") && thread.name.starts_with("proc-")
+                });
+                assert!(
+                    left.clone()
+                        .all(|t| t.state == switchy_thread::simulator::ThreadState::Finished),
+                    "{:?}",
+                    left.collect::<Vec<_>>()
+                );
+                assert!(switchy_simulation::process::current().is_none());
+            });
+        }
+    }
+}

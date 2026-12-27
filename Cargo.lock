@@ -21073,6 +21073,7 @@ dependencies = [
  "pretty_assertions",
  "switchy_env",
  "switchy_pty",
+ "switchy_simulation",
  "switchy_thread",
 ]
 

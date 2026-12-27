@@ -572,6 +572,8 @@ struct ThreadRecord {
     panicked: bool,
     /// The thread's group (0 for none); see [`Scheduler::kill_group`].
     group: u64,
+    /// The simulated process it belongs to, by serial; see [`Scheduler::kill_process`].
+    process: Option<u64>,
     /// Whether it was killed; see [`Scheduler::kill_group`].
     fate: Fate,
     /// A daemon: killed when the run ends, not reported as leaked (see
@@ -781,6 +783,7 @@ impl Scheduler {
                     timed_out: false,
                     panicked: false,
                     group: 0,
+                    process: None,
                     fate: Fate::Alive,
                     daemon: false,
                     footprint: Footprint::default(),
@@ -1032,6 +1035,7 @@ impl Scheduler {
             timed_out: false,
             panicked: false,
             group,
+            process: switchy_simulation::process::current().map(|process| process.serial()),
             fate: Fate::Alive,
             daemon: false,
             footprint: Footprint::default(),
@@ -1347,6 +1351,19 @@ impl Scheduler {
             return;
         }
         self.kill_where(|thread| thread.group == group);
+    }
+
+    /// Kill every unfinished thread of a simulated process (`switchy_simulation::process`), by its
+    /// serial, whatever its group: the threads that ran in it, those of its runtimes, and those
+    /// they started. The calling thread, if it is one of them, is not killed.
+    ///
+    /// Otherwise as [`Self::kill_group`].
+    ///
+    /// # Panics
+    ///
+    /// * If the calling OS thread is not a simulated thread of this run
+    pub fn kill_process(&self, serial: u64) {
+        self.kill_where(|thread| thread.process == Some(serial));
     }
 
     /// Mark thread `index` a daemon: the run's end kills it if it has not finished, and does not

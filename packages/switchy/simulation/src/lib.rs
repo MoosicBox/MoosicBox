@@ -37,10 +37,11 @@
 
 pub mod digest;
 mod inherit;
+pub mod process;
 mod rng;
 
 pub use digest::{Digest, observe, observe_debug};
-pub use inherit::{Inheritance, inherited, with_inherited};
+pub use inherit::{Inheritance, inherited, with_inherited, without_inherited};
 pub use rng::Rng;
 
 use std::{
@@ -55,6 +56,34 @@ use std::{
 };
 
 type Slot = Arc<dyn Any + Send + Sync>;
+
+/// One value per type.
+#[derive(Default)]
+struct Slots(Mutex<BTreeMap<TypeId, Slot>>);
+
+impl Slots {
+    /// The `T`, created with `init` on first use.
+    ///
+    /// `init` runs without the lock held; if a `T` is stored first, that value wins.
+    fn get_or_init<T: Any + Send + Sync>(&self, init: impl FnOnce() -> T) -> Arc<T> {
+        self.get().unwrap_or_else(|| {
+            let value: Slot = Arc::new(init());
+            let slot = Arc::clone(lock(&self.0).entry(TypeId::of::<T>()).or_insert(value));
+            typed(slot)
+        })
+    }
+
+    /// The `T`, if something already made it.
+    fn get<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        let slot = lock(&self.0).get(&TypeId::of::<T>()).map(Arc::clone);
+        slot.map(typed)
+    }
+}
+
+fn typed<T: Any + Send + Sync>(slot: Slot) -> Arc<T> {
+    slot.downcast()
+        .unwrap_or_else(|_| unreachable!("slots are keyed by their type"))
+}
 
 static NEXT_CONTEXT_ID: LazyLock<AtomicU64> = LazyLock::new(|| AtomicU64::new(counter_start()));
 
@@ -82,7 +111,7 @@ pub struct Context {
     id: u64,
     seed: Mutex<u64>,
     streams: Mutex<BTreeMap<String, Arc<Mutex<Rng>>>>,
-    slots: Mutex<BTreeMap<TypeId, Slot>>,
+    slots: Slots,
     run: std::sync::atomic::AtomicBool,
 }
 
@@ -103,7 +132,7 @@ impl Context {
             id: NEXT_CONTEXT_ID.fetch_add(1, Ordering::Relaxed),
             seed: Mutex::new(seed),
             streams: Mutex::new(BTreeMap::new()),
-            slots: Mutex::new(BTreeMap::new()),
+            slots: Slots::default(),
             run: std::sync::atomic::AtomicBool::new(false),
         })
     }
@@ -177,31 +206,19 @@ impl Context {
     /// * Never in practice: a slot is keyed by its type, so it always holds a `T`.
     #[must_use]
     pub fn state_with<T: Any + Send + Sync>(&self, init: impl FnOnce() -> T) -> Arc<T> {
-        let existing = lock(&self.slots).get(&TypeId::of::<T>()).map(Arc::clone);
-        let slot = existing.unwrap_or_else(|| {
-            let value: Slot = Arc::new(init());
-            Arc::clone(lock(&self.slots).entry(TypeId::of::<T>()).or_insert(value))
-        });
-        slot.downcast::<T>()
-            .unwrap_or_else(|_| unreachable!("slots are keyed by their type"))
+        self.slots.get_or_init(init)
     }
 
     /// This run's value of `T`, if something already made it; never makes one.
     #[must_use]
     pub fn existing_state<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
-        lock(&self.slots)
-            .get(&TypeId::of::<T>())
-            .map(Arc::clone)
-            .map(|slot| {
-                slot.downcast::<T>()
-                    .unwrap_or_else(|_| unreachable!("slots are keyed by their type"))
-            })
+        self.slots.get()
     }
 
     /// Drop every simulator's state, so each starts fresh on next use. The seed is kept and
     /// named streams restart from it.
     pub fn clear(&self) {
-        lock(&self.slots).clear();
+        lock(&self.slots.0).clear();
         self.reset_streams();
     }
 }

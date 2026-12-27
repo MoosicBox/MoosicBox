@@ -63,6 +63,14 @@ pub fn with_inherited<T: Any + Send + Sync, R>(value: Arc<T>, work: impl FnOnce(
     Inheritance(values).enter(work)
 }
 
+/// Run `work` without the current `T`, for it and the threads it starts.
+pub fn without_inherited<T: Any + Send + Sync, R>(work: impl FnOnce() -> R) -> R {
+    let mut values = VALUES.with_borrow(Clone::clone);
+    // What was the current one is dropped here, with `VALUES` not borrowed.
+    drop(values.remove(&TypeId::of::<T>()));
+    Inheritance(values).enter(work)
+}
+
 /// The current `T`, set by [`with_inherited`] on this thread or one it descends from.
 #[must_use]
 pub fn inherited<T: Any + Send + Sync>() -> Option<Arc<T>> {

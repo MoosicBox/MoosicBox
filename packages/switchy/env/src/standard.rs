@@ -128,6 +128,8 @@ pub fn vars() -> BTreeMap<String, String> {
     PROVIDER.vars()
 }
 
+pub use std::env::{args_os, current_exe};
+
 /// Get an environment variable as an `OsString` (see [`std::env::var_os`])
 #[must_use]
 pub fn var_os(name: &str) -> Option<std::ffi::OsString> {

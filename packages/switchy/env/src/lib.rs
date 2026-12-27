@@ -216,7 +216,8 @@ pub trait EnvProvider: Send + Sync {
 macro_rules! impl_env {
     ($module:ident $(,)?) => {
         pub use $module::{
-            var, var_exists, var_or, var_os, var_parse, var_parse_opt, var_parse_or, vars,
+            args_os, current_exe, var, var_exists, var_or, var_os, var_parse, var_parse_opt,
+            var_parse_or, vars,
         };
     };
 }

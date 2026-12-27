@@ -15,6 +15,27 @@ use switchy_pty::{
 
 /// The simulated kernel's side of these processes, for an asynchronous API on top of them.
 pub use switchy_pty::simulator::host;
+pub use switchy_simulation::process::current;
+
+/// Run a whole program as the simulated process `process`, and return its exit code.
+///
+/// `main`, with every thread and runtime it starts, sees the process's arguments and
+/// environment (`switchy_env`), its id ([`crate::id`]), and process-wide state of its own
+/// (`switchy_simulation::process`). See [`switchy_pty::simulator::Process::run_program`].
+///
+/// # Panics
+///
+/// * If `main` does
+pub fn run_program(
+    process: &mut switchy_pty::simulator::Process,
+    main: impl FnOnce() -> i32 + Send + 'static,
+) -> i32 {
+    let environment = process.environment().to_vec();
+    process.run_program(move || {
+        switchy_env::simulator::isolate(environment);
+        main()
+    })
+}
 
 /// How a process ended, as `std::process::ExitStatus`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

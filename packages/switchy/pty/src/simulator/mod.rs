@@ -1934,14 +1934,16 @@ impl Kernel {
             kernel: Arc::clone(&kernel),
             pid: Some(pid),
         };
-        switchy_thread::thread::Builder::new()
+        let builder = switchy_thread::thread::Builder::new()
             .name(format!("proc-{pid}-{base}"))
             // A process outlives the threads that started it (a server that crashes, a runtime
             // shut down): its program belongs to no thread group.
             .group(0)
             // The kernel's own spawn fault decides whether a process starts.
-            .fault_free(true)
-            .spawn(move || {
+            .fault_free(true);
+        // Nor is it part of the simulated process that starts it.
+        switchy_simulation::process::outside(|| {
+            builder.spawn(move || {
                 unborn.born();
                 let mut process = Process {
                     kernel: Arc::clone(&kernel),
@@ -1980,7 +1982,8 @@ impl Kernel {
                     },
                 };
                 kernel.exit(pid, exit);
-            })?;
+            })
+        })?;
         Ok((pid, pipes))
     }
 }
@@ -2061,6 +2064,12 @@ impl Process {
             .iter()
             .find(|(k, _)| k == name)
             .map(|(_, v)| v.as_str())
+    }
+
+    /// Every environment variable.
+    #[must_use]
+    pub fn environment(&self) -> &[(String, String)] {
+        &self.env
     }
 
     /// The working directory.
@@ -2392,6 +2401,60 @@ impl Process {
         );
         self.check(&lock(&self.kernel.state));
         Ok(spawned?.0)
+    }
+
+    /// Run a whole program as this process, and return its exit code: `main`, with every thread
+    /// and runtime it starts, in a `switchy_simulation::process` of its own.
+    ///
+    /// The program needs to know nothing of [`Process`]. Its threads end when `main` returns, or
+    /// where they are when a signal ends the process, as an operating system ends them; no
+    /// destructor is sure to run then. This does not return if a signal ended it.
+    ///
+    /// # Panics
+    ///
+    /// * If `main` does
+    /// * If the operating system cannot start `main`'s thread
+    pub fn run_program(&mut self, main: impl FnOnce() -> i32 + Send + 'static) -> i32 {
+        self.kernel.switch();
+        let serial = {
+            let state = lock(&self.kernel.state);
+            self.check(&state);
+            state.processes[&self.pid].serial
+        };
+        let executable = self.argv.first().cloned().unwrap_or_default().into();
+        let args = self.argv.iter().map(OsString::from).collect();
+        let program = switchy_simulation::process::Process::new(serial, self.pid, args, executable);
+        let ended = Arc::new(Mutex::new(None));
+        let (kernel, result) = (Arc::clone(&self.kernel), Arc::clone(&ended));
+        program
+            .enter(|| {
+                switchy_thread::thread::Builder::new()
+                    .name(format!("proc-{}-main", self.pid))
+                    .group(0)
+                    .fault_free(true)
+                    .spawn(move || {
+                        let outcome = std::panic::catch_unwind(AssertUnwindSafe(main));
+                        *lock(&result) = Some(outcome);
+                        kernel.wake();
+                    })
+            })
+            .unwrap_or_else(|error| panic!("cannot start the program's main thread: {error}"));
+        let pid = self.pid;
+        let outcome = self.kernel.wait_for(None, |state| {
+            if state.processes.get(&pid).is_some_and(|p| p.fatal.is_some()) {
+                return Wait::Done(None);
+            }
+            lock(&ended)
+                .take()
+                .map_or(Wait::Again, |o| Wait::Done(Some(o)))
+        });
+        scheduler::scheduler().kill_process(serial);
+        self.check(&lock(&self.kernel.state));
+        match outcome.flatten() {
+            Some(Ok(code)) => code,
+            Some(Err(panic)) => std::panic::resume_unwind(panic),
+            None => unreachable!("only a fatal signal ends it without an outcome"),
+        }
     }
 
     /// End the process with exit code `code`.

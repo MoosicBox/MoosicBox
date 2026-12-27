@@ -18,6 +18,17 @@ pub use std::process::{
     Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Output, Stdio,
 };
 
+/// This process's id (see [`std::process::id`]); in simulation, that of the simulated process the
+/// current thread belongs to, if it is one's.
+#[must_use]
+pub fn id() -> u32 {
+    #[cfg(feature = "simulator")]
+    if let Some(process) = simulator::current() {
+        return process.id();
+    }
+    std::process::id()
+}
+
 /// What only Unix processes have, as `std::os::unix::process`. In simulation it exists on every
 /// host.
 #[cfg(any(feature = "simulator", unix))]

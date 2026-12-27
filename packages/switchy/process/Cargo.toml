@@ -19,11 +19,13 @@ group = "switchy"
 [dependencies]
 switchy_env = { workspace = true, optional = true }
 switchy_pty = { workspace = true, optional = true }
+switchy_simulation = { workspace = true, optional = true }
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }
 switchy_env       = { workspace = true }
 switchy_pty       = { workspace = true, features = ["native"] }
+switchy_simulation = { workspace = true }
 switchy_thread    = { workspace = true, features = ["std"] }
 
 [features]
@@ -32,12 +34,14 @@ default = []
 fail-on-warnings = [
     "switchy_env?/fail-on-warnings",
     "switchy_pty?/fail-on-warnings",
+    "switchy_simulation?/fail-on-warnings",
 ]
 
 # Processes of the simulation run, instead of the operating system's.
 simulator = [
     "dep:switchy_env",
     "dep:switchy_pty",
+    "dep:switchy_simulation",
     "switchy_env/simulator",
     "switchy_pty/simulator",
 ]
