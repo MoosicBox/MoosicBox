@@ -20687,6 +20687,7 @@ dependencies = [
  "futures",
  "libc",
  "pretty_assertions",
+ "socket2 0.6.5",
  "switchy_async_macros",
  "switchy_error_derive",
  "switchy_log",

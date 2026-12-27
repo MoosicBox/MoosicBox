@@ -17,6 +17,7 @@ use std::{
     time::Duration,
 };
 
+use switchy_async::socket::Keepalive;
 use switchy_http::native::{Client, Error};
 use switchy_http_wire::{Limits, Parsed, Request, parse_request};
 
@@ -66,6 +67,55 @@ fn serve(
 
 fn client() -> Client {
     Client::builder().no_proxy().build().unwrap()
+}
+
+/// Linux lists the timer that runs for each connection: 2 is the one that asks a silent peer
+/// whether it is still there.
+#[cfg(target_os = "linux")]
+#[test]
+fn connections_ask_silent_servers_whether_they_are_there() {
+    fn timer_of_client(server_port: u16) -> String {
+        let connections = std::fs::read_to_string("/proc/net/tcp").unwrap();
+        let peer = format!("0100007F:{server_port:04X}");
+        connections
+            .lines()
+            .map(|line| line.split_whitespace().collect::<Vec<_>>())
+            .find(|fields| fields[2] == peer)
+            .map(|fields| fields[5].split(':').next().unwrap().to_string())
+            .unwrap()
+    }
+
+    let keepalive = Keepalive {
+        idle: Duration::from_secs(60),
+        interval: Duration::from_secs(15),
+        count: 4,
+    };
+    common::block_on(async {
+        for (keepalive, timer) in [(None, "00"), (Some(keepalive), "02")] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                read_request(&mut stream).unwrap();
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+                    .unwrap();
+                stream
+            });
+            let mut builder = Client::builder().no_proxy();
+            if let Some(keepalive) = keepalive {
+                builder = builder.tcp_keepalive(keepalive);
+            }
+            let request = builder
+                .build()
+                .unwrap()
+                .get(&format!("http://127.0.0.1:{port}/"));
+            let response = request.send().await.unwrap();
+            let _stream = server.join().unwrap();
+            assert_eq!(timer_of_client(port), timer, "{keepalive:?}");
+            drop(response);
+        }
+    });
 }
 
 #[cfg(feature = "json")]

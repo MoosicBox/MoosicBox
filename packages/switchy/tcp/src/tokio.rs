@@ -6,7 +6,8 @@
 use std::{io, marker::PhantomData, net::SocketAddr, time::Duration};
 
 use async_trait::async_trait;
-use socket2::{Domain, Protocol, SockRef, Socket, TcpKeepalive, Type};
+use socket2::{Domain, Protocol, SockRef, Socket, Type};
+use switchy_async::socket::Keepalive;
 
 use crate::{
     Error, GenericTcpListener, GenericTcpStream, GenericTcpStreamReadHalf,
@@ -150,18 +151,13 @@ impl TcpStream {
         self.0.set_nodelay(nodelay)
     }
 
-    /// Has the operating system ask a silent peer whether it is still there, after `idle`
-    /// without anything from it. `None` stops that.
+    /// Has the operating system ask a silent peer whether it is still there. `None` stops that.
     ///
     /// # Errors
     ///
     /// * If the operating system refuses the option
-    pub fn set_keepalive(&self, idle: Option<Duration>) -> io::Result<()> {
-        let socket = SockRef::from(&self.0);
-        idle.map_or_else(
-            || socket.set_keepalive(false),
-            |idle| socket.set_tcp_keepalive(&TcpKeepalive::new().with_time(idle)),
-        )
+    pub fn set_keepalive(&self, keepalive: Option<Keepalive>) -> io::Result<()> {
+        switchy_async::socket::set_keepalive(&self.0, keepalive)
     }
 
     /// From now on, closing the stream resets the connection, if it is not split.

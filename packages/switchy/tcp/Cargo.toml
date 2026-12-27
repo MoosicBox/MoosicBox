@@ -62,4 +62,4 @@ simulator = [
     "dep:switchy_simulation",
     "switchy_async/simulator",
 ]
-tokio = ["dep:socket2", "dep:tokio", "switchy_async/tokio"]
+tokio = ["dep:socket2", "dep:tokio", "switchy_async/net", "switchy_async/tokio"]

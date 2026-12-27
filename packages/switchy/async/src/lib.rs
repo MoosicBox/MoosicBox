@@ -92,6 +92,7 @@ use std::{
 pub mod owned;
 
 pub mod future;
+pub mod socket;
 pub mod stream;
 
 #[cfg(feature = "futures")]
