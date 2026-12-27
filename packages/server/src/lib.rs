@@ -956,11 +956,17 @@ pub async fn run<T>(
 
     // Nothing after this ends the start early, which would leave them open
     #[cfg(any(feature = "direct-connections", feature = "simulator"))]
-    let direct_closed = direct::start(direct_app, addr, service_port, cancellation_token.clone())
-        .await
-        .inspect_err(|e| log::error!("Can't take direct connections: {e}"))
-        .ok()
-        .flatten();
+    let direct_closed = direct::start(
+        direct_app,
+        addr,
+        service_port,
+        actix_workers,
+        cancellation_token.clone(),
+    )
+    .await
+    .inspect_err(|e| log::error!("Can't take direct connections: {e}"))
+    .ok()
+    .flatten();
 
     let resp = on_startup(http_server_handle);
 

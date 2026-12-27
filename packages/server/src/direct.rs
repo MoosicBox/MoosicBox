@@ -91,8 +91,8 @@ impl Settings {
     }
 }
 
-/// Lets the devices in the settings reach `app` directly until `stop` is cancelled, if direct
-/// connections are turned on. They arrive on the UDP port with the number of the server's own.
+/// Lets the devices in the settings reach `app`, served by `workers` threads (or one per CPU),
+/// directly until `stop` is cancelled, if direct connections are turned on. They arrive on the UDP port with the number of the server's own.
 /// The returned task ends once they are closed.
 ///
 /// # Errors
@@ -103,6 +103,7 @@ pub async fn start<T, B>(
     app: impl Fn() -> App<T> + Clone + Send + 'static,
     addr: &str,
     port: u16,
+    workers: Option<usize>,
     stop: CancellationToken,
 ) -> Result<Option<JoinHandle<()>>, DirectError>
 where
@@ -128,7 +129,7 @@ where
     let network = simulated_network(key.clone(), listen)?;
     #[cfg(not(feature = "simulator"))]
     let network = moosicbox_direct_connection::iroh::network(key.clone(), Some(listen)).await?;
-    let (http, service) = start_http(app).await?;
+    let (http, service) = start_http(app, workers).await?;
     let server = DirectServer::start(key, network, devices, service);
     log::info!("Devices can connect directly to {:?}", server.addr());
 
@@ -158,13 +159,15 @@ fn simulated_network(
     Ok(switchy_connect::p2p::P2pBackend::new(endpoint))
 }
 
-/// Serves `app` to requests from direct connections, on an address of its own.
+/// Serves `app` to requests from direct connections, on an address of its own, by `workers`
+/// threads, or one per CPU.
 ///
 /// They come from this machine, whoever sent them. With an address of their own, all of them
 /// are known to be from elsewhere, so none is taken for a request of a program here, which
 /// could let others into the server for good.
 fn start_http<T, B>(
     app: impl Fn() -> App<T> + Clone + Send + 'static,
+    #[cfg_attr(feature = "simulator", allow(unused))] workers: Option<usize>,
 ) -> impl Future<Output = io::Result<(ServerHandle, SocketAddr)>>
 where
     T: ServiceFactory<
@@ -185,11 +188,14 @@ where
         Ok((handle.into(), addr))
     };
     #[cfg(not(feature = "simulator"))]
-    return async {
+    return async move {
         // The server stops it, after it has closed the connections
-        let server = actix_web::HttpServer::new(app)
+        let mut server = actix_web::HttpServer::new(app)
             .disable_signals()
             .bind(("127.0.0.1", 0))?;
+        if let Some(workers) = workers {
+            server = server.workers(workers);
+        }
         let addr = server.addrs()[0];
         let server = server.run();
         let handle = server.handle().into();
@@ -292,7 +298,7 @@ mod tests {
         let (local, _, local_addr) = simulated::start("127.0.0.1:0".to_string(), app.clone())
             .await
             .unwrap();
-        let (direct, direct_addr) = start_http(app).await.unwrap();
+        let (direct, direct_addr) = start_http(app, None).await.unwrap();
 
         assert_eq!(status(local_addr).await, "200");
         assert_eq!(status(direct_addr).await, "401");
