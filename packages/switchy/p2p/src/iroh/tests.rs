@@ -431,6 +431,20 @@ async fn check_fails_a_configuration_as_bind_would() {
     relays.check().unwrap();
 }
 
+#[switchy_async::test]
+async fn an_endpoint_says_whether_it_asks_the_router_for_a_port() {
+    for (port_mapping, says) in [(true, "enabled"), (false, "disabled")] {
+        let config = test_utils::local_config(Vec::new()).with_port_mapping(port_mapping);
+        let endpoint = IrohEndpoint::bind(&config).await.unwrap();
+
+        assert_eq!(
+            endpoint.details().get("portmapper"),
+            Some(&Detail::from(says))
+        );
+        endpoint.close().await;
+    }
+}
+
 #[test]
 fn address_lookup_follows_the_relays_unless_set() {
     let config = test_utils::local_config(Vec::new());

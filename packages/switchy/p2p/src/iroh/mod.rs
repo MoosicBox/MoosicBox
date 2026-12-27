@@ -156,6 +156,10 @@ pub struct IrohConfig {
     /// with [`RelayMode::Default`] and [`RelayMode::Fallback`], not
     /// otherwise ([`Self::looks_up`]).
     pub lookup: Option<bool>,
+    /// Whether it asks the router to open a port to the internet for it, with
+    /// `UPnP`, PCP or NAT-PMP, as iroh does by default. It asks whatever its
+    /// relays and bind address are, even on loopback.
+    pub port_mapping: bool,
 }
 
 impl IrohConfig {
@@ -169,7 +173,16 @@ impl IrohConfig {
             external_addrs: Vec::new(),
             fallback_after: DEFAULT_FALLBACK_AFTER,
             lookup: None,
+            port_mapping: true,
         }
+    }
+
+    /// This configuration asking the router to open a port to the internet,
+    /// or not ([`Self::port_mapping`]).
+    #[must_use]
+    pub const fn with_port_mapping(mut self, port_mapping: bool) -> Self {
+        self.port_mapping = port_mapping;
+        self
     }
 
     /// This configuration publishing and looking up addresses through
@@ -256,6 +269,9 @@ impl IrohConfig {
         if !self.looks_up() {
             builder = builder.clear_address_lookup();
         }
+        if !self.port_mapping {
+            builder = builder.portmapper_config(::iroh::endpoint::PortmapperConfig::Disabled);
+        }
         if let Some(addr) = self.bind_addr {
             builder = builder
                 .clear_ip_transports()
@@ -280,6 +296,8 @@ struct Shared {
     relays: bool,
     /// Whether it looks peers up by id (iroh's address lookup).
     lookup: bool,
+    /// Whether it asks the router to open a port.
+    port_mapping: bool,
     /// Which relays it was bound with, for its details.
     relay_mode: &'static str,
     log: Arc<EndpointLog>,
@@ -346,7 +364,7 @@ impl IrohEndpoint {
         let id = convert::peer_id(&endpoint.id());
         let log = Arc::new(EndpointLog::new(relay_map));
         let addrs = endpoint.bound_sockets();
-        switchy_log::info!(endpoint = %id, ?addrs, "p2p.iroh.bound");
+        switchy_log::info!(endpoint = %id, ?addrs, port_mapping = config.port_mapping, "p2p.iroh.bound");
         log.record(EndpointEvent::Bound { addrs });
         let mut watchers = Vec::new();
         {
@@ -377,6 +395,7 @@ impl IrohEndpoint {
                 id,
                 relays: config.relay != RelayMode::Disabled,
                 lookup: config.looks_up(),
+                port_mapping: config.port_mapping,
                 relay_mode: match config.relay {
                     RelayMode::Default => "default",
                     RelayMode::Disabled => "disabled",
@@ -529,6 +548,7 @@ impl IrohEndpoint {
     /// * `portmapper` (text): `enabled` (iroh maps a port with `UPnP`, PCP or
     ///   NAT-PMP when the router offers one; iroh does not expose the
     ///   mapping itself, only how often it changed: `portmap_changes` below)
+    ///   or `disabled` ([`IrohConfig::port_mapping`])
     /// * `metrics` (map of counts, since bind): `holepunch_attempts`,
     ///   `relay_home_changes`, `relay_conns_success`, `relay_conns_failed`,
     ///   `relay_conns_closed`, `conns_opened`, `conns_closed`,
@@ -585,7 +605,12 @@ impl IrohEndpoint {
                 Detail::Map(observe::report_details(&report)),
             );
         }
-        details.insert("portmapper".to_owned(), Detail::from("enabled"));
+        let portmapper = if self.shared.port_mapping {
+            "enabled"
+        } else {
+            "disabled"
+        };
+        details.insert("portmapper".to_owned(), Detail::from(portmapper));
         details.insert(
             "metrics".to_owned(),
             observe::metrics_details(&endpoint.metrics().socket),

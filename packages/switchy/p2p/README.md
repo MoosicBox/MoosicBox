@@ -44,7 +44,8 @@ selects (Tokio or the simulator, when anything in the build enables
   `Endpoint` contract over iroh 1.5 (hole punching, relays with runtime control
   and fallback relays, per-path routes and statistics, QUIC datagrams). Runs on
   Tokio (the feature enables `switchy_async/tokio`), never in a simulation.
-  `IrohConfig::check` validates a configuration without binding;
+  It asks the router to open a port, as iroh does, unless
+  `IrohConfig::port_mapping` is off. `IrohConfig::check` validates a configuration without binding;
   `PeerId`/`SecretKey` convert to and from iroh's `PublicKey`
   (`EndpointId`) and `SecretKey`. With `test-utils` it also has local
   endpoint pairs for tests.
