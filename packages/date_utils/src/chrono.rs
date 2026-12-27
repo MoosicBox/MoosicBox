@@ -5,14 +5,26 @@
 
 pub use chrono::*;
 
-/// Parses a date/time string into a `NaiveDateTime`.
+/// Parses a date/time string into a `NaiveDateTime`, in UTC when the string has
+/// a time zone.
 ///
-/// Supports multiple input formats:
+/// Supports the date formats that music tags and APIs use:
 /// * Year only (4 digits or less): `"2024"`
-/// * ISO date: `"2024-10-24"`
-/// * ISO datetime with Z suffix: `"2024-10-24T12:30:45Z"`
-/// * ISO datetime with timezone: `"2024-10-24T12:30:45.123+00:00"`
-/// * ISO datetime with fractional seconds: `"2024-10-24T12:30:45.123"`
+/// * Year and month: `"2024-10"`
+/// * Date: `"2024-10-24"` or `"20241024"`
+///
+/// A year that is followed by `-` can't start with a zero: it comes from a tag
+/// that has the day or month first, such as `"05-12-1997"`.
+///
+/// Missing parts, and a month or day of zero (as in `"2003-00-00"`), become 1.
+///
+/// A date can be followed by `T` and a time, which are:
+/// * Hour only: `"12"`
+/// * Hour and minute: `"12:30"`
+/// * With seconds: `"12:30:45"` or `"12:30:45.123"`
+///
+/// A time that has minutes can end with a time zone: `Z` or an offset such as
+/// `+02:00`, `+0200` or `+02`. The result is converted to UTC.
 ///
 /// # Examples
 ///
@@ -22,6 +34,10 @@ pub use chrono::*;
 /// // Parse an ISO datetime
 /// let dt = parse_date_time("2024-10-24T12:30:45Z").unwrap();
 /// assert_eq!(dt.to_string(), "2024-10-24 12:30:45");
+///
+/// // An offset is converted to UTC
+/// let dt = parse_date_time("2024-10-24T12:30:45+02:00").unwrap();
+/// assert_eq!(dt.to_string(), "2024-10-24 10:30:45");
 ///
 /// // Parse just a date
 /// let dt = parse_date_time("2024-10-24").unwrap();
@@ -36,36 +52,58 @@ pub use chrono::*;
 ///
 /// Returns `chrono::ParseError` if:
 /// * The input string doesn't match any of the supported formats
-/// * The year string cannot be parsed as a valid 16-bit unsigned integer (for year-only input)
 /// * The date or time components are invalid (e.g., month > 12, day > 31, hour > 23)
 pub fn parse_date_time(value: &str) -> Result<NaiveDateTime, chrono::ParseError> {
-    if value.len() <= 4
-        && let Ok(year) = value.parse::<u16>()
-        && let Some(date) = NaiveDate::default().with_year(i32::from(year))
-    {
-        return Ok(date.into());
-    }
-    if value.len() == 10 {
-        return NaiveDate::parse_from_str(value, "%Y-%m-%d")
-            .inspect_err(|&e| {
-                log::error!("Error parsing 10 {value}: {e:?}");
-            })
-            .map(Into::into);
-    }
-    if value.ends_with('Z') {
-        return NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%SZ").inspect_err(|&e| {
-            log::error!("Error parsing full z {value}: {e:?}");
-        });
-    }
-    if value.ends_with("+00:00") {
-        return NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f%z").inspect_err(|&e| {
-            log::error!("Error parsing full %.f%z {value}: {e:?}");
-        });
-    }
+    let (date, time) = value
+        .split_once('T')
+        .map_or((value, None), |(date, time)| (date, Some(time)));
 
-    NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f").inspect_err(|&e| {
-        log::error!("Error parsing full {value}: {e:?}");
-    })
+    parse_date(date)
+        .and_then(|date| {
+            time.map_or_else(
+                || Ok(date.and_time(NaiveTime::MIN)),
+                |time| parse_time(date, time),
+            )
+        })
+        .inspect_err(|e| log::warn!("Failed to parse date '{value}': {e:?}"))
+}
+
+/// Parses a date that can lack its day and month, or have zeros for them.
+fn parse_date(value: &str) -> Result<NaiveDate, chrono::ParseError> {
+    // Tags like `05-12-1997` are stored as `0005-12`, so such a year is a day or a month
+    let is_year = |x: &str| x.len() == 4 && !x.starts_with('0');
+    let is_date = value.bytes().all(|x| x.is_ascii_digit() || x == b'-');
+    let parts = value.split('-').collect::<Vec<_>>();
+
+    let (year, month, day) = match parts[..] {
+        [date] if is_date && date.len() == 8 => (&date[..4], &date[4..6], &date[6..]),
+        [year] if is_date && (1..=4).contains(&year.len()) => (year, "01", "01"),
+        [year, month] if is_date && is_year(year) && month.len() == 2 => (year, month, "01"),
+        [year, month, day] if is_date && is_year(year) && month.len() == 2 && day.len() == 2 => {
+            (year, month, day)
+        }
+        // chrono has no public constructor for its error, so let it refuse this
+        _ => ("", "", ""),
+    };
+    let or_first = |part| if part == "00" { "01" } else { part };
+
+    NaiveDate::parse_from_str(
+        &format!("{year}-{}-{}", or_first(month), or_first(day)),
+        "%Y-%m-%d",
+    )
+}
+
+/// Parses the time that follows `date`, and converts it to UTC if it has an offset.
+fn parse_time(date: NaiveDate, time: &str) -> Result<NaiveDateTime, chrono::ParseError> {
+    let hour_only = time.len() == 2;
+    let value = format!("{date}T{time}{}", if hour_only { ":00" } else { "" });
+
+    NaiveDateTime::parse_from_str(&value, "%Y-%m-%dT%H:%M:%S%.f")
+        .or_else(|_| NaiveDateTime::parse_from_str(&value, "%Y-%m-%dT%H:%M"))
+        .or_else(|_| DateTime::parse_from_str(&value, "%Y-%m-%dT%H:%M%#z").map(|x| x.naive_utc()))
+        .or_else(|_| {
+            DateTime::parse_from_str(&value, "%Y-%m-%dT%H:%M:%S%.f%#z").map(|x| x.naive_utc())
+        })
 }
 
 #[cfg(test)]
@@ -133,9 +171,9 @@ mod tests {
     }
 
     #[test_log::test]
-    fn test_parse_iso_date_invalid_month_zero() {
-        let result = parse_date_time("2024-00-15");
-        assert!(result.is_err());
+    fn test_parse_iso_date_month_zero() {
+        let dt = parse_date_time("2024-00-15").unwrap();
+        assert_eq!(dt.to_string(), "2024-01-15 00:00:00");
     }
 
     #[test_log::test]
@@ -145,9 +183,9 @@ mod tests {
     }
 
     #[test_log::test]
-    fn test_parse_iso_date_invalid_day_zero() {
-        let result = parse_date_time("2024-10-00");
-        assert!(result.is_err());
+    fn test_parse_iso_date_day_zero() {
+        let dt = parse_date_time("2024-10-00").unwrap();
+        assert_eq!(dt.to_string(), "2024-10-01 00:00:00");
     }
 
     #[test_log::test]
@@ -349,23 +387,73 @@ mod tests {
     // Tests for timezone edge cases
     #[test_log::test]
     fn test_parse_iso_datetime_lowercase_z() {
-        // Only uppercase 'Z' is supported, lowercase 'z' should fail
-        let result = parse_date_time("2024-10-24T12:30:45z");
-        assert!(result.is_err());
+        let dt = parse_date_time("2024-10-24T12:30:45z").unwrap();
+        assert_eq!(dt.to_string(), "2024-10-24 12:30:45");
     }
 
     #[test_log::test]
     fn test_parse_iso_datetime_non_utc_timezone() {
-        // Only +00:00 timezone is explicitly supported
-        // Other timezones like -05:00 should fail
-        let result = parse_date_time("2024-10-24T12:30:45.123-05:00");
-        assert!(result.is_err());
+        let dt = parse_date_time("2024-10-24T12:30:45.123-05:00").unwrap();
+        assert_eq!(dt.to_string(), "2024-10-24 17:30:45.123");
     }
 
     #[test_log::test]
     fn test_parse_iso_datetime_positive_non_utc_timezone() {
-        // Positive non-UTC offset like +05:30 should also fail
-        let result = parse_date_time("2024-10-24T12:30:45.123+05:30");
-        assert!(result.is_err());
+        let dt = parse_date_time("2024-10-24T12:30:45.123+05:30").unwrap();
+        assert_eq!(dt.to_string(), "2024-10-24 07:00:45.123");
+    }
+
+    #[test_log::test]
+    fn test_parse_real_tag_values() {
+        for (value, expected) in [
+            // ID3 timestamps, which can end after any part
+            ("1997", Some("1997-01-01 00:00:00")),
+            ("1997-05", Some("1997-05-01 00:00:00")),
+            ("1997-05-12", Some("1997-05-12 00:00:00")),
+            ("1997-05-12T10", Some("1997-05-12 10:00:00")),
+            ("1997-05-12T10:30", Some("1997-05-12 10:30:00")),
+            ("1997-05-12T10:30:15", Some("1997-05-12 10:30:15")),
+            // Without separators
+            ("20030512", Some("2003-05-12 00:00:00")),
+            ("20030000", Some("2003-01-01 00:00:00")),
+            // Zeros for unknown parts
+            ("2003-00", Some("2003-01-01 00:00:00")),
+            ("2003-00-00", Some("2003-01-01 00:00:00")),
+            ("2003-05-00", Some("2003-05-01 00:00:00")),
+            ("2003-00-00T00:00:00Z", Some("2003-01-01 00:00:00")),
+            // Time zones, also into another day and year
+            ("2005-08-09T07:00:00Z", Some("2005-08-09 07:00:00")),
+            ("2005-08-09T07:00Z", Some("2005-08-09 07:00:00")),
+            ("2005-08-09T07:00+02:00", Some("2005-08-09 05:00:00")),
+            ("2005-08-09T07:00:00-0700", Some("2005-08-09 14:00:00")),
+            ("2005-08-09T07:00:00+02", Some("2005-08-09 05:00:00")),
+            ("2005-01-01T00:00:00+01:00", Some("2004-12-31 23:00:00")),
+            // Unreadable
+            ("Unknown", None),
+            ("199x", None),
+            ("1997-", None),
+            ("1997-5", None),
+            ("1997-13", None),
+            ("19971301", None),
+            ("199705", None),
+            ("-997-05-12", None),
+            ("12/05/1997", None),
+            // What the scanner stores for `05-12-1997`, `24-10-2024` and `0000-00-00`
+            ("0005-12", None),
+            ("0024-10", None),
+            ("0000-00-00", None),
+            ("１９９７", None),
+            ("1997-05-12T", None),
+            ("1997-05-12T10:30:15 CET", None),
+        ] {
+            assert_eq!(
+                parse_date_time(value)
+                    .ok()
+                    .map(|x| x.to_string())
+                    .as_deref(),
+                expected,
+                "{value}"
+            );
+        }
     }
 }

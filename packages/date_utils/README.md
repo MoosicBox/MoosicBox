@@ -46,13 +46,14 @@ use moosicbox_date_utils::chrono::parse_date_time;
 
 // Parse various formats
 let year_only = parse_date_time("2023")?;
+let year_and_month = parse_date_time("2023-12")?;
 let date_only = parse_date_time("2023-12-25")?;
 let iso_format = parse_date_time("2023-12-25T15:30:45Z")?;
 let with_tz = parse_date_time("2023-12-25T15:30:45+00:00")?;
 let with_micros = parse_date_time("2023-12-25T15:30:45.123456")?;
 ```
 
-`parse_date_time` supports UTC datetime strings with `Z` or `+00:00` offsets.
+`parse_date_time` converts strings with `Z` or an offset such as `+02:00` to UTC.
 
 ## Dependencies
 
