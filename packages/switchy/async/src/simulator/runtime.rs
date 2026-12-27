@@ -725,9 +725,18 @@ impl Runtime {
 
     /// Run one step of `task` on the calling thread, with this runtime current.
     pub(crate) fn process_on_this_thread(&self, task: Arc<Task>) {
+        let id = task.id;
         RUNTIME.set(self, || {
             self.with_alarms(|| self.in_thread_group(|| task.process()));
         });
+        // Woken while it was polled, it was no other thread's to take. One driving this runtime
+        // too may wait since, and this one may be about to leave it.
+        let queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        let woken = queue.iter().any(|queued| queued.id == id);
+        drop(queue);
+        if woken {
+            self.notify();
+        }
     }
 
     /// Run `f` with this runtime's alarms, if it keeps any, and no other's.

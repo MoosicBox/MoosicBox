@@ -256,6 +256,46 @@ fn block_on_polling_for_a_sleeping_thread_lets_the_clock_move() {
     }
 }
 
+/// Blocking work may drive the runtime too, beside the thread in its `block_on`. A task woken
+/// while the one polls it runs again, though that one is done, and leaves to wait for the task.
+#[test]
+fn a_task_woken_as_another_thread_polls_it_runs_again() {
+    for seed in 0..200 {
+        let (done, _) = run(seed, |runtime| {
+            let handle = runtime.handle();
+            runtime.block_on(async move {
+                let (tx, rx) = mpsc::channel::<u32>();
+                handle.spawn(async move {
+                    let lock = Mutex::new(0);
+                    for _ in 0..10 {
+                        // Woken first, and then still polled for a while.
+                        let mut woken = false;
+                        std::future::poll_fn(|cx| {
+                            if std::mem::replace(&mut woken, true) {
+                                return std::task::Poll::Ready(());
+                            }
+                            cx.waker().wake_by_ref();
+                            for _ in 0..3 {
+                                *lock.lock().unwrap() += 1;
+                            }
+                            std::task::Poll::Pending
+                        })
+                        .await;
+                    }
+                    tx.send(lock.into_inner().unwrap()).unwrap();
+                });
+                let driver = handle.clone();
+                let work = handle.spawn_blocking(move || {
+                    driver.block_on(switchy_async::task::yield_now());
+                    rx.recv().unwrap()
+                });
+                work.await.unwrap()
+            })
+        });
+        assert_eq!(done, 30, "seed {seed}");
+    }
+}
+
 /// Programs wait for hours (for a day's cleanup, say): neither the future `block_on` drives nor
 /// a task is polled until its time comes, and it comes to the millisecond.
 #[test]
