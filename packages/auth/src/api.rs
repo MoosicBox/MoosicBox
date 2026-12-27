@@ -38,7 +38,7 @@ use url::form_urlencoded;
 
 use crate::{
     DeviceAuth, NonTunnelRequestAuthorized, PairingError, PairingOrigin, Principal, SignedIn,
-    SignedInOrLocal, TokenError, create_magic_token,
+    SignedInOrBuiltIn, TokenError, create_magic_token,
     db::{get_client_access_token, take_magic_token},
     middleware::came_directly,
 };
@@ -211,7 +211,7 @@ pub struct CreateMagicTokenQuery {
         ),
         responses(
             (status = 200, description = "The magic token", body = Value),
-            (status = 401, description = "Neither signed in nor from the server's own machine")
+            (status = 401, description = "Not signed in")
         )
     )
 )]
@@ -219,17 +219,17 @@ pub struct CreateMagicTokenQuery {
 /// Endpoint to create a new magic token, which signs one device in.
 ///
 /// If a host is provided, returns a complete URL with the token embedded.
-/// Only signed-in requests and programs on the server's own machine can create
-/// one, whether or not the server requires sign-in.
+/// Only signed-in requests can create one, whether or not the server requires
+/// sign-in. On the server's own machine, its `sign-in-link` command does.
 ///
 /// # Errors
 ///
-/// * If the request is neither signed in nor from the server's own machine
+/// * If the request isn't signed in
 /// * If database operations fail
 /// * If tunnel synchronization fails
 pub async fn create_magic_token_endpoint(
     _: NonTunnelRequestAuthorized,
-    _: SignedInOrLocal,
+    _: SignedInOrBuiltIn,
     query: web::Query<CreateMagicTokenQuery>,
     tunnel_info: Option<TunnelInfo>,
     auth: web::Data<DeviceAuth>,
@@ -594,6 +594,12 @@ mod tests {
     use crate::DeviceAuthMiddleware;
 
     async fn device_auth() -> DeviceAuth {
+        DeviceAuth::init(config_db().await, None, false)
+            .await
+            .unwrap()
+    }
+
+    async fn config_db() -> ConfigDatabase {
         let db = ConfigDatabase {
             database: Arc::new(
                 switchy::database_connection::init_sqlite_sqlx(None)
@@ -606,7 +612,7 @@ mod tests {
             .run(&*db)
             .await
             .unwrap();
-        DeviceAuth::init(db, None).await.unwrap()
+        db
     }
 
     /// A server with the endpoints, the middleware, and a private `/library`
@@ -625,7 +631,7 @@ mod tests {
     }
 
     #[test_log::test(actix_web::test)]
-    async fn only_this_machine_or_someone_signed_in_creates_magic_tokens() {
+    async fn only_someone_signed_in_creates_magic_tokens() {
         let auth = device_auth().await;
         let app = test::init_service(
             App::new()
@@ -642,8 +648,8 @@ mod tests {
 
         for request in [
             create("192.168.1.10:5000"),
-            create("127.0.0.1:5000").insert_header(("x-forwarded-for", "203.0.113.9")),
-            create("127.0.0.1:5000").insert_header(("origin", "https://example.com")),
+            // Which may be a proxy that adds no headers
+            create("127.0.0.1:5000"),
         ] {
             let status = test::call_service(&app, request.to_request())
                 .await
@@ -652,10 +658,13 @@ mod tests {
         }
 
         let secret = crate::internal_auth_secret().unwrap();
+        let bearer = format!(
+            "Bearer {}",
+            auth.sign_in("Laptop").await.unwrap().access_token
+        );
         for request in [
-            create("127.0.0.1:5000"),
-            create("[::ffff:127.0.0.1]:5000"),
-            create("192.168.1.10:5000").insert_header((crate::INTERNAL_AUTH_HEADER, secret)),
+            create("203.0.113.9:5000").insert_header(("authorization", bearer.as_str())),
+            create("127.0.0.1:5000").insert_header((crate::INTERNAL_AUTH_HEADER, secret)),
         ] {
             let status = test::call_service(&app, request.to_request())
                 .await
@@ -673,7 +682,36 @@ mod tests {
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
-    /// Makes a magic token on the server's own machine.
+    #[test_log::test(actix_web::test)]
+    async fn programs_beside_an_app_with_a_built_in_server_create_magic_tokens() {
+        let auth = DeviceAuth::init(config_db().await, None, true)
+            .await
+            .unwrap();
+        let app = server!(auth);
+
+        for (request, status) in [
+            (from("127.0.0.1:5000"), StatusCode::OK),
+            (from("[::ffff:127.0.0.1]:5000"), StatusCode::OK),
+            // A page in a browser there
+            (
+                from("127.0.0.1:5000").insert_header(("origin", "https://example.com")),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                from("127.0.0.1:5000").insert_header(("x-forwarded-for", "203.0.113.9")),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (from("192.168.1.10:5000"), StatusCode::UNAUTHORIZED),
+        ] {
+            let request = request
+                .method(actix_web::http::Method::POST)
+                .uri("/auth/magic-token")
+                .to_request();
+            assert_eq!(test::call_service(&app, request).await.status(), status);
+        }
+    }
+
+    /// Makes a magic token like the server's `sign-in-link` command.
     async fn magic_token(auth: &DeviceAuth) -> String {
         create_magic_token(auth.db(), None).await.unwrap()
     }

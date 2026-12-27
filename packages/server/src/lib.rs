@@ -68,6 +68,8 @@ mod http_server;
 #[cfg(feature = "player")]
 mod players;
 mod schedules;
+#[cfg(feature = "auth-api")]
+pub mod sign_in_link;
 #[cfg(feature = "tunnel")]
 mod tunnel;
 mod ws;
@@ -573,9 +575,13 @@ pub async fn run<T>(
         #[cfg(not(feature = "static-token-auth"))]
         let static_token = None;
 
-        let device_auth = moosicbox_auth::DeviceAuth::init(config_database.clone(), static_token)
-            .await
-            .expect("Failed to initialize device sign-in");
+        let device_auth = moosicbox_auth::DeviceAuth::init(
+            config_database.clone(),
+            static_token,
+            is_built_in(listener.as_ref()),
+        )
+        .await
+        .expect("Failed to initialize device sign-in");
         device_auth.log_setup_code();
         actix_web::web::Data::new(device_auth)
     };
@@ -1317,6 +1323,20 @@ mod readiness_tests {
     }
 }
 
+/// Whether this server is built into an app, which hands it a `listener` that only programs
+/// on this machine reach. The app uses it without signing in.
+///
+/// A server of its own on a loopback address isn't: a proxy there can pass on requests from
+/// anywhere.
+#[cfg(any(feature = "auth-api", test))]
+fn is_built_in(listener: Option<&TcpListener>) -> bool {
+    listener.is_some_and(|listener| {
+        listener
+            .local_addr()
+            .is_ok_and(|address| address.ip().is_loopback())
+    })
+}
+
 #[cfg(test)]
 mod bundled_lifecycle_tests {
     use super::*;
@@ -1329,6 +1349,17 @@ mod bundled_lifecycle_tests {
         assert!(address.ip().is_loopback());
         assert_ne!(address.port(), 0);
         assert_eq!(ready.endpoint, format!("http://{address}"));
+    }
+
+    #[test]
+    fn only_a_loopback_listener_from_an_app_is_built_in() {
+        let (listener, _) = bind_bundled_listener().unwrap();
+        assert!(is_built_in(Some(&listener)));
+
+        let everywhere = TcpListener::bind("0.0.0.0:0").unwrap();
+        assert!(!is_built_in(Some(&everywhere)));
+        // The server program, whatever address it binds to
+        assert!(!is_built_in(None));
     }
 
     #[test]

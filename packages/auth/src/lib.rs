@@ -73,7 +73,7 @@ use crate::db::{create_client_access_token, get_client_access_token};
 pub use db::adopt_client_access_tokens;
 
 pub use device::{DeviceAuth, DeviceAuthError, PairingError, PairingOrigin, Principal, TokenError};
-pub use middleware::{DeviceAuthMiddleware, SignedIn, SignedInOrLocal};
+pub use middleware::{DeviceAuthMiddleware, SignedIn, SignedInOrBuiltIn};
 
 /// The header a server's own requests to itself carry, such as its tunnel
 /// passing on requests the tunnel server already checked, with
@@ -199,12 +199,15 @@ async fn tunnel_magic_token(
 /// With a tunnel server, the token is registered there too, so it can also be
 /// used through the tunnel.
 ///
+/// The caller makes sure that whoever gets the token may sign a device in, such
+/// as by having access to `db`.
+///
 /// # Errors
 ///
 /// * Database operations fail
 /// * Tunnel synchronization fails
 #[cfg(feature = "api")]
-pub(crate) async fn create_magic_token(
+pub async fn create_magic_token(
     db: &ConfigDatabase,
     tunnel_host: Option<&str>,
 ) -> Result<String, AuthError> {

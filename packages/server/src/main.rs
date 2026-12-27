@@ -39,7 +39,7 @@ struct ServeConfig {
 }
 
 fn main() -> std::io::Result<()> {
-    let args: Vec<String> = std::env::args().collect();
+    let mut args: Vec<String> = std::env::args().collect();
 
     #[cfg(feature = "service")]
     if let Some(command) = moosicbox_server_service::cli::parse(args.get(1..).unwrap_or_default())
@@ -50,6 +50,12 @@ fn main() -> std::io::Result<()> {
 
     let file_config = moosicbox_config::file::load_global_config(AppType::Server)
         .map_err(|e| std::io::Error::other(e.to_string()))?;
+
+    let sign_in_link = args.get(1).is_some_and(|arg| arg == "sign-in-link");
+    if sign_in_link {
+        // The port of the server comes after the command
+        args.remove(1);
+    }
 
     let addr = bind_addr(switchy_env::var("BIND_ADDR").ok(), &file_config);
     let port_arg = args
@@ -62,6 +68,10 @@ fn main() -> std::io::Result<()> {
     let service_port = service_port(port_arg, port_env, &file_config);
     let actix_workers = var_parse_opt::<usize>("ACTIX_WORKERS")
         .map_err(|e| std::io::Error::other(format!("Invalid ACTIX_WORKERS: {e:?}")))?;
+
+    if sign_in_link {
+        return print_sign_in_link(service_port);
+    }
 
     let config = ServeConfig {
         file_config,
@@ -79,6 +89,36 @@ fn main() -> std::io::Result<()> {
     }
 
     serve(config, |_| {})
+}
+
+/// Prints a link that signs one device in to this machine's server, which listens on `port`.
+/// The server may be running meanwhile.
+#[cfg(feature = "auth-api")]
+fn print_sign_in_link(port: u16) -> std::io::Result<()> {
+    let link = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(moosicbox_server::sign_in_link::create(
+            AppType::Server,
+            port,
+        ))
+        .unwrap_or_else(|e| {
+            eprintln!("{e}");
+            std::process::exit(1);
+        });
+    eprintln!(
+        "This link signs one device in, within a day. Enter it in the MoosicBox app where it \
+         asks for a setup code or a sign-in link:"
+    );
+    println!("{link}");
+    Ok(())
+}
+
+#[cfg(not(feature = "auth-api"))]
+fn print_sign_in_link(_port: u16) -> std::io::Result<()> {
+    Err(std::io::Error::other(
+        "sign-in-link needs a server built with the auth-api feature",
+    ))
 }
 
 /// Starts logging and runs the server until it stops. `on_started` gets the HTTP server's

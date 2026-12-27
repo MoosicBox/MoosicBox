@@ -17,7 +17,9 @@ use actix_web::{
     HttpResponse, Scope, get, post,
     web::{self, Json},
 };
-use moosicbox_auth::{SignedInOrLocal, adopt_client_access_tokens, get_client_id_and_access_token};
+use moosicbox_auth::{
+    SignedInOrBuiltIn, adopt_client_access_tokens, get_client_id_and_access_token,
+};
 use moosicbox_middleware::tunnel_info::TunnelInfo;
 use moosicbox_tunnel_sender::{
     priority::PriorityPolicy,
@@ -444,8 +446,8 @@ pub struct TunnelStatus {
 /// * `POST server-url?url=...` - use another tunnel server
 ///
 /// The endpoints read the [`TunnelControl`] app data. All but `status` need a
-/// signed-in request or one from the server's own machine
-/// ([`SignedInOrLocal`]): whoever runs the tunnel server controls this server.
+/// signed-in request ([`SignedInOrBuiltIn`]): whoever runs the tunnel server
+/// controls this server.
 pub fn bind_services<
     T: actix_web::dev::ServiceFactory<
             actix_web::dev::ServiceRequest,
@@ -474,7 +476,7 @@ pub async fn status_endpoint(control: web::Data<TunnelControl>) -> Json<TunnelSt
 #[post("/enable")]
 pub async fn enable_endpoint(
     control: web::Data<TunnelControl>,
-    _: SignedInOrLocal,
+    _: SignedInOrBuiltIn,
 ) -> HttpResponse {
     set_enabled(&control, true).await
 }
@@ -484,7 +486,7 @@ pub async fn enable_endpoint(
 #[post("/disable")]
 pub async fn disable_endpoint(
     control: web::Data<TunnelControl>,
-    _: SignedInOrLocal,
+    _: SignedInOrBuiltIn,
 ) -> HttpResponse {
     set_enabled(&control, false).await
 }
@@ -520,7 +522,7 @@ pub struct ServerUrlQuery {
 pub async fn server_url_endpoint(
     control: web::Data<TunnelControl>,
     query: web::Query<ServerUrlQuery>,
-    _: SignedInOrLocal,
+    _: SignedInOrBuiltIn,
 ) -> HttpResponse {
     match control.set_server_url(&query.url).await {
         Ok(()) => HttpResponse::Ok().json(control.status()),
@@ -606,6 +608,15 @@ mod tests {
         }
     }
 
+    /// A `POST` that the server takes, as from its own tunnel.
+    #[cfg(feature = "sqlite-sqlx")]
+    fn allowed_post() -> actix_test::TestRequest {
+        local_post().insert_header((
+            moosicbox_auth::INTERNAL_AUTH_HEADER,
+            moosicbox_auth::internal_auth_secret().unwrap(),
+        ))
+    }
+
     /// A `POST` from the machine the server runs on.
     #[cfg(feature = "sqlite-sqlx")]
     fn local_post() -> actix_test::TestRequest {
@@ -614,7 +625,7 @@ mod tests {
 
     #[cfg(feature = "sqlite-sqlx")]
     #[actix_web::test]
-    async fn only_this_machine_or_someone_signed_in_changes_the_tunnel() {
+    async fn only_someone_signed_in_changes_the_tunnel() {
         use actix_web::HttpMessage as _;
         use moosicbox_auth::Principal;
 
@@ -635,6 +646,8 @@ mod tests {
             let refused = [
                 lan(),
                 actix_test::TestRequest::post(),
+                // Which may be a proxy that adds no headers
+                local_post(),
                 local_post().insert_header(("x-forwarded-for", "203.0.113.9")),
                 local_post().insert_header(("user-agent", "MOOSICBOX_TUNNEL")),
                 // A page in a browser on this machine
@@ -655,15 +668,11 @@ mod tests {
                 .extensions_mut()
                 .insert(Principal::Device("phone".to_string()));
             // Checked by the tunnel server
-            let tunneled = local_post()
+            let tunneled = allowed_post()
                 .insert_header(("user-agent", "MOOSICBOX_TUNNEL"))
-                .insert_header((
-                    moosicbox_auth::INTERNAL_AUTH_HEADER,
-                    moosicbox_auth::internal_auth_secret().unwrap(),
-                ))
                 .uri(path)
                 .to_request();
-            for request in [signed_in, tunneled, local_post().uri(path).to_request()] {
+            for request in [signed_in, tunneled] {
                 let status = actix_test::call_service(&app, request).await.status();
                 assert_ne!(status, StatusCode::UNAUTHORIZED, "{path}");
             }
@@ -725,7 +734,7 @@ mod tests {
         .await;
 
         // This server isn't registered there, and nothing listens there
-        let req = local_post()
+        let req = allowed_post()
             .uri("/tunnel/server-url?url=ws%3A%2F%2F127.0.0.1%3A1%2Fws")
             .to_request();
         let resp = actix_test::call_service(&app, req).await;
@@ -827,7 +836,7 @@ mod tests {
         )
         .await;
 
-        let req = local_post().uri("/tunnel/disable").to_request();
+        let req = allowed_post().uri("/tunnel/disable").to_request();
         let resp = actix_test::call_service(&app, req).await;
         assert_eq!(resp.status(), StatusCode::OK);
         let body: serde_json::Value = actix_test::read_body_json(resp).await;
@@ -838,7 +847,7 @@ mod tests {
             Some(false)
         );
 
-        let req = local_post().uri("/tunnel/enable").to_request();
+        let req = allowed_post().uri("/tunnel/enable").to_request();
         let resp = actix_test::call_service(&app, req).await;
         assert_eq!(resp.status(), StatusCode::OK);
         assert!(control.handle().is_enabled());
@@ -859,7 +868,7 @@ mod tests {
         )
         .await;
 
-        let req = local_post()
+        let req = allowed_post()
             .uri("/tunnel/server-url?url=https%3A%2F%2Ftunnel.example.com")
             .to_request();
         let resp = actix_test::call_service(&app, req).await;
@@ -884,7 +893,7 @@ mod tests {
         )
         .await;
 
-        let req = local_post()
+        let req = allowed_post()
             .uri("/tunnel/server-url?url=ws%3A%2F%2F127.0.0.1%3A1%2Fws")
             .to_request();
         let resp = actix_test::call_service(&app, req).await;
@@ -925,7 +934,7 @@ mod tests {
         )
         .await;
 
-        let req = local_post()
+        let req = allowed_post()
             .uri("/tunnel/server-url?url=wss%3A%2F%2Ftunnel.example.com%2Fws")
             .to_request();
         let resp = actix_test::call_service(&app, req).await;

@@ -316,6 +316,32 @@ others, such as `https://music.example.com` for a page behind a reverse proxy
 that passes on neither `Host` nor `X-Forwarded-Host`. Requests that don't come
 from a browser page aren't affected.
 
+### Signing In From the Server's Machine
+
+Whoever can use the server's files can always sign a device in, also when no
+signed-in device is left. The server can keep running meanwhile:
+
+```bash
+moosicbox-server sign-in-link
+```
+
+It prints a link that signs one device in, once, within a day. Enter it in the
+app, in the server's connection in Settings. Run the command as the user that
+runs the server, with the same environment: in a container, for example, with
+`docker exec`.
+
+The link also gives a script a token of its own for the
+[API](../auth/README.md#device-sign-in). It lasts an hour, and the answer's
+`refresh_token` gets the next one:
+
+```bash
+TOKEN=$(curl -s "$(moosicbox-server sign-in-link)&name=My%20script" | jq -r .access_token)
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8000/session/sessions
+```
+
+Requests from the server's own machine aren't let in without signing in: a
+proxy on it can pass on requests from anywhere.
+
 ### Turning the Tunnel On and Off
 
 With the `tunnel` feature, the tunnel can be turned on and off, and pointed at
@@ -333,9 +359,8 @@ another tunnel server, while the server runs, without a restart:
   `502 Bad Gateway` when registering fails; nothing changes then.
 
 Whoever runs the tunnel server can use this server, so all but `status` need a
-signed-in device, even when the server doesn't require sign-in, or a program on
-the server's own machine (`curl`, for example). Others get `401 Unauthorized`.
-In a container, requests from the host don't count as the same machine.
+signed-in device, even when the server doesn't require sign-in and also on the
+server's own machine. Others get `401 Unauthorized`.
 
 These choices are kept in the config database and survive restarts. Until
 they're made through the API, the tunnel uses `WS_HOST` and `TUNNEL_ENABLED`;

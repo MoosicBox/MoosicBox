@@ -112,9 +112,15 @@ server built with a static token always requires sign-in. Pairing,
 `/auth/token`, exchanging a magic link, `/health` and `/favicon.ico` never
 need it.
 
-Handlers that would let others in for good take `SignedInOrLocal`, which needs
-a signed-in request or a program on the server's own machine even when the
-server doesn't require sign-in: creating magic links, and changing the tunnel.
+Handlers that would let others in for good take `SignedInOrBuiltIn`, which needs
+a signed-in request even when the server doesn't require sign-in: creating
+magic links, and changing the tunnel. A request from the server's own machine
+isn't enough, since a proxy there makes every request look like that. Only a
+server built into an app takes them from programs on the same machine.
+
+Whoever can use the server's files signs a device in with a link from
+`moosicbox-server sign-in-link`, which writes it to the config database.
+
 Until a server has a signed-in device, the first app on its network becomes the
 owner, so pair your own first.
 
@@ -257,7 +263,7 @@ async fn main() -> std::io::Result<()> {
 This enables:
 
 - `GET /auth/magic-token?magicToken=<token>&name=<name>` - Sign a device in with a magic token
-- `POST /auth/magic-token?host=<host>` - Create a new magic token (signed in, or from the server's own machine)
+- `POST /auth/magic-token?host=<host>` - Create a new magic token (signed in)
 
 ### Signature Token Retrieval
 

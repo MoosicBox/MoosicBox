@@ -185,7 +185,7 @@ mod tests {
                 .wrap(StaticTokenAuth::new("secret".into()))
                 .route(
                     "/tunnel",
-                    web::post().to(|_: moosicbox_auth::SignedInOrLocal| async { "" }),
+                    web::post().to(|_: moosicbox_auth::SignedInOrBuiltIn| async { "" }),
                 ),
         )
         .await;
