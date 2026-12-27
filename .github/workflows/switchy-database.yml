@@ -7,6 +7,8 @@ on:
         paths: &paths
             - packages/switchy/database/**
             - packages/switchy/database_connection/**
+            - packages/switchy/schema/**
+            - packages/schema/**
             - Cargo.lock
             - .github/workflows/switchy-database.yml
             - "!**/*.md"
@@ -92,3 +94,7 @@ jobs:
                   for backend in postgres-raw postgres-sqlx mysql-sqlx; do
                       cargo test --locked -p switchy_database_connection --no-default-features --features "fail-on-warnings,raw-sql,$backend" --lib -- --ignored
                   done
+
+            # Some of the tests with a server aren't ignored without one
+            - name: Test the migrations on PostgreSQL
+              run: cargo test --locked -p moosicbox_schema --features fail-on-warnings --lib --tests -- --include-ignored postgres
