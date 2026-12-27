@@ -106,6 +106,12 @@ pub enum HandleWsMessageError {
     Player(#[from] PlayerError),
 }
 
+/// How often the app asks through the tunnel what it may do.
+#[cfg(not(test))]
+const CHECK_RIGHTS_EVERY: std::time::Duration = std::time::Duration::from_mins(1);
+#[cfg(test)]
+const CHECK_RIGHTS_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
+
 impl AppState {
     /// Establishes a `WebSocket` connection to the `MoosicBox` server.
     ///
@@ -167,6 +173,10 @@ impl AppState {
         let (client, handle) = WsClient::with_outbox(ws_url, self.ws_outbox.read().await.clone());
 
         self.ws_handle.write().await.replace(handle.clone());
+
+        if client_id.is_some() {
+            self.keep_checking_rights(token.clone(), generation);
+        }
 
         // Straight to the server, the access token signs the WebSocket in.
         // Through the tunnel, the signature token does.
@@ -261,6 +271,7 @@ impl AppState {
                                             .initialize_connection_dependencies(generation)
                                             .await
                                     } else {
+                                        status_state.refresh_rights().await;
                                         status_state.fetch_audio_zones().await
                                     };
                                     if let Err(e) = init_result {
@@ -322,6 +333,27 @@ impl AppState {
             .await?)
     }
 
+    /// Checks now and then what this device may do, until `token` is cancelled. Through the
+    /// tunnel, the server can't end the connection when that changes.
+    fn keep_checking_rights(&self, token: CancellationToken, generation: u64) {
+        let state = self.clone();
+        switchy_async::runtime::Handle::current().spawn_with_name(
+            "moosicbox_app_state: check rights",
+            async move {
+                loop {
+                    switchy_async::select! {
+                        () = switchy_async::time::sleep(CHECK_RIGHTS_EVERY) => {}
+                        () = token.cancelled() => return,
+                    }
+                    if !state.is_active_connection_generation(generation) {
+                        return;
+                    }
+                    state.check_rights(generation).await;
+                }
+            },
+        );
+    }
+
     /// Closes the active `WebSocket` connection.
     ///
     /// Terminates the `WebSocket` connection and aborts the message handling task.
@@ -356,6 +388,7 @@ impl AppState {
     ///
     /// # Errors
     ///
+    /// * If this device doesn't have the rights for it
     /// * If the message is too large to send
     ///
     /// # Panics
@@ -366,6 +399,11 @@ impl AppState {
         message: InboundPayload,
         handle_update: bool,
     ) -> Result<(), AppStateError> {
+        let rights = self.rights();
+        if message.required_rights() > rights {
+            return Err(AppStateError::unknown(rights.refusal()));
+        }
+
         let outbox = self.ws_outbox.read().await.clone();
         outbox
             .push(outgoing(&message).command())
@@ -420,7 +458,8 @@ impl AppState {
     ///
     /// Queues the message for the `WebSocket` connection of `handle`, or the next one to
     /// the same server. If `handle_update` is true, also applies the update to local
-    /// players asynchronously.
+    /// players asynchronously. What this device doesn't have the rights for is left
+    /// out.
     ///
     /// # Errors
     ///
@@ -436,6 +475,11 @@ impl AppState {
         handle_update: bool,
     ) -> Result<(), AppStateError> {
         log::debug!("send_ws_message: handle_update={handle_update} message={message:?}");
+
+        if message.required_rights() > self.rights() {
+            log::debug!("send_ws_message: this device doesn't have the rights for {message}");
+            return Ok(());
+        }
 
         handle
             .queue(outgoing(&message))
@@ -615,6 +659,15 @@ impl AppState {
                         for listener in &state.on_audio_zone_with_sessions_updated_listeners {
                             listener(&payload.payload).await;
                         }
+                    }
+                    OutboundPayload::Refused(_) => {
+                        // It has other rights than the app knew. The messages after this one
+                        // don't wait for the answer
+                        let state = state.clone();
+                        switchy_async::runtime::Handle::current().spawn_with_name(
+                            "moosicbox_app_state: check rights",
+                            async move { state.check_rights(generation).await },
+                        );
                     }
                     _ => {}
                 }
@@ -939,6 +992,7 @@ mod tests {
         atomic::{AtomicU32, Ordering},
     };
 
+    use moosicbox_auth_models::DeviceRights;
     use moosicbox_session::models::{
         ApiPlaybackTarget, ApiSessionPlaylist, ApiUpdateSessionPlaylist, CreateSession,
         CreateSessionPlaylist, UpdateSession,
@@ -1026,6 +1080,28 @@ mod tests {
         switchy_async::time::sleep(std::time::Duration::from_millis(1500)).await;
         assert_eq!(told.load(Ordering::SeqCst), 1);
         assert!(state.ws_outbox.read().await.is_empty());
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_rights_are_asked_for_again_while_connected() {
+        let level = Arc::new(std::sync::Mutex::new(DeviceRights::ListenOnly));
+        let state = crate::AppState::new();
+        *state.profile.write().await = Some("master".to_string());
+        *state.api_url.write().await = Some(crate::tests::rights_server(&level));
+        let token = CancellationToken::new();
+        state.keep_checking_rights(token.clone(), state.connection_generation());
+
+        for rights in [DeviceRights::ListenOnly, DeviceRights::Player] {
+            *level.lock().unwrap() = rights;
+            for _ in 0..500 {
+                if state.rights() == rights {
+                    break;
+                }
+                switchy_async::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            assert_eq!(state.rights(), rights);
+        }
+        token.cancel();
     }
 
     #[test_log::test(switchy_async::test)]

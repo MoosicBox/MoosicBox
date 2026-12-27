@@ -20,6 +20,7 @@ use moosicbox_app_native_ui::downloads::{
     DOWNLOADS_PAGE_SIZE, DownloadTab, VideoDownloadState, VideoDownloads, download_progress,
     downloaded_video_key, downloads_content, percent, video_download_controls,
 };
+use moosicbox_auth_models::DeviceRights;
 use moosicbox_downloader::api::models::{
     ApiDownloadTask, ApiProfileProgressEvent, ApiProgressEvent,
 };
@@ -381,8 +382,12 @@ async fn fetch_tracked(host: &str) -> Result<DownloadTracker, RouteError> {
 
 /// Where each video's download is on the server at `host`, loading it the
 /// first time it's asked of the server and profile. When it can't be
-/// loaded, nothing is known (and it's loaded again next time).
+/// loaded, nothing is known (and it's loaded again next time). Only a device
+/// with full rights may know.
 pub async fn video_downloads(host: &str) -> VideoDownloads {
+    if STATE.rights() < DeviceRights::Full {
+        return VideoDownloads::default();
+    }
     let key = server_key(host);
     {
         let tracked = TRACKED.lock().unwrap_or_else(PoisonError::into_inner);
@@ -609,9 +614,11 @@ pub async fn render(markup: Containers) {
     let Some(renderer) = RENDERER.get() else {
         return;
     };
-    if let Err(e) = renderer
-        .render(View::builder().with_fragments(markup).build())
-        .await
+    if let Err(e) = crate::rights::render(
+        renderer.as_ref(),
+        View::builder().with_fragments(markup).build(),
+    )
+    .await
     {
         log::error!("downloads: failed to render: {e:?}");
     }

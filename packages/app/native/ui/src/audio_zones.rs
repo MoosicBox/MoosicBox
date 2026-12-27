@@ -341,6 +341,7 @@ fn target_button(
 
     container! {
         button
+            .also-shows
             direction=row
             gap=5
             align-items=center

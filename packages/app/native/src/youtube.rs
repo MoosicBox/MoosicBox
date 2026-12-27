@@ -21,6 +21,7 @@ use moosicbox_app_native_ui::youtube::{
     browser_cookies_from_form, cookies_from_form, po_token_from_form, provisioning_from_form,
     sync_report_message, update_outcome_message, use_browser_from_form,
 };
+use moosicbox_auth_models::DeviceRights;
 use moosicbox_youtube_models::{
     auth::AuthMode,
     detect::DetectedBrowser,
@@ -48,6 +49,10 @@ static RECONNECT: RwLock<Option<ReconnectReason>> = RwLock::new(None);
 /// Why the `YouTube` sign-in stopped working, when it did (what the banner
 /// shows).
 pub fn reconnect_reason() -> Option<ReconnectReason> {
+    // Others can't sign in again
+    if moosicbox_app_native_ui::rights::current() != DeviceRights::Full {
+        return None;
+    }
     *RECONNECT
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -77,7 +82,7 @@ async fn show_health(health: AuthHealth) {
     let view = View::builder()
         .with_fragments(ui::youtube_reconnect_banners(reconnect_reason()))
         .build();
-    if let Err(e) = renderer.render(view).await {
+    if let Err(e) = crate::rights::render(renderer.as_ref(), view).await {
         log::error!("youtube: failed to render the reconnect banner: {e:?}");
     }
 }

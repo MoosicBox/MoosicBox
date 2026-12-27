@@ -52,6 +52,7 @@ use hyperchad::state::sqlite::SqlitePersistence;
 use moosicbox_app_ws::{ConnectWsError, Outbox, WsHandle};
 use moosicbox_audio_output::{AudioOutputInfo, AudioOutputScannerError};
 use moosicbox_audio_zone::models::{ApiAudioZoneWithSession, ApiPlayer};
+use moosicbox_auth_models::{DeviceRights, RIGHTS_PATH, Rights};
 use moosicbox_music_models::PlaybackQuality;
 use moosicbox_paging::Page;
 use moosicbox_player::{
@@ -585,6 +586,15 @@ pub struct AppState {
     pub client_id: Arc<RwLock<Option<String>>>,
     /// API authentication token
     pub api_token: Arc<RwLock<Option<String>>>,
+    /// What this device may do on the server
+    rights: Arc<std::sync::RwLock<DeviceRights>>,
+    /// The server is from before there were rights
+    without_rights: Arc<AtomicBool>,
+    /// Listeners called when what this device may do on the server changes
+    #[allow(clippy::type_complexity)]
+    on_rights_updated_listeners: Vec<
+        Arc<Box<dyn Fn(DeviceRights) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>>,
+    >,
     /// Cancellation token for `WebSocket` connection
     pub ws_token: Arc<RwLock<Option<CancellationToken>>>,
     /// Handle for `WebSocket` connection
@@ -749,6 +759,7 @@ impl std::fmt::Debug for AppState {
             .field("signature_token", &self.signature_token)
             .field("client_id", &self.client_id)
             .field("api_token", &self.api_token)
+            .field("rights", &self.rights)
             .field("ws_token", &self.ws_token)
             .field("ws_join_handle", &"<JoinHandle>")
             .field(
@@ -802,6 +813,84 @@ impl AppState {
 
         for listener in &self.on_connection_status_updated_listeners {
             listener(&status).await;
+        }
+    }
+
+    /// What this device may do on the server, as far as it's known: a server
+    /// from before there were rights lets every device do everything.
+    ///
+    /// # Panics
+    ///
+    /// * If the lock is poisoned
+    #[must_use]
+    pub fn rights(&self) -> DeviceRights {
+        *self.rights.read().unwrap()
+    }
+
+    /// Whether the server knows rights: one from before there were any only
+    /// lets devices do everything.
+    #[must_use]
+    pub fn server_has_rights(&self) -> bool {
+        !self.without_rights.load(Ordering::SeqCst)
+    }
+
+    /// Notes what this device may do, and tells the listeners when it changed.
+    /// What plays here stops when it may not play anymore, as it couldn't be
+    /// paused either.
+    async fn set_rights(&self, rights: DeviceRights) {
+        let before = std::mem::replace(&mut *self.rights.write().unwrap(), rights);
+        if before == rights {
+            return;
+        }
+        log::info!("This device now has the rights {}", rights.as_str());
+        if before >= DeviceRights::Player && rights < DeviceRights::Player {
+            self.drop_players().await;
+        }
+        for listener in &self.on_rights_updated_listeners {
+            listener(rights).await;
+        }
+    }
+
+    /// Asks the server what this device may do. When it doesn't say, what was
+    /// known stays: the server checks everything itself. An answer that comes
+    /// after the app connected anew is ignored, as it may be another server's.
+    pub async fn refresh_rights(&self) {
+        let generation = self.connection_generation();
+        let answer = self
+            .api_proxy_get(RIGHTS_PATH.trim_start_matches('/').to_string(), None)
+            .await;
+        let rights = match answer {
+            Ok(value) => serde_json::from_value::<Rights>(value)
+                .map(|x| (x.rights, true))
+                .ok(),
+            // The server is from before there were rights
+            Err(AppStateError::ProxyRequest(ProxyRequestError::FailureResponse {
+                status: 404,
+                ..
+            })) => Some((DeviceRights::Full, false)),
+            Err(e) => {
+                log::debug!("refresh_rights: {e:?}");
+                None
+            }
+        };
+        if let Some((rights, has_rights)) = rights
+            && self.is_active_connection_generation(generation)
+        {
+            self.without_rights.store(!has_rights, Ordering::SeqCst);
+            self.set_rights(rights).await;
+        }
+    }
+
+    /// Asks again what this device may do, where the server doesn't end the
+    /// connection when that changes. Gets the app ready to play if it may now.
+    pub(crate) async fn check_rights(&self, generation: u64) {
+        let could_play = self.rights() >= DeviceRights::Player;
+        self.refresh_rights().await;
+        if !could_play
+            && self.rights() >= DeviceRights::Player
+            && let Err(e) = self.initialize_connection_dependencies(generation).await
+        {
+            log::debug!("check_rights: initialize_connection_dependencies failed: {e:?}");
         }
     }
 
@@ -1018,12 +1107,10 @@ impl AppState {
     /// Stops and forgets the players, and clears the sessions, zones and
     /// connections fetched from the current server.
     async fn drop_server_state(&self) {
-        let players = std::mem::take(&mut *self.active_players.write().await);
-        stop_players(players).await;
-        self.audio_zone_active_api_players.write().await.clear();
-        self.pending_player_sessions.write().await.clear();
-        self.current_players.write().await.clear();
+        self.drop_players().await;
         self.forget_messages().await;
+        self.without_rights.store(false, Ordering::SeqCst);
+        self.set_rights(DeviceRights::Full).await;
 
         self.current_sessions.write().await.clear();
         self.forget_volumes().await;
@@ -1038,6 +1125,19 @@ impl AppState {
         for listener in &self.on_connections_updated_listeners {
             listener(&[]).await;
         }
+    }
+
+    /// Stops and forgets the players, and the outputs they were made for.
+    async fn drop_players(&self) {
+        // The outputs first, so that no more players are made for them
+        self.current_players.write().await.clear();
+        self.audio_zone_active_api_players.write().await.clear();
+        let players = std::mem::take(&mut *self.active_players.write().await);
+        stop_players(players).await;
+        self.pending_player_sessions.write().await.clear();
+        // Renderers are looked for again once it may play
+        #[cfg(feature = "upnp")]
+        self.upnp_discovery_generation.store(0, Ordering::SeqCst);
     }
 
     /// Stops and forgets the players of sessions that are gone, which nobody
@@ -1402,6 +1502,21 @@ impl AppState {
             .push(Arc::new(Box::new(move || {
                 let listener = listener.clone();
                 Box::pin(async move { listener().await })
+            })));
+        self
+    }
+
+    /// Adds a listener called when what this device may do on the server changes.
+    #[must_use]
+    pub fn with_on_rights_updated_listener<F: Future<Output = ()> + Send>(
+        mut self,
+        listener: impl Fn(DeviceRights) -> F + Send + Sync + 'static,
+    ) -> Self {
+        let listener = Arc::new(Box::new(listener));
+        self.on_rights_updated_listeners
+            .push(Arc::new(Box::new(move |rights| {
+                let listener = listener.clone();
+                Box::pin(async move { listener(rights).await })
             })));
         self
     }
@@ -1891,7 +2006,9 @@ impl AppState {
 
         {
             let mut players_map = self.active_players.write().await;
-            for (player, ptype, output) in &players {
+            // It may have lost the rights to play since `players` was read
+            let may_play = self.rights() >= DeviceRights::Player;
+            for (player, ptype, output) in players.iter().filter(|_| may_play) {
                 // Another session can be on the same zone, with a player of its own
                 if let Some(existing) = players_map.iter().find(|x| match x.playback_target {
                     ApiPlaybackTarget::AudioZone { audio_zone_id: id } => {
@@ -2385,6 +2502,10 @@ impl AppState {
     /// This prevents duplicate player entries.
     pub async fn add_players_to_current_players(&self, players: Vec<ApiPlayersMap>) {
         let mut existing_players = self.current_players.write().await;
+        // It may have lost the rights to play while they were registered
+        if self.rights() < DeviceRights::Player {
+            return;
+        }
 
         let new_players = players
             .into_iter()
@@ -3024,10 +3145,19 @@ impl AppState {
         }
         let started = switchy_time::instant_now();
 
+        self.refresh_rights().await;
+        // Without the rights to play, there's nothing to offer outputs for
+        let may_play = self.rights() >= DeviceRights::Player;
+
         #[cfg(feature = "upnp")]
-        self.start_upnp_discovery(generation).await;
+        if may_play {
+            self.start_upnp_discovery(generation).await;
+        }
 
         let local_players = async {
+            if !may_play {
+                return;
+            }
             log::debug!("Attempting to reinit_players...");
             if let Err(e) = self.reinit_players().await {
                 log::debug!("initialize_connection_dependencies: reinit_players failed: {e:?}");
@@ -3254,6 +3384,8 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read as _, Write as _};
+
     use super::*;
     use moosicbox_session::models::{ApiSession, ApiSessionPlaylist};
 
@@ -3435,6 +3567,37 @@ mod tests {
         }
     }
 
+    /// `player`, playing a session in an audio zone.
+    async fn playing(player: SourcePlayer, session_id: u64) -> PlaybackTargetSessionPlayer {
+        let mut player = PlaybackHandler::new(player);
+        player
+            .update_playback(
+                false,
+                None,
+                None,
+                Some(true),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(session_id),
+                Some("master".to_string()),
+                None,
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+        PlaybackTargetSessionPlayer {
+            playback_target: ApiPlaybackTarget::AudioZone { audio_zone_id: 1 },
+            session_id,
+            player,
+            player_type: PlayerType::Local,
+        }
+    }
+
     #[test_log::test(switchy_async::test)]
     async fn a_deleted_session_stops_playing_here() {
         let state = AppState::new();
@@ -3444,37 +3607,8 @@ mod tests {
         for session_id in [1, 2] {
             let player = SourcePlayer::default();
             stops.push(Arc::clone(&player.stops));
-            let mut player = PlaybackHandler::new(player);
-            player
-                .update_playback(
-                    false,
-                    None,
-                    None,
-                    Some(true),
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    Some(session_id),
-                    Some("master".to_string()),
-                    None,
-                    false,
-                    None,
-                )
-                .await
-                .unwrap();
-            state
-                .active_players
-                .write()
-                .await
-                .push(PlaybackTargetSessionPlayer {
-                    playback_target: ApiPlaybackTarget::AudioZone { audio_zone_id: 1 },
-                    session_id,
-                    player,
-                    player_type: PlayerType::Local,
-                });
+            let playing = playing(player, session_id).await;
+            state.active_players.write().await.push(playing);
         }
 
         let sessions = moosicbox_ws::models::SessionsPayload {
@@ -3511,38 +3645,9 @@ mod tests {
             ..SourcePlayer::default()
         };
         let (pauses, stops) = (Arc::clone(&player.pauses), Arc::clone(&player.stops));
-        let mut handler = PlaybackHandler::new(player);
-        handler
-            .update_playback(
-                false,
-                None,
-                None,
-                Some(true),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                Some(1),
-                Some("master".to_string()),
-                None,
-                false,
-                None,
-            )
-            .await
-            .unwrap();
-        let id = handler.id;
-        state
-            .active_players
-            .write()
-            .await
-            .push(PlaybackTargetSessionPlayer {
-                playback_target: ApiPlaybackTarget::AudioZone { audio_zone_id: 1 },
-                session_id: 1,
-                player: handler,
-                player_type: PlayerType::Local,
-            });
+        let playing = playing(player, 1).await;
+        let id = playing.player.id;
+        state.active_players.write().await.push(playing);
         state.reinit_players().await.unwrap_err();
 
         *state.profile.write().await = Some("master".to_string());
@@ -3566,6 +3671,108 @@ mod tests {
         assert_eq!(players.len(), 1);
         players[0].pause(None).await.unwrap();
         assert_eq!(pauses.load(Ordering::SeqCst), 1);
+    }
+
+    /// A server that says that the device has the rights in `level`, once that isn't locked.
+    pub fn rights_server(level: &Arc<std::sync::Mutex<DeviceRights>>) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let level = Arc::clone(level);
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().map_while(Result::ok) {
+                let _ = stream.read(&mut [0; 4096]);
+                let body = format!(r#"{{"rights":"{}"}}"#, level.lock().unwrap().as_str());
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        url
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn a_device_that_may_not_play_anymore_stops() {
+        let level = Arc::new(std::sync::Mutex::new(DeviceRights::Player));
+        let state = AppState::new();
+        *state.profile.write().await = Some("master".to_string());
+        *state.api_url.write().await = Some(rights_server(&level));
+        let player = SourcePlayer::default();
+        let stops = Arc::clone(&player.stops);
+        let playing = playing(player, 1).await;
+        state.active_players.write().await.push(playing);
+        let output = || {
+            let player = ApiPlayer {
+                player_id: 1,
+                audio_output_id: "speakers".to_string(),
+                name: "Speakers".to_string(),
+                playing: false,
+                available: true,
+            };
+            let output = AudioOutputInfo {
+                id: "speakers".to_string(),
+                name: "Speakers".to_string(),
+                spec: moosicbox_audio_pipeline_models::StreamSpec::new(
+                    44_100,
+                    moosicbox_audio_pipeline_models::ChannelLayout::Stereo,
+                    moosicbox_audio_pipeline_models::SampleFormat::F32,
+                ),
+            };
+            vec![(player, PlayerType::Local, output)]
+        };
+        state.add_players_to_current_players(output()).await;
+        let zones = &state.audio_zone_active_api_players;
+        zones.write().await.insert(1, output());
+        state.pending_player_sessions.write().await.insert(1, 1);
+
+        // It still may
+        state.refresh_rights().await;
+        assert_eq!(state.rights(), DeviceRights::Player);
+        assert_eq!(stops.load(Ordering::SeqCst), 0);
+        assert_eq!(state.active_players.read().await.len(), 1);
+        assert_eq!(state.current_players.read().await.len(), 1);
+
+        *level.lock().unwrap() = DeviceRights::ListenOnly;
+        state.refresh_rights().await;
+        assert_eq!(state.rights(), DeviceRights::ListenOnly);
+        assert_eq!(stops.load(Ordering::SeqCst), 1);
+
+        // Nor do those come back that were on their way
+        state.add_players_to_current_players(output()).await;
+        state
+            .set_audio_zone_active_players(1, 1, output())
+            .await
+            .unwrap();
+        assert!(state.active_players.read().await.is_empty());
+        assert!(state.current_players.read().await.is_empty());
+        assert!(state.pending_player_sessions.read().await.is_empty());
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn the_rights_on_the_server_before_dont_count_on_the_next() {
+        let level = Arc::new(std::sync::Mutex::new(DeviceRights::ListenOnly));
+        let state = AppState::new();
+        *state.profile.write().await = Some("master".to_string());
+        *state.api_url.write().await = Some(rights_server(&level));
+
+        // It answers once the app has moved on
+        let (asked, move_on) = std::sync::mpsc::channel::<()>();
+        let answering = std::thread::spawn(move || {
+            let answer = level.lock().unwrap();
+            asked.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            drop(answer);
+        });
+        move_on.recv().unwrap();
+        switchy_async::join!(state.refresh_rights(), async {
+            state.connection_generation.fetch_add(1, Ordering::SeqCst);
+        });
+        answering.join().unwrap();
+        assert_eq!(state.rights(), DeviceRights::Full);
+
+        state.refresh_rights().await;
+        assert_eq!(state.rights(), DeviceRights::ListenOnly);
     }
 
     #[test_log::test(switchy_async::test)]

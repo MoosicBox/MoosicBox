@@ -3,10 +3,10 @@
 //! requires sign-in.
 
 use hyperchad::template::{Containers, container};
-use moosicbox_auth_models::{Device, Devices, PendingDevice};
+use moosicbox_auth_models::{Device, DeviceRights, Devices, PendingDevice};
 use moosicbox_date_utils::chrono::{DateTime, Local};
 
-use crate::{albums::encode_query_value, confirm_delete_url};
+use crate::{albums::encode_query_value, confirm_delete_url, rights};
 
 /// DOM element ID of the devices section.
 pub const DEVICES_ID: &str = "settings-devices-section";
@@ -17,10 +17,11 @@ pub const PENDING_DEVICES_ID: &str = "settings-pending-devices";
 pub const DEVICES_ROUTE: &str = "/settings/devices";
 /// Where the devices waiting to be approved are checked for (`GET`).
 pub const PENDING_DEVICES_ROUTE: &str = "/settings/devices/pending";
-/// Where a pairing device is approved (`POST`) or turned down (`DELETE`), by
-/// its `code`.
+/// Where a pairing device is approved (`POST`, with the `rights` it gets) or
+/// turned down (`DELETE`), by its `code`.
 pub const PENDING_DEVICE_ROUTE: &str = "/settings/devices/pending/device";
-/// Where a device is signed out (`DELETE`), by its `id`.
+/// Where a device gets other `rights` (`PATCH`) or is signed out (`DELETE`),
+/// by its `id`.
 pub const DEVICE_ROUTE: &str = "/settings/devices/device";
 
 /// What the devices section can show.
@@ -33,12 +34,17 @@ pub enum DevicesView {
         /// Whether everyone on the server's network can use it.
         open: bool,
     },
+    /// This app's device has limited rights, so it can't see the others.
+    Limited(DeviceRights),
     /// The server's devices.
     Devices {
         /// The devices, and whether sign-in is required.
         devices: Devices,
         /// Whether everyone on the server's network can use it.
         open: bool,
+        /// Whether devices can have fewer rights than full ones. On a server
+        /// from before there were rights, they can't.
+        has_rights: bool,
     },
 }
 
@@ -66,15 +72,20 @@ pub fn devices_content(view: &DevicesView) -> Containers {
                         "Sign this app in to the server, under Connections, to approve new devices and see which ones are signed in."
                     }
                 }
-                DevicesView::Devices { devices, open } => {
+                DevicesView::Limited(rights) => {
+                    h2 { "Devices" }
+                    div { "Rights of this app: " (rights::label(*rights)) }
+                    div color=#aaa { (rights.refusal()) "." }
+                }
+                DevicesView::Devices { devices, open, has_rights } => {
                     h2 { "Devices" }
                     @if *open {
                         (open_server_hint())
                     }
                     (require_sign_in(devices.require_sign_in))
-                    (pending_devices(&devices.pending))
+                    (pending_devices(&devices.pending, *has_rights))
                     @for device in &devices.devices {
-                        (device_row(device))
+                        (device_row(device, *has_rights))
                     }
                 }
             }
@@ -104,9 +115,9 @@ fn require_sign_in(on: bool) -> Containers {
 }
 
 /// Renders the devices waiting to be approved, checking for new ones every
-/// few seconds.
+/// few seconds. Without `has_rights`, there's no choice of what they may do.
 #[must_use]
-pub fn pending_devices(pending: &[PendingDevice]) -> Containers {
+pub fn pending_devices(pending: &[PendingDevice], has_rights: bool) -> Containers {
     container! {
         div id=(PENDING_DEVICES_ID) gap=5 {
             @if !pending.is_empty() {
@@ -115,7 +126,7 @@ pub fn pending_devices(pending: &[PendingDevice]) -> Containers {
                     "Approve a device only if it shows the same code."
                 }
                 @for device in pending {
-                    (pending_device_row(device))
+                    (pending_device_row(device, has_rights))
                 }
             }
             div hx-get=(PENDING_DEVICES_ROUTE) hx-trigger="load delay:3s" {}
@@ -123,9 +134,14 @@ pub fn pending_devices(pending: &[PendingDevice]) -> Containers {
     }
 }
 
-/// Renders a device waiting to be approved, with buttons to approve or turn
-/// it down.
-fn pending_device_row(device: &PendingDevice) -> Containers {
+/// What a device can be allowed, from the most to the least.
+fn choices() -> impl Iterator<Item = DeviceRights> {
+    DeviceRights::ALL.into_iter().rev()
+}
+
+/// Renders a device waiting to be approved, with buttons to approve it with
+/// the rights it gets, or turn it down.
+fn pending_device_row(device: &PendingDevice, has_rights: bool) -> Containers {
     let url = format!(
         "{PENDING_DEVICE_ROUTE}?code={}",
         encode_query_value(&device.user_code)
@@ -135,14 +151,50 @@ fn pending_device_row(device: &PendingDevice) -> Containers {
         div direction=row gap=10 align-items=center {
             div flex=1 { (device.name) }
             div font-weight=bold { (device.user_code) }
-            (crate::settings::settings_button("Approve", Some(&url)))
+            @if has_rights {
+                div color=#aaa { "Approve as" }
+                @for choice in choices() {
+                    (crate::settings::settings_button(
+                        rights::label(choice),
+                        Some(&format!("{url}&rights={}", choice.as_str())),
+                    ))
+                }
+            } @else {
+                (crate::settings::settings_button(
+                    "Approve",
+                    Some(&format!("{url}&rights={}", DeviceRights::Full.as_str())),
+                ))
+            }
             (crate::settings::settings_delete_button("Turn down", &url))
         }
     }
 }
 
-/// Renders a signed-in device, with a button to sign it out that asks first.
-fn device_row(device: &Device) -> Containers {
+/// Renders the choice of what a signed-in device may do, where `url` changes
+/// it.
+fn rights_choice(current: DeviceRights, url: &str) -> Containers {
+    container! {
+        div direction=row gap=6 {
+            @for choice in choices() {
+                button
+                    type=button
+                    hx-patch=(format!("{url}&rights={}", choice.as_str()))
+                    border-radius=5
+                    background=(if choice == current { "#2a5" } else { "#111" })
+                    border="2, #222"
+                    padding-x=10
+                    padding-y=5
+                {
+                    (rights::label(choice))
+                }
+            }
+        }
+    }
+}
+
+/// Renders a signed-in device, with what it may do and a button to sign it
+/// out that asks first.
+fn device_row(device: &Device, has_rights: bool) -> Containers {
     let url = format!("{DEVICE_ROUTE}?id={}", encode_query_value(&device.id));
     let question = if device.current {
         "Sign this app out of the server?".to_string()
@@ -180,6 +232,9 @@ fn device_row(device: &Device) -> Containers {
             @if !labels.is_empty() {
                 div color=#aaa { (labels.join(", ")) }
             }
+            @if has_rights {
+                (rights_choice(device.rights, &url))
+            }
             (crate::settings::settings_danger_button("Sign out…", &confirm_delete_url(&question, &url)))
         }
     }
@@ -198,7 +253,6 @@ fn date_text(seconds: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use moosicbox_auth_models::DeviceRights;
 
     use super::*;
 
@@ -254,6 +308,7 @@ mod tests {
         let html = render(&devices_content(&DevicesView::Devices {
             devices: devices(),
             open: false,
+            has_rights: true,
         }));
 
         assert!(html.contains("Tablet"), "{html}");
@@ -262,7 +317,51 @@ mod tests {
             html.contains("/settings/devices/pending/device?code=BCDF-GHJK"),
             "{html}"
         );
-        assert!(html.contains("Approve"), "{html}");
+        for rights in ["FULL", "PLAYER", "LISTEN_ONLY"] {
+            assert!(
+                html.contains(&format!("code=BCDF-GHJK&amp;rights={rights}")),
+                "{rights}: {html}"
+            );
+        }
+    }
+
+    #[test_log::test]
+    fn a_server_without_rights_only_approves() {
+        let html = render(&devices_content(&DevicesView::Devices {
+            devices: devices(),
+            open: false,
+            has_rights: false,
+        }));
+        assert!(html.contains("code=BCDF-GHJK&amp;rights=FULL"), "{html}");
+        assert!(html.contains(">Approve<"), "{html}");
+        for text in ["Approve as", "Listen only", "hx-patch"] {
+            assert!(!html.contains(text), "{text}: {html}");
+        }
+    }
+
+    #[test_log::test]
+    fn a_devices_rights_show_and_can_be_changed() {
+        let html: String = device_row(&devices().devices[1], true)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        for rights in ["FULL", "PLAYER", "LISTEN_ONLY"] {
+            assert!(
+                html.contains(&format!(
+                    "hx-patch=\"/settings/devices/device?id=phone&amp;rights={rights}\""
+                )),
+                "{rights}: {html}"
+            );
+        }
+    }
+
+    #[test_log::test]
+    fn a_limited_device_sees_its_own_rights_alone() {
+        let html = render(&devices_content(&DevicesView::Limited(
+            DeviceRights::Player,
+        )));
+        assert!(html.contains("Rights of this app: Player"), "{html}");
+        assert!(!html.contains("<button"), "{html}");
     }
 
     #[test_log::test]
@@ -270,6 +369,7 @@ mod tests {
         let html = render(&devices_content(&DevicesView::Devices {
             devices: devices(),
             open: false,
+            has_rights: true,
         }));
 
         assert!(html.contains("This app, Owner"), "{html}");
@@ -300,6 +400,7 @@ mod tests {
                 DevicesView::Devices {
                     devices: devices(),
                     open,
+                    has_rights: true,
                 },
             ] {
                 let html = render(&devices_content(&view));
@@ -310,7 +411,7 @@ mod tests {
 
     #[test_log::test]
     fn the_waiting_list_keeps_checking_when_empty() {
-        let html = render(&pending_devices(&[]));
+        let html = render(&pending_devices(&[], true));
         assert!(!html.contains("Waiting to pair"), "{html}");
         assert!(html.contains(PENDING_DEVICES_ROUTE), "{html}");
     }

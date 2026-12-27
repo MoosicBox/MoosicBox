@@ -7,9 +7,11 @@ use std::{
 
 use futures_util::{SinkExt as _, StreamExt as _};
 use moosicbox_app_state::{AppState, ConnectionConfig};
+use moosicbox_auth_models::{DeviceRights, RIGHTS_PATH, Rights};
 use moosicbox_session::models::{ApiUpdateSession, UpdateSession};
 use moosicbox_ws::models::{
-    InboundPayload, OutboundPayload, SessionUpdatedPayload, UpdateSessionPayload,
+    InboundPayload, OutboundPayload, Refused, RefusedPayload, SessionUpdatedPayload,
+    UpdateSessionPayload,
 };
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
@@ -28,6 +30,15 @@ async fn soon<F: Future>(future: F) -> F::Output {
 /// Accepts the next `WebSocket`. Other requests meanwhile are noted in `requests`, and
 /// find nothing.
 async fn accept(listener: &TcpListener, requests: &mut Vec<String>) -> Socket {
+    accept_with_rights(listener, requests, None).await
+}
+
+/// Like [`accept`], with an answer to what the device may do.
+async fn accept_with_rights(
+    listener: &TcpListener,
+    requests: &mut Vec<String>,
+    rights: Option<DeviceRights>,
+) -> Socket {
     loop {
         let (mut stream, _) = soon(listener.accept()).await.unwrap();
         let mut head = [0; 256];
@@ -39,9 +50,15 @@ async fn accept(listener: &TcpListener, requests: &mut Vec<String>) -> Socket {
         }
         requests.push(path.to_string());
         let _ = stream.read(&mut [0; 4096]).await;
-        let _ = stream
-            .write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
-            .await;
+        let (status, body) = match rights.filter(|_| path == RIGHTS_PATH) {
+            Some(rights) => ("200 OK", serde_json::to_string(&Rights { rights }).unwrap()),
+            None => ("404 Not Found", String::new()),
+        };
+        let answer = format!(
+            "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(answer.as_bytes()).await;
     }
 }
 
@@ -149,4 +166,72 @@ async fn updates_of_the_server_are_applied_in_the_order_they_came() {
     })
     .await;
     assert_eq!(*applied.lock().unwrap(), (0..UPDATES).collect::<Vec<_>>());
+}
+
+#[test_log::test(tokio::test(flavor = "multi_thread"))]
+async fn a_device_keeps_to_its_rights_and_learns_of_new_ones_when_it_connects() {
+    let told = Arc::new(Mutex::new(vec![]));
+    let state = AppState::new().with_on_rights_updated_listener({
+        let told = told.clone();
+        move |rights| {
+            told.lock().unwrap().push(rights);
+            async {}
+        }
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    connect(&state, &listener).await;
+
+    let mut requests = vec![];
+    for rights in [DeviceRights::ListenOnly, DeviceRights::Player] {
+        // The server ends the connection of a device whose rights change
+        let socket = accept_with_rights(&listener, &mut requests, Some(rights)).await;
+        let _ = tokio::time::timeout(
+            Duration::from_secs(1),
+            accept_with_rights(&listener, &mut requests, Some(rights)),
+        )
+        .await;
+        assert_eq!(state.rights(), rights);
+        assert!(state.server_has_rights());
+        assert_eq!(told.lock().unwrap().last(), Some(&rights));
+
+        let sent = state
+            .queue_ws_message(update(|x| x.playing = Some(true)), false)
+            .await;
+        assert_eq!(sent.is_ok(), rights == DeviceRights::Player);
+        if rights == DeviceRights::ListenOnly {
+            assert!(
+                !requests.iter().any(|path| path.contains("register")),
+                "it offered its outputs: {requests:?}"
+            );
+        }
+        drop(socket);
+    }
+
+    // A server that refuses something knows better
+    let mut socket = accept_with_rights(&listener, &mut requests, None).await;
+    let refused = OutboundPayload::Refused(RefusedPayload {
+        payload: Refused {
+            message_type: "UPDATE_SESSION".to_string(),
+            rights: DeviceRights::ListenOnly,
+            required_rights: DeviceRights::Player,
+            message: "no".to_string(),
+        },
+    });
+    let _ = tokio::time::timeout(Duration::from_secs(1), accept(&listener, &mut requests)).await;
+    assert_eq!(state.rights(), DeviceRights::Full);
+    let refused = serde_json::to_string(&refused).unwrap();
+    socket.send(Message::text(refused)).await.unwrap();
+    let _ = tokio::time::timeout(
+        Duration::from_secs(1),
+        accept_with_rights(&listener, &mut requests, Some(DeviceRights::ListenOnly)),
+    )
+    .await;
+    assert_eq!(state.rights(), DeviceRights::ListenOnly);
+    drop(socket);
+
+    // As for a server from before there were rights
+    let _socket = accept(&listener, &mut requests).await;
+    let _ = tokio::time::timeout(Duration::from_secs(1), accept(&listener, &mut requests)).await;
+    assert_eq!(state.rights(), DeviceRights::Full);
+    assert!(!state.server_has_rights());
 }

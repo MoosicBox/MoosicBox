@@ -8,6 +8,7 @@
 use hyperchad::renderer::{Renderer, View};
 use moosicbox_app_native_ui::state::State;
 use moosicbox_audio_zone_models::ApiAudioZoneWithSession;
+use moosicbox_auth_models::DeviceRights;
 use moosicbox_music_models::api::ApiTrack;
 use moosicbox_player::{Playback, PlayerError};
 use moosicbox_session_models::{
@@ -62,7 +63,7 @@ async fn empty_player() {
     let view = View::builder()
         .with_fragments(moosicbox_app_native_ui::player_emptied(&state))
         .build();
-    if let Err(e) = renderer.render(view).await {
+    if let Err(e) = crate::rights::render(renderer.as_ref(), view).await {
         log::error!("Failed to empty the player: {e:?}");
     }
     if let Err(e) = renderer.emit_event("unplay-track".to_string(), None).await {
@@ -112,7 +113,7 @@ async fn update_audio_zones(zones: &[ApiAudioZoneWithSession], connections: &[Ap
     };
     let container = crate::routes::outputs_panel(zones, connections).await;
     let view = View::builder().with_fragments(container).build();
-    let response = renderer.render(view).await;
+    let response = crate::rights::render(renderer.as_ref(), view).await;
     if let Err(e) = response {
         log::error!("Failed to render: {e:?}");
     }
@@ -240,12 +241,17 @@ pub fn on_playback_error(playback: &Playback, error: &PlayerError) {
     );
 }
 
-/// Handles a message from the server: shows what a player of the profile in use couldn't do.
+/// Handles a message from the server: shows what a player of the profile in use couldn't do,
+/// and why the server refused a message.
 pub async fn handle_ws_message(message: OutboundPayload) {
-    let OutboundPayload::PlaybackError(error) = message else {
-        return;
+    let error = match message {
+        OutboundPayload::PlaybackError(error) => error.payload,
+        OutboundPayload::Refused(refused) => {
+            crate::actions::show(moosicbox_app_native_ui::toast(&refused.payload.message)).await;
+            return;
+        }
+        _ => return,
     };
-    let error = error.payload;
     if error.profile == crate::profile().await {
         show_playback_error(&error.message).await;
     }
@@ -308,7 +314,7 @@ async fn show_signal_path(renderer: &dyn Renderer) {
         .with_fragments(popover)
         .with_fragments(modal)
         .build();
-    if let Err(e) = renderer.render(view).await {
+    if let Err(e) = crate::rights::render(renderer, view).await {
         log::error!("Failed to render signal path update: {e:?}");
     }
 }
@@ -332,7 +338,7 @@ async fn handle_session_update(state: &State, update: &ApiUpdateSession, session
         .with_fragments(now_playing)
         .with_fragments(lyrics)
         .build();
-    let response = renderer.render(view).await;
+    let response = crate::rights::render(renderer.as_ref(), view).await;
     if let Err(e) = response {
         log::error!("Failed to render: {e:?}");
     }
@@ -393,8 +399,10 @@ fn follow_current_item(session: &ApiSession) {
             {
                 show_progress().await;
             }
-            crate::channel_queue::follow(&session).await;
-            crate::autoplay::follow(&session).await;
+            if STATE.rights() >= DeviceRights::Player {
+                crate::channel_queue::follow(&session).await;
+                crate::autoplay::follow(&session).await;
+            }
         },
     );
 }
@@ -411,7 +419,7 @@ async fn show_progress() {
             &state,
         ))
         .build();
-    if let Err(e) = renderer.render(view).await {
+    if let Err(e) = crate::rights::render(renderer.as_ref(), view).await {
         log::error!("Failed to render the progress: {e:?}");
     }
 }
@@ -433,7 +441,7 @@ async fn update_playlist_sessions() {
         current_session_id,
     );
     let view = View::builder().with_fragments(container).build();
-    let response = renderer.render(view).await;
+    let response = crate::rights::render(renderer.as_ref(), view).await;
     if let Err(e) = response {
         log::error!("Failed to render: {e:?}");
     }
@@ -451,7 +459,7 @@ async fn refresh_search_results() {
         .collect::<Vec<_>>();
     let markup = moosicbox_app_native_ui::search::search_results(&api_sources, None, false);
     let view = View::builder().with_fragments(markup).build();
-    if let Err(e) = renderer.render(view).await {
+    if let Err(e) = crate::rights::render(renderer.as_ref(), view).await {
         log::error!("Failed to render search results: {e:?}");
     }
 }
@@ -493,7 +501,7 @@ pub async fn connection_status_updated(status: moosicbox_app_models::ConnectionS
         .with_fragments(moosicbox_app_native_ui::settings::connection_summary_status(&connections))
         .with_fragments(moosicbox_app_native_ui::profile::profile_prompt(&status))
         .build();
-    if let Err(e) = renderer.render(view).await {
+    if let Err(e) = crate::rights::render(renderer.as_ref(), view).await {
         log::error!("Failed to render connection status: {e:?}");
     }
 

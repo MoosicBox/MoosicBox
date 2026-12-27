@@ -119,6 +119,7 @@ pub fn playlist_content(host: &str, playlist: &ApiPlaylist, items: &[ApiMediaIte
         &container! {
             (back_link("/playlists", "Playlists"))
             input
+                .also-shows
                 type=text
                 name="name"
                 value=(playlist.name)

@@ -79,7 +79,7 @@ pub async fn handle_ws_message(message: OutboundPayload) {
     let view = View::builder()
         .with_fragments(scan_status(Some(event.into())))
         .build();
-    if let Err(e) = renderer.render(view).await {
+    if let Err(e) = crate::rights::render(renderer.as_ref(), view).await {
         log::error!("scans: failed to render scan status: {e:?}");
     }
 }

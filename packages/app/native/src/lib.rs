@@ -55,6 +55,7 @@ mod removal;
 #[cfg(feature = "bmux")]
 pub mod renderer_bmux;
 mod request;
+mod rights;
 mod routes;
 mod scans;
 mod schedules;
@@ -308,9 +309,12 @@ pub fn init() -> Router {
 
     let router = Router::new()
         .with_static_route(&["/", "/home"], |_| async {
-            routes::titled(
-                moosicbox_app_native_ui::home(&convert_state(&STATE).await),
-                "Home",
+            rights::page(
+                "/",
+                routes::titled(
+                    moosicbox_app_native_ui::home(&convert_state(&STATE).await),
+                    "Home",
+                ),
             )
         })
         .with_route_result("/setup", |req| async {
@@ -360,10 +364,12 @@ trait AppRoutes {
 
 impl AppRoutes for Router {
     fn with_library_routes(self) -> Self {
-        self.with_static_route_result(
-            "/albums",
-            |req| async move { routes::albums_route(req).await },
-        )
+        self.with_static_route_result("/albums", |req| async move {
+            let url = routes::request_url(&req);
+            routes::albums_route(req)
+                .await
+                .map(|view| rights::page(&url, view))
+        })
         .with_route_result("/albums/transfer", |req| async move {
             routes::answer(req, routes::album_transfer_route).await
         })
@@ -813,6 +819,7 @@ pub async fn init_app_state(
         .with_on_connections_updated_listener(events::connections_updated)
         .with_on_connection_status_updated_listener(events::connection_status_updated)
         .with_on_commands_not_sent_listener(events::commands_not_sent)
+        .with_on_rights_updated_listener(rights::updated)
         .with_on_after_handle_playback_update_listener(events::handle_playback_update)
         .with_on_before_handle_ws_message_listener(downloads::track_ws_message)
         .with_on_after_handle_ws_message_listener(downloads::handle_ws_message)

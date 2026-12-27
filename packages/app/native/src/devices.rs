@@ -24,8 +24,8 @@ use moosicbox_app_native_ui::{
 use moosicbox_app_state::DeviceCredentials;
 use moosicbox_auth_models::{
     DEVICE_AUTHORIZATION_PATH, DEVICES_PATH, DeviceAuthorizationRequest,
-    DeviceAuthorizationResponse, Devices, TOKEN_PATH, TokenErrorCode, TokenErrorResponse,
-    TokenRequest, TokenResponse,
+    DeviceAuthorizationResponse, DeviceRights, Devices, Rights, TOKEN_PATH, TokenErrorCode,
+    TokenErrorResponse, TokenRequest, TokenResponse,
 };
 use switchy::http::models::{Method, StatusCode};
 
@@ -325,6 +325,8 @@ pub async fn pairing_sign_in(connection: &Connection) -> Result<Option<SignIn>, 
 /// # Errors
 ///
 /// * [`RouteError::AppState`] if the saved sign-in can't be forgotten
+/// * [`RouteError::RouteFailed`] if this is the last device with full rights,
+///   which the server keeps signed in
 pub async fn sign_out(connection: &Connection) -> Result<(), RouteError> {
     cancel_pairing(&connection.api_url);
     let Some(credentials) = STATE.device_credentials(&connection.api_url).await? else {
@@ -343,8 +345,12 @@ pub async fn sign_out(connection: &Connection) -> Result<(), RouteError> {
         )
         .send()
         .await;
-    if let Err(e) = revoked {
-        log::warn!("Couldn't tell the server this app signed out: {e:?}");
+    match revoked {
+        Ok(response) if response.status() == StatusCode::Conflict => {
+            return Err(RouteError::RouteFailed(response.text().await?.into()));
+        }
+        Ok(_) => {}
+        Err(e) => log::warn!("Couldn't tell the server this app signed out: {e:?}"),
     }
 
     signed_in(&connection.api_url, None).await
@@ -513,6 +519,10 @@ async fn fetch_devices(host: &str) -> Result<DevicesView, RouteError> {
             open: !built_in && !requires_sign_in(host).await?,
         });
     }
+    if status == StatusCode::Forbidden {
+        STATE.refresh_rights().await;
+        return Ok(DevicesView::Limited(STATE.rights()));
+    }
     if !status.is_success() {
         let message = format!("Error: {status} {}", response.text().await?);
         log::error!("{message}");
@@ -522,6 +532,7 @@ async fn fetch_devices(host: &str) -> Result<DevicesView, RouteError> {
     let devices = response.json::<Devices>().await?;
     Ok(DevicesView::Devices {
         open: !built_in && !devices.require_sign_in,
+        has_rights: STATE.server_has_rights(),
         devices,
     })
 }
@@ -612,23 +623,38 @@ pub async fn pending_devices_route(req: RouteRequest) -> Result<Content, RouteEr
         return Err(RouteError::UnsupportedMethod);
     }
     let host = current_host().await?;
-    let pending = match fetch_devices(&host).await? {
-        DevicesView::Devices { devices, .. } => devices.pending,
-        DevicesView::Unsupported | DevicesView::SignedOut { .. } => vec![],
+    let (pending, has_rights) = match fetch_devices(&host).await? {
+        DevicesView::Devices {
+            devices,
+            has_rights,
+            ..
+        } => (devices.pending, has_rights),
+        DevicesView::Unsupported | DevicesView::SignedOut { .. } | DevicesView::Limited(_) => {
+            (vec![], true)
+        }
     };
     Ok(Content::builder()
-        .with_fragments(ui::pending_devices(&pending))
+        .with_fragments(ui::pending_devices(&pending, has_rights))
         .build())
 }
 
-/// Handles approving (`POST`) or turning down (`DELETE`) the device waiting
-/// to pair with the `code` query parameter, answering with the devices
-/// section.
+/// The `rights` query parameter of `req`.
+fn rights_param(req: &RouteRequest) -> Result<DeviceRights, RouteError> {
+    req.query
+        .get("rights")
+        .and_then(|name| DeviceRights::from_name(name))
+        .ok_or(RouteError::MissingQueryParam("rights"))
+}
+
+/// Handles approving (`POST`, with the `rights` it gets) or turning down
+/// (`DELETE`) the device waiting to pair with the `code` query parameter,
+/// answering with the devices section.
 ///
 /// # Errors
 ///
 /// * [`RouteError::UnsupportedMethod`] if the request method is not POST or DELETE
-/// * [`RouteError::MissingQueryParam`] if there's no `code`
+/// * [`RouteError::MissingQueryParam`] if there's no `code`, or no known
+///   `rights` to approve it with
 /// * [`RouteError::BackendUnavailable`] if no server connection is configured or ready
 /// * [`RouteError::Reqwest`] if an HTTP request to the server fails
 /// * [`RouteError::RouteFailed`] if the server can't list its devices
@@ -638,8 +664,11 @@ pub async fn pending_device_route(req: RouteRequest) -> Result<Content, RouteErr
         .get("code")
         .ok_or(RouteError::MissingQueryParam("code"))?;
     let (action, what) = match req.method {
-        Method::Post => ("approve", "Couldn't approve the device"),
-        Method::Delete => ("deny", "Couldn't turn the device down"),
+        Method::Post => (
+            format!("approve?rights={}", rights_param(&req)?.as_str()),
+            "Couldn't approve the device",
+        ),
+        Method::Delete => ("deny".to_string(), "Couldn't turn the device down"),
         _ => return Err(RouteError::UnsupportedMethod),
     };
     let host = current_host().await?;
@@ -657,36 +686,46 @@ pub async fn pending_device_route(req: RouteRequest) -> Result<Content, RouteErr
     section(&host, fragments).await
 }
 
-/// Handles signing out (`DELETE`) the device with the `id` query parameter,
-/// answering with the devices section. Signing out this app forgets its
-/// sign-in and reconnects.
+/// Handles the device with the `id` query parameter, answering with the
+/// devices section: `PATCH` gives it other `rights`, and `DELETE` signs it
+/// out. Signing out this app forgets its sign-in and reconnects.
 ///
 /// # Errors
 ///
-/// * [`RouteError::UnsupportedMethod`] if the request method is not DELETE
-/// * [`RouteError::MissingQueryParam`] if there's no `id`
+/// * [`RouteError::UnsupportedMethod`] if the request method is not PATCH or DELETE
+/// * [`RouteError::MissingQueryParam`] if there's no `id`, or no known `rights` to give it
 /// * [`RouteError::BackendUnavailable`] if no server connection is configured or ready
 /// * [`RouteError::Reqwest`] if an HTTP request to the server fails
 /// * [`RouteError::AppState`] if this app's sign-in can't be forgotten
 /// * [`RouteError::RouteFailed`] if the server can't list its devices
 pub async fn device_route(req: RouteRequest) -> Result<Content, RouteError> {
-    if !matches!(req.method, Method::Delete) {
-        return Err(RouteError::UnsupportedMethod);
-    }
     let id = req
         .query
         .get("id")
         .ok_or(RouteError::MissingQueryParam("id"))?;
     let host = current_host().await?;
+    let url = format!(
+        "{host}{DEVICES_PATH}/{}",
+        moosicbox_app_native_ui::albums::encode_query_value(id)
+    );
 
-    let response = CLIENT
-        .delete(&format!(
-            "{host}{DEVICES_PATH}/{}",
-            moosicbox_app_native_ui::albums::encode_query_value(id)
-        ))
-        .for_server()
-        .send()
-        .await?;
+    let request = match req.method {
+        Method::Patch => {
+            let rights = rights_param(&req)?;
+            let response = CLIENT
+                .patch(&url)
+                .json(&Rights { rights })
+                .for_server()
+                .send()
+                .await?;
+            let failed = failure(response, "Couldn't change what the device may do").await?;
+            return section(&host, failed).await;
+        }
+        Method::Delete => CLIENT.delete(&url),
+        _ => return Err(RouteError::UnsupportedMethod),
+    };
+
+    let response = request.for_server().send().await?;
 
     // Signing out is confirmed in a dialog, which closes as the list updates
     let mut fragments = dialog_slot();

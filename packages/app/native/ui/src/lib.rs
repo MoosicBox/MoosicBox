@@ -28,6 +28,7 @@ pub mod playback_sessions;
 pub mod playlists;
 pub mod profile;
 pub mod removal;
+pub mod rights;
 pub mod schedules;
 pub mod search;
 pub mod server;
@@ -1341,7 +1342,7 @@ pub const MUTE_BUTTON_ID: &str = "mute-button";
 /// showing whether playback is muted.
 fn mute_button(size: u16, volume_percent: f64) -> Containers {
     container! {
-        button id=(MUTE_BUTTON_ID) fx-click=(Action::ToggleMute) {
+        button .also-shows id=(MUTE_BUTTON_ID) fx-click=(Action::ToggleMute) {
             image
                 width=(size)
                 height=(size)
@@ -1940,6 +1941,9 @@ pub fn player_page(state: &State, slot: &Containers) -> Containers {
     )
 }
 
+/// DOM element ID of the application's root, which every page has.
+pub const APP_ID: &str = "root";
+
 /// Renders the application's root around `content`, with the dialogs and
 /// panels every page can open.
 ///
@@ -1956,7 +1960,7 @@ fn app_layout(state: &State, content: &Containers) -> Containers {
 
     container! {
         div
-            #root
+            id=(APP_ID)
             .dark
             width=100%
             height=100%

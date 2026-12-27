@@ -194,7 +194,7 @@ pub fn handle_route_result<T: Into<Content>>(
     result: Result<T, RouteError>,
 ) -> Result<Content, RouteError> {
     match result {
-        Ok(content) => Ok(content.into()),
+        Ok(content) => Ok(crate::rights::limited(content.into())),
         Err(RouteError::BackendUnavailable(status)) => Ok(Content::builder()
             .with_fragment(moosicbox_app_native_ui::connection_status_content(&status))
             .build()),
@@ -246,7 +246,7 @@ pub async fn answer<T: Into<Content>, F: Future<Output = Result<T, RouteError>>>
 }
 
 /// The URL `req` was made to, with its query.
-fn request_url(req: &RouteRequest) -> String {
+pub fn request_url(req: &RouteRequest) -> String {
     if req.query.is_empty() {
         return req.path.clone();
     }
@@ -1146,6 +1146,7 @@ pub async fn setup_route(req: RouteRequest) -> Result<View, RouteError> {
         return Err(RouteError::UnsupportedMethod);
     }
 
+    crate::navigation::record(crate::rights::SETUP_URL, "Setup");
     let state = convert_state(&STATE).await;
 
     Ok(moosicbox_app_native_ui::setup::setup(&state, cfg!(feature = "bundled")).into())
@@ -1348,9 +1349,11 @@ pub async fn refresh_zones_and_sessions_from_server() {
     let zones_markup = audio_zones_markup(host).await.map_err(|e| format!("{e:?}"));
     match zones_markup {
         Ok(markup) => {
-            if let Err(e) = renderer
-                .render(View::builder().with_fragments(markup).build())
-                .await
+            if let Err(e) = crate::rights::render(
+                renderer.as_ref(),
+                View::builder().with_fragments(markup).build(),
+            )
+            .await
             {
                 log::error!(
                     "refresh_zones_and_sessions_from_server: failed to render zones: {e:?}"
@@ -1367,7 +1370,7 @@ pub async fn refresh_zones_and_sessions_from_server() {
         .map_err(|e| format!("{e:?}"));
     match sessions_content {
         Ok(Content::View(view)) => {
-            if let Err(e) = renderer.render(*view).await {
+            if let Err(e) = crate::rights::render(renderer.as_ref(), *view).await {
                 log::error!(
                     "refresh_zones_and_sessions_from_server: failed to render sessions: {e:?}"
                 );
@@ -2599,7 +2602,17 @@ pub async fn settings_connection_sign_in_route(req: RouteRequest) -> Result<Cont
             connection = sign_in_with_token(connection, token.trim()).await?;
         }
         Method::Delete => {
-            crate::devices::sign_out(&connection).await?;
+            match crate::devices::sign_out(&connection).await {
+                // The server keeps the last device with full rights
+                Err(RouteError::RouteFailed(reason)) => {
+                    return Ok(Content::builder()
+                        .with_fragments(moosicbox_app_native_ui::toast(&format!(
+                            "Couldn't sign out: {reason}"
+                        )))
+                        .build());
+                }
+                signed_out => signed_out?,
+            }
             connection.token = None;
             save_connection_credentials(name, &connection).await?;
         }
@@ -3707,9 +3720,11 @@ pub async fn search_route(req: RouteRequest) -> Result<(), RouteError> {
     if query.is_empty() {
         if let Some(renderer) = RENDERER.get() {
             let markup = moosicbox_app_native_ui::search::search_results(&api_sources, None, false);
-            if let Err(e) = renderer
-                .render(View::builder().with_fragments(markup).build())
-                .await
+            if let Err(e) = crate::rights::render(
+                renderer.as_ref(),
+                View::builder().with_fragments(markup).build(),
+            )
+            .await
             {
                 log::error!("search_route: failed to reset search results: {e:?}");
             }
@@ -3780,10 +3795,12 @@ async fn search_api_source(
         return Ok(());
     };
 
-    renderer
-        .render(View::builder().with_fragments(markup).build())
-        .await
-        .map_err(SearchError::Render)
+    crate::rights::render(
+        renderer.as_ref(),
+        View::builder().with_fragments(markup).build(),
+    )
+    .await
+    .map_err(SearchError::Render)
 }
 
 /// How many videos one download request queues, so a long playlist's ids

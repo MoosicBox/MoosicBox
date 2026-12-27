@@ -102,7 +102,7 @@ pub fn video_page_content(
     album_layout(
         &crate::back_link("/", "Home"),
         &container! {
-            button width=(width) height=(height) fx-click=(Action::PlayVideos { videos: video.into() }) {
+            button .also-shows width=(width) height=(height) fx-click=(Action::PlayVideos { videos: video.into() }) {
                 (media::wide_thumbnail_img(host, video, width))
             }
         },

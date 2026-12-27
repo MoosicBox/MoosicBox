@@ -16,6 +16,7 @@ use moosicbox_app_models::{
     AccountDetails, AuthMethod, Connection, ConnectionStatus, DownloadSettings, MusicApiSettings,
     ScanSettings, ServerSelection, TunnelSettings,
 };
+use moosicbox_auth_models::DeviceRights;
 use moosicbox_scan_models::api::{ApiScanIssues, ApiScanPathEstimate, ApiScanPathRemoval};
 use strum::{AsRefStr, EnumString};
 
@@ -29,7 +30,8 @@ use crate::{
 ///
 /// Displays forms for managing this device's name, server connections,
 /// download settings, scan settings, and music API authentication, and
-/// which `version` of the app this is.
+/// which `version` of the app this is. The server's settings only show on a
+/// device with full rights.
 #[must_use]
 pub fn settings_page_content(
     device_name: &str,
@@ -37,6 +39,8 @@ pub fn settings_page_content(
     music_api_settings: &[MusicApiSettings],
     version: &str,
 ) -> Containers {
+    let server_settings = crate::rights::current() == DeviceRights::Full;
+
     container! {
         div padding=20 gap=10 {
             // Gapless, so the prompt takes no room until it's shown
@@ -101,34 +105,38 @@ pub fn settings_page_content(
                 div #settings-app-section {}
             }
 
-            section hx-get="/settings/download-settings" hx-trigger="load" {
-                div #settings-download-settings-section {}
-            }
+            @if server_settings {
+                section hx-get="/settings/download-settings" hx-trigger="load" {
+                    div #settings-download-settings-section {}
+                }
 
-            section hx-get="/settings/scan-settings" hx-trigger="load" {
-                div #settings-scan-settings-section {}
-            }
+                section hx-get="/settings/scan-settings" hx-trigger="load" {
+                    div #settings-scan-settings-section {}
+                }
 
-            section hx-get=(TUNNEL_ROUTE) hx-trigger="load" {
-                div id=(TUNNEL_SETTINGS_ID) {}
+                section hx-get=(TUNNEL_ROUTE) hx-trigger="load" {
+                    div id=(TUNNEL_SETTINGS_ID) {}
+                }
             }
 
             section {
                 (crate::devices::devices_section_loader())
             }
 
-            section {
-                (music_api_settings_loader(music_api_settings))
-            }
+            @if server_settings {
+                section {
+                    (music_api_settings_loader(music_api_settings))
+                }
 
-            (hidden_items())
+                (hidden_items())
 
-            section {
-                (crate::backups::backups_section_loader())
-            }
+                section {
+                    (crate::backups::backups_section_loader())
+                }
 
-            section hx-get=(SERVER_DATA_ROUTE) hx-trigger="load" {
-                div id=(SERVER_DATA_ID) {}
+                section hx-get=(SERVER_DATA_ROUTE) hx-trigger="load" {
+                    div id=(SERVER_DATA_ID) {}
+                }
             }
 
             (reset())
@@ -468,6 +476,7 @@ pub(crate) fn setting_switch(label: &str, route: &str, name: &str, on: bool) -> 
         div direction=row gap=10 align-items=center {
             div { (label) }
             button
+                .also-shows
                 hx-post={(route)"?"(name)"="(!on)}
                 border-radius=5
                 background=(if on { "#2a5" } else { "#111" })

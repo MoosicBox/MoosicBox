@@ -171,6 +171,11 @@ pub(crate) async fn run_action(
 ) -> Result<(), AppStateError> {
     log::debug!("handle_action: action={action:?} value={value:?}");
 
+    let rights = STATE.rights();
+    if action.required_rights() > rights {
+        return Err(AppStateError::unknown(rights.refusal()));
+    }
+
     // A playlist track dropped onto another moves there; the event value names
     // it
     let (action, value) = match action {
@@ -1433,7 +1438,7 @@ pub(crate) async fn show(markup: Containers) {
         return;
     };
     let view = View::builder().with_fragments(markup).build();
-    if let Err(e) = renderer.render(view).await {
+    if let Err(e) = crate::rights::render(renderer.as_ref(), view).await {
         log::error!("Failed to show {e:?}");
     }
 }

@@ -52,6 +52,7 @@ fn render_play_queue_item(
             opacity=[(position < current).then_some(0.5)]
         {
             button
+                .also-shows
                 width=(cover_size)
                 height=(cover_size)
                 fx-click=(Action::PlayQueuePosition { position, item: media_ref.clone() })

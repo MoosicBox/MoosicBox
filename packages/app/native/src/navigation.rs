@@ -97,6 +97,16 @@ pub fn record(url: &str, title: &str) {
         .record(url, title);
 }
 
+/// The URL of the page shown last.
+pub fn current() -> Option<String> {
+    PAGES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .current
+        .as_ref()
+        .map(|page| page.url.clone())
+}
+
 /// The page the page `key` was opened from, `None` when it was the first
 /// page shown.
 ///

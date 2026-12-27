@@ -183,9 +183,14 @@ fn skip_pairing() -> Containers {
 }
 
 /// Renders the music step: the music folders to scan and the music services
-/// to sign in to, loaded from their settings sections.
+/// to sign in to, loaded from their settings sections. A device without full
+/// rights is done instead.
 #[must_use]
 pub fn music_step() -> Containers {
+    if crate::rights::current() != moosicbox_auth_models::DeviceRights::Full {
+        return step("You're connected", &container! { (finish()) });
+    }
+
     step(
         "Add your music",
         &container! {
@@ -202,20 +207,27 @@ pub fn music_step() -> Containers {
             section {
                 (crate::settings::music_api_settings_loader(&[]))
             }
-            div direction=row {
-                anchor
-                    href="/albums"
-                    border-radius=5
-                    background=#fff
-                    color=#000
-                    padding-x=15
-                    padding-y=8
-                {
-                    "Finish"
-                }
-            }
+            (finish())
         },
     )
+}
+
+/// Renders the link that ends setup.
+fn finish() -> Containers {
+    container! {
+        div direction=row {
+            anchor
+                href="/albums"
+                border-radius=5
+                background=#fff
+                color=#000
+                padding-x=15
+                padding-y=8
+            {
+                "Finish"
+            }
+        }
+    }
 }
 
 /// Renders a setup step in the setup container.
