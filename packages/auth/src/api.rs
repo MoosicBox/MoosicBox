@@ -28,8 +28,8 @@ use actix_web::{
     web::{self, Json},
 };
 use moosicbox_auth_models::{
-    AuthSettings, DeviceAuthorizationRequest, Devices, TokenErrorCode, TokenErrorResponse,
-    TokenRequest,
+    AuthSettings, DeviceAuthorizationRequest, Devices, MediaUrls, TokenErrorCode,
+    TokenErrorResponse, TokenRequest,
 };
 use moosicbox_middleware::tunnel_info::TunnelInfo;
 use serde::Deserialize;
@@ -65,6 +65,7 @@ pub fn bind_services<
         .service(revoke_device_endpoint)
         .service(auth_settings_endpoint)
         .service(update_auth_settings_endpoint)
+        .service(media_urls_endpoint)
 }
 
 /// `OpenAPI` documentation structure for authentication endpoints.
@@ -83,6 +84,7 @@ pub fn bind_services<
         revoke_device_endpoint,
         auth_settings_endpoint,
         update_auth_settings_endpoint,
+        media_urls_endpoint,
     ),
     components(schemas(
         MagicTokenQuery,
@@ -97,6 +99,7 @@ pub fn bind_services<
         moosicbox_auth_models::Device,
         moosicbox_auth_models::PendingDevice,
         moosicbox_auth_models::AuthSettings,
+        moosicbox_auth_models::MediaUrls,
     ))
 )]
 pub struct Api;
@@ -574,6 +577,47 @@ pub async fn update_auth_settings_endpoint(
     }))
 }
 
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Auth"],
+        post,
+        path = "/media-urls",
+        description = "Let whoever has these addresses of files on this server read them for 12 hours without signing in, such as a UPnP renderer",
+        request_body = MediaUrls,
+        responses(
+            (status = 200, description = "The addresses to hand out, in the same order", body = MediaUrls),
+            (status = 400, description = "One isn't the address of a file on this server"),
+            (status = 401, description = "Not signed in")
+        )
+    )
+)]
+#[route("/media-urls", method = "POST")]
+/// Signs addresses of files on this server, so that whoever has one can read
+/// that file without signing in ([`DeviceAuth::sign_media_url`]).
+///
+/// # Errors
+///
+/// * If the request isn't signed in
+/// * If one isn't the address of a file on this server
+/// * If one can't be signed
+pub async fn media_urls_endpoint(
+    _: SignedIn,
+    body: web::Json<MediaUrls>,
+    auth: web::Data<DeviceAuth>,
+) -> Result<HttpResponse> {
+    let urls = body
+        .urls
+        .iter()
+        .map(|url| auth.sign_media_url(url))
+        .collect::<std::result::Result<Option<Vec<_>>, _>>()
+        .map_err(|e| {
+            log::error!("Failed to sign a media address: {e:?}");
+            ErrorInternalServerError("Failed to sign the media addresses")
+        })?
+        .ok_or_else(|| ErrorBadRequest("Only addresses of files can be signed"))?;
+    Ok(no_store(HttpResponse::Ok()).json(MediaUrls { urls }))
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -624,6 +668,7 @@ mod tests {
                     .app_data(web::Data::new($auth.clone()))
                     .service(bind_services(web::scope("/auth")))
                     .route("/library", web::get().to(HttpResponse::Ok))
+                    .route("/files/media", web::route().to(HttpResponse::Ok))
                     .wrap(DeviceAuthMiddleware::new($auth.clone())),
             )
             .await
@@ -918,6 +963,84 @@ mod tests {
             .to_request();
         let error: TokenErrorResponse = test::call_and_read_body_json(&app, request).await;
         assert_eq!(error.error, TokenErrorCode::InvalidGrant);
+    }
+
+    #[test_log::test(actix_web::test)]
+    async fn a_renderer_reads_the_file_it_was_given_and_nothing_else() {
+        let auth = device_auth().await;
+        auth.set_require_sign_in(true).await.unwrap();
+        let bearer = format!(
+            "Bearer {}",
+            auth.sign_in("Phone").await.unwrap().access_token
+        );
+        let app = server!(auth);
+        let sign = |url: &str| {
+            TestRequest::post()
+                .uri("/auth/media-urls")
+                .set_json(MediaUrls {
+                    urls: vec![url.to_string()],
+                })
+        };
+        let file = "http://server:8000/files/media?type=track&id=1";
+
+        let request = sign(file).insert_header(("authorization", bearer.as_str()));
+        let signed: MediaUrls = test::call_and_read_body_json(&app, request.to_request()).await;
+        let signed = signed.urls[0].strip_prefix("http://server:8000").unwrap();
+
+        let token = signed.split_once("&mediaToken=").unwrap().1;
+        for (method, uri, status) in [
+            (
+                actix_web::http::Method::GET,
+                signed.to_string(),
+                StatusCode::OK,
+            ),
+            (
+                actix_web::http::Method::HEAD,
+                signed.to_string(),
+                StatusCode::OK,
+            ),
+            (
+                actix_web::http::Method::POST,
+                signed.to_string(),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                actix_web::http::Method::GET,
+                signed.replace("id=1", "id=2"),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                actix_web::http::Method::GET,
+                format!("/library?mediaToken={token}"),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                actix_web::http::Method::GET,
+                format!("/library?authorization={token}"),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                actix_web::http::Method::GET,
+                "/files/media?type=track&id=1".to_string(),
+                StatusCode::UNAUTHORIZED,
+            ),
+        ] {
+            let request = TestRequest::default().method(method.clone()).uri(&uri);
+            let answered = match test::try_call_service(&app, request.to_request()).await {
+                Ok(response) => response.status(),
+                Err(e) => e.as_response_error().status_code(),
+            };
+            assert_eq!(answered, status, "{method} {uri}");
+        }
+
+        // Only somebody signed in gets one, and only for files
+        let result = test::try_call_service(&app, sign(file).to_request()).await;
+        assert!(result.is_err());
+        let request = sign("http://server:8000/library")
+            .insert_header(("authorization", bearer.as_str()))
+            .to_request();
+        let status = test::call_service(&app, request).await.status();
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
     #[test_log::test(actix_web::test)]

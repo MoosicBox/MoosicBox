@@ -24,9 +24,10 @@ use std::{
 };
 
 use async_trait::async_trait;
-use futures::future::BoxFuture;
+use futures::future::{BoxFuture, join};
 use moosicbox_async_service::CancellationToken;
 use moosicbox_audio_output::{AudioOutputInfo, ChannelLayout, SampleFormat, StreamSpec};
+use moosicbox_auth_models::{MEDIA_URLS_PATH, MediaUrls};
 use moosicbox_media_models::{ArtworkRef, MediaItem, MediaRef, Playable as _};
 use moosicbox_music_api::{SourceToMusicApi, models::StreamFormat};
 use moosicbox_music_models::{AudioFormat, PlaybackQuality};
@@ -691,19 +692,32 @@ impl UpnpPlayer {
         // The size, only when the server states it exactly (a passthrough, or a transcode
         // with a fixed byte layout or a completed shared run).
         let (local_transport_uri, headers) = url(false).await?;
-        let size = timeout(
-            self.renderer.timing.start,
-            exact_size(&local_transport_uri, headers),
+        let mut didl = didl_item(item, &transport_uri);
+        let urls = std::iter::once(&transport_uri)
+            .chain(&didl.album_art_uri)
+            .cloned()
+            .collect();
+        let limit = self.renderer.timing.start;
+        let (size, signed) = join(
+            timeout(limit, exact_size(&local_transport_uri, headers.clone())),
+            timeout(
+                limit,
+                signed_urls(&source, &local_transport_uri, headers, urls),
+            ),
         )
-        .await
-        .ok()
-        .flatten();
+        .await;
+        let size = size.ok().flatten();
+        let mut signed = signed.ok().flatten().unwrap_or_default().into_iter();
+        let transport_uri = signed.next().unwrap_or(transport_uri);
+        if let Some(uri) = signed.next() {
+            didl.album_art_uri = Some(uri);
+        }
 
         Ok(Handover {
-            didl: didl_item(item, &transport_uri),
             transport_uri,
             mime_type,
             features,
+            didl,
             size,
         })
     }
@@ -1132,6 +1146,46 @@ fn served_format(source: Option<&StreamFormat>, quality: PlaybackQuality) -> (St
         u8::from(!passthrough),
     );
     (mime_type.to_string(), features)
+}
+
+/// `urls` as the renderer can fetch them from a server that requires sign-in, which the
+/// renderer can't do itself. The server is the one at `local_uri`, which takes `headers`.
+///
+/// `None` if it doesn't sign them: it's older, or this app isn't signed in to it because it
+/// needn't be. Addresses through the tunnel have a signature already.
+async fn signed_urls(
+    source: &PlayerSource,
+    local_uri: &str,
+    headers: Option<BTreeMap<String, String>>,
+    urls: Vec<String>,
+) -> Option<Vec<String>> {
+    if matches!(source, PlayerSource::Remote { query: Some(_), .. }) {
+        return None;
+    }
+    let (server, _) = local_uri.split_once("/files/")?;
+    let count = urls.len();
+    let mut request = switchy_http::Client::new()
+        .post(&format!("{server}{MEDIA_URLS_PATH}"))
+        .json(&MediaUrls { urls });
+    for (key, value) in headers.unwrap_or_default() {
+        request = request.header(&key, &value);
+    }
+    let response = match request.send().await {
+        Ok(response) if response.status().is_success() => response.json::<MediaUrls>().await,
+        Ok(response) => {
+            log::debug!("The server doesn't sign addresses: {}", response.status());
+            return None;
+        }
+        Err(error) => Err(error),
+    };
+    match response {
+        Ok(signed) if signed.urls.len() == count => Some(signed.urls),
+        Ok(_) => None,
+        Err(error) => {
+            log::warn!("Couldn't have the renderer's addresses signed: {error}");
+            None
+        }
+    }
 }
 
 /// The track's size when the server states it exactly (a `Content-Length`), else `None`.

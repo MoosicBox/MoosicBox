@@ -128,6 +128,16 @@ Whoever can use the server's files signs a device in with a link from
 Until a server has a signed-in device, the first app on its network becomes the
 owner, so pair your own first.
 
+### UPnP renderers
+
+A renderer can only fetch the address it's given, so it can't sign in. The
+player that uses it has the server sign the addresses of the track and its
+cover first (`POST /auth/media-urls`, signed in only). Whoever has a signed
+address can read that one file for 12 hours: the renderer fetches it again when
+it seeks or plays on after a pause. The token in it covers the whole address, so
+it opens no other file, and it only counts for `GET` and `HEAD` requests below
+`/files/`, never for controlling the server.
+
 ### Migrating
 
 Nothing changes for existing installs until you turn on "Require sign-in":
@@ -177,8 +187,6 @@ headers on.
 * Showing a QR code for the pairing code.
 * Device sign-in through the tunnel: the tunnel server would need to pass on
   `Authorization` headers and accept the server's tokens.
-* `UPnP` renderers can't sign in, so they can't play from a server that
-  requires sign-in.
 
 ## Features
 

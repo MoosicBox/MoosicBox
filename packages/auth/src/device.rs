@@ -42,6 +42,15 @@
 //! instead of dropped, so if they were real after all (and the retry was a
 //! copy), using them later still signs the device out.
 //!
+//! # Media addresses
+//!
+//! A `UPnP` renderer can only fetch the address it's given, so it can't sign
+//! in. [`DeviceAuth::sign_media_url`] adds a token to that address, which is
+//! good for reading that one file for [`MEDIA_URL_TTL`] and nothing else: the
+//! signature covers the whole address.
+//!
+//! # Signing out
+//!
 //! Signing a device out takes effect at once: the server keeps the signed-in
 //! devices in memory and checks every access token against them.
 
@@ -86,6 +95,17 @@ pub const REFRESH_TOKEN_TTL: Duration = Duration::from_hours(90 * 24);
 /// more, for a device that never got the answer. See the [module docs](self).
 pub const REFRESH_REUSE_GRACE: Duration = Duration::from_mins(2);
 
+/// How long a signed media address works for. A renderer fetches it again when
+/// it seeks or plays on after a pause.
+pub const MEDIA_URL_TTL: Duration = Duration::from_hours(12);
+
+/// The query parameter with the token of a signed media address.
+const MEDIA_TOKEN_PARAM: &str = "mediaToken";
+
+/// What the paths of the files that media addresses can be signed for start
+/// with.
+const MEDIA_PATH_PREFIX: &str = "/files/";
+
 /// How long a pairing request waits to be approved.
 pub const PAIRING_TTL: Duration = Duration::from_mins(10);
 
@@ -122,6 +142,10 @@ const CODE_LENGTH: usize = 8;
 /// else with the same key can't stand in for one (PASETO's implicit
 /// assertion).
 const ACCESS_TOKEN_ASSERTION: &[u8] = b"moosicbox:device-access-token";
+
+/// Ties media tokens to their use, like [`ACCESS_TOKEN_ASSERTION`]. The
+/// address follows it.
+const MEDIA_TOKEN_ASSERTION: &[u8] = b"moosicbox:media-token:";
 
 /// Errors from device sign-in's storage or key handling.
 #[derive(Debug, Error)]
@@ -305,6 +329,11 @@ struct SigningKeys {
 struct AccessClaims {
     sub: String,
     iat: u64,
+    exp: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct MediaClaims {
     exp: u64,
 }
 
@@ -942,7 +971,12 @@ impl DeviceAuth {
             iat: now,
             exp: now + ACCESS_TOKEN_TTL.as_secs(),
         };
-        let payload = serde_json::to_vec(&claims)?;
+        self.sign(&claims, ACCESS_TOKEN_ASSERTION)
+    }
+
+    /// Signs `claims` for the use that `assertion` names.
+    fn sign(&self, claims: &impl Serialize, assertion: &[u8]) -> Result<String, DeviceAuthError> {
+        let payload = serde_json::to_vec(claims)?;
         let keys = read(&self.inner.keys);
         let footer = serde_json::to_vec(&AccessFooter {
             kid: keys.current.clone(),
@@ -951,16 +985,15 @@ impl DeviceAuth {
             &keys.keys[&keys.current].secret,
             &payload,
             Some(&footer),
-            Some(ACCESS_TOKEN_ASSERTION),
+            Some(assertion),
         );
         drop(keys);
         Ok(token?)
     }
 
-    /// The signed-in device an access token belongs to, if it's a valid,
-    /// unexpired token for a device that's still signed in.
-    #[must_use]
-    pub fn verify_access_token(&self, token: &str) -> Option<String> {
+    /// The claims of a token that this server signed for the use that
+    /// `assertion` names.
+    fn verify<T: serde::de::DeserializeOwned>(&self, token: &str, assertion: &[u8]) -> Option<T> {
         let token = UntrustedToken::<Public, V4>::try_from(token).ok()?;
         let footer = token.untrusted_footer();
         let kid = serde_json::from_slice::<AccessFooter>(footer).ok()?.kid;
@@ -970,10 +1003,72 @@ impl DeviceAuth {
             &keys.keys.get(&kid)?.public,
             &token,
             Some(footer),
-            Some(ACCESS_TOKEN_ASSERTION),
+            Some(assertion),
         );
         drop(keys);
-        let claims = serde_json::from_str::<AccessClaims>(trusted.ok()?.payload()).ok()?;
+        serde_json::from_str(trusted.ok()?.payload()).ok()
+    }
+
+    /// `url`, the address of a file below `/files/` on this server, with a
+    /// token that lets whoever has it read that file for [`MEDIA_URL_TTL`]. The
+    /// token works for exactly this address, whatever host the server is
+    /// reached at. While the server doesn't require sign-in, `url` stays as it
+    /// is.
+    ///
+    /// Returns `None` if `url` is anything else.
+    ///
+    /// # Errors
+    ///
+    /// * [`DeviceAuthError::Token`] or [`DeviceAuthError::Json`] if the token
+    ///   can't be signed
+    pub fn sign_media_url(&self, url: &str) -> Result<Option<String>, DeviceAuthError> {
+        self.sign_media_url_until(url, now() + MEDIA_URL_TTL)
+    }
+
+    fn sign_media_url_until(
+        &self,
+        url: &str,
+        expires: Duration,
+    ) -> Result<Option<String>, DeviceAuthError> {
+        let Ok(parsed) = url::Url::parse(url) else {
+            return Ok(None);
+        };
+        if !parsed.path().starts_with(MEDIA_PATH_PREFIX) || parsed.fragment().is_some() {
+            return Ok(None);
+        }
+        if !self.require_sign_in() {
+            return Ok(Some(url.to_string()));
+        }
+
+        let query = parsed.query();
+        let claims = MediaClaims {
+            exp: expires.as_secs(),
+        };
+        let assertion = media_assertion(parsed.path(), query.unwrap_or_default())?;
+        let token = self.sign(&claims, &assertion)?;
+        let separator = if query.is_some() { '&' } else { '?' };
+        Ok(Some(format!("{url}{separator}{MEDIA_TOKEN_PARAM}={token}")))
+    }
+
+    /// Whether `path` with `query` is an address that
+    /// [`sign_media_url`](Self::sign_media_url) signed, and still works.
+    #[must_use]
+    pub fn is_signed_media_url(&self, path: &str, query: &str) -> bool {
+        if !path.starts_with(MEDIA_PATH_PREFIX) {
+            return false;
+        }
+        url::form_urlencoded::parse(query.as_bytes())
+            .find(|(name, _)| name == MEDIA_TOKEN_PARAM)
+            .zip(media_assertion(path, query).ok())
+            .and_then(|((_, token), assertion)| self.verify::<MediaClaims>(&token, &assertion))
+            .is_some_and(|claims| claims.exp > now().as_secs())
+    }
+
+    /// The signed-in device an access token belongs to, if it's a valid,
+    /// unexpired token for a device that's still signed in.
+    #[must_use]
+    pub fn verify_access_token(&self, token: &str) -> Option<String> {
+        let claims = self.verify::<AccessClaims>(token, ACCESS_TOKEN_ASSERTION)?;
 
         let now = now().as_secs();
         // A minute's leeway for a token signed just before the clock stepped
@@ -1175,6 +1270,19 @@ const SHARED_TOKEN_ID_PREFIX: &str = "shared-";
 /// tunnel, which doesn't give the token away.
 fn shared_token_id(token: &str) -> String {
     format!("{SHARED_TOKEN_ID_PREFIX}{}", hash_token(token))
+}
+
+/// What a media token is signed for: the address without the token itself.
+/// Its parameters count decoded and in any order, since a renderer may write
+/// the same address differently.
+fn media_assertion(path: &str, query: &str) -> Result<Vec<u8>, serde_json::Error> {
+    let mut params = url::form_urlencoded::parse(query.as_bytes())
+        .filter(|(name, _)| name != MEDIA_TOKEN_PARAM)
+        .collect::<Vec<_>>();
+    params.sort();
+    let mut assertion = MEDIA_TOKEN_ASSERTION.to_vec();
+    serde_json::to_writer(&mut assertion, &(path, params))?;
+    Ok(assertion)
 }
 
 async fn load_signing_keys(db: &ConfigDatabase) -> Result<SigningKeys, DeviceAuthError> {
@@ -1838,6 +1946,78 @@ mod tests {
         assert_eq!(auth.verify_access_token(&foreign.access_token), None);
 
         assert_eq!(auth.verify_access_token("not a token"), None);
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn a_signed_media_address_is_only_good_for_itself() {
+        let db = config_db().await;
+        let auth = DeviceAuth::init(db.clone(), None, false).await.unwrap();
+        let url = "http://192.168.1.5:8000/files/media?type=track&id=1&moosicboxProfile=my%20home";
+        let sign = |url| auth.sign_media_url(url).unwrap();
+        // Everybody can fetch it anyway
+        assert_eq!(sign(url).as_deref(), Some(url));
+
+        auth.set_require_sign_in(true).await.unwrap();
+        let signed = sign(url).unwrap();
+        let token = signed.strip_prefix(&format!("{url}&mediaToken=")).unwrap();
+        let allows = |path, query: &str| {
+            auth.is_signed_media_url(path, &format!("{query}&mediaToken={token}"))
+        };
+
+        assert!(allows(
+            "/files/media",
+            "type=track&id=1&moosicboxProfile=my%20home"
+        ));
+        // The same, written differently
+        assert!(allows(
+            "/files/media",
+            "id=1&type=track&moosicboxProfile=my+home"
+        ));
+        for (path, query) in [
+            ("/files/media", "type=track&id=2&moosicboxProfile=my%20home"),
+            ("/files/media", "type=track&id=1&moosicboxProfile=other"),
+            ("/files/media", "type=track&id=1"),
+            (
+                "/files/media",
+                "type=track&id=1&id=2&moosicboxProfile=my%20home",
+            ),
+            (
+                "/files/media/info",
+                "type=track&id=1&moosicboxProfile=my%20home",
+            ),
+            ("/player/play", "type=track&id=1&moosicboxProfile=my%20home"),
+        ] {
+            assert!(!allows(path, query), "{path}?{query}");
+        }
+
+        // It signs nobody in, and an access token opens no file by itself
+        assert_eq!(auth.verify_access_token(token), None);
+        let access = auth.sign_in("Phone").await.unwrap().access_token;
+        assert!(!auth.is_signed_media_url("/files/media", &format!("mediaToken={access}")));
+
+        // A renderer plays on when the server is started again
+        let query = signed.split_once('?').unwrap().1;
+        let restarted = DeviceAuth::init(db, None, false).await.unwrap();
+        assert!(restarted.is_signed_media_url("/files/media", query));
+
+        let expired = auth.sign_media_url_until(url, now()).unwrap().unwrap();
+        let query = expired.split_once('?').unwrap().1;
+        assert!(!auth.is_signed_media_url("/files/media", query));
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn only_addresses_of_files_are_signed() {
+        let auth = auth().await;
+        auth.set_require_sign_in(true).await.unwrap();
+
+        for url in [
+            "http://server:8000/player/play?id=1",
+            "http://server:8000/files/../player/play?id=1",
+            "/files/media?id=1",
+            "nonsense",
+        ] {
+            assert_eq!(auth.sign_media_url(url).unwrap(), None, "{url}");
+        }
     }
 
     #[test_log::test(switchy_async::test)]

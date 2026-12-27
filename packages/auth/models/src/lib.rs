@@ -35,6 +35,18 @@ pub const TOKEN_PATH: &str = "/auth/token";
 /// server's API URL.
 pub const DEVICES_PATH: &str = "/auth/devices";
 
+/// Where a signed-in device gets addresses of media that others can fetch
+/// without signing in, relative to the server's API URL.
+pub const MEDIA_URLS_PATH: &str = "/auth/media-urls";
+
+/// Addresses of media on the server, to and from [`MEDIA_URLS_PATH`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct MediaUrls {
+    /// The addresses, answered in the order they were asked for.
+    pub urls: Vec<String>,
+}
+
 /// A new device asking to pair.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]

@@ -33,12 +33,13 @@ use std::future::{Ready, ready};
 
 /// The query parameters that sign a request in, or are exchanged for something
 /// that does, in lower case and without `_` or `-`.
-const SECRET_PARAMS: [&str; 10] = [
+const SECRET_PARAMS: [&str; 11] = [
     "accesstoken",
     "authorization",
     "code",
     "devicecode",
     "magictoken",
+    "mediatoken",
     "refreshtoken",
     "signature",
     "signaturetoken",
