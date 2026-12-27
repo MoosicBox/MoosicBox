@@ -10,7 +10,7 @@ use actix_web::{
     http::header::{HeaderName, HeaderValue},
     web,
 };
-use actix_ws::AggregatedMessage;
+use actix_ws::{AggregatedMessage, CloseCode, CloseReason};
 use futures_util::{
     StreamExt as _,
     future::{Either, join, select},
@@ -66,7 +66,8 @@ pub fn upgrade(
 /// * Processing incoming messages (text, binary, ping/pong)
 /// * Sending outgoing messages from the server
 /// * Monitoring connection health via heartbeat mechanism
-/// * Gracefully closing the connection on timeout or client disconnect
+/// * Gracefully closing the connection on timeout or client disconnect, or once `is_allowed`
+///   says that the client may not use the server anymore, such as a signed-out device
 ///
 /// The client's messages are processed in order beside all the rest: one can take as long as
 /// a slow `UPnP` renderer does, and pings are answered meanwhile.
@@ -80,6 +81,7 @@ pub async fn handle_ws(
     profile: String,
     mut session: actix_ws::Session,
     msg_stream: actix_ws::MessageStream,
+    is_allowed: impl Fn() -> bool,
 ) {
     log::debug!("connected");
 
@@ -95,13 +97,17 @@ pub async fn handle_ws(
 
     let (message_tx, mut message_rx) = mpsc::unbounded::<String>();
     let waiting = &Cell::new(0);
+    let is_allowed = &is_allowed;
 
     let process = async {
         // This waits for what other clients have the server do as well
         let conn_id = ws_server.connect(profile, conn_tx).await;
         let mut name = None;
         while let Ok(text) = message_rx.recv_async().await {
-            process_text_msg(&ws_server, &text, conn_id, &mut name).await;
+            // It may have waited since before the client was signed out
+            if is_allowed() {
+                process_text_msg(&ws_server, &text, conn_id, &mut name).await;
+            }
             waiting.set(waiting.get() - weight(&text));
         }
         ws_server.disconnect(conn_id).await;
@@ -136,7 +142,14 @@ pub async fn handle_ws(
             let messages = select(next, msg_rx);
             pin!(messages);
 
-            match select(messages, tick).await {
+            let next = select(messages, tick).await;
+            // Before anything of it is done or told, and with each tick at the latest
+            if !is_allowed() {
+                log::info!("client isn't signed in anymore; disconnecting");
+                break Some(CloseReason::from(CloseCode::Policy));
+            }
+
+            match next {
                 // commands & messages received from client
                 Either::Left((Either::Left((Some(Ok(msg)), _)), _)) => {
                     // Whatever it is, the client is still there
@@ -155,14 +168,9 @@ pub async fn handle_ws(
                             accept(text.to_string());
                         }
 
-                        AggregatedMessage::Binary(bytes) => match std::str::from_utf8(&bytes) {
-                            Ok(text) => {
-                                accept(text.to_string());
-                            }
-                            Err(e) => {
-                                log::warn!("unexpected binary message: {e:?}");
-                            }
-                        },
+                        AggregatedMessage::Binary(bytes) => {
+                            binary_text(&bytes).into_iter().for_each(&accept);
+                        }
 
                         AggregatedMessage::Close(reason) => break reason,
                     }
@@ -170,13 +178,7 @@ pub async fn handle_ws(
 
                 // client WebSocket stream error
                 Either::Left((Either::Left((Some(Err(err)), _)), _)) => {
-                    // A client going away without closing, as a startup probe
-                    // does, is routine; anything else is a real protocol error
-                    if matches!(err, actix_ws::ProtocolError::Io(_)) {
-                        log::debug!("client connection dropped: {err}");
-                    } else {
-                        log::error!("{err}");
-                    }
+                    log_client_error(&err);
                     break None;
                 }
 
@@ -226,6 +228,25 @@ pub async fn handle_ws(
     join(process, connection).await;
 }
 
+/// The text of a binary message, if that's what it is.
+fn binary_text(bytes: &[u8]) -> Option<String> {
+    std::str::from_utf8(bytes)
+        .inspect_err(|e| log::warn!("unexpected binary message: {e:?}"))
+        .ok()
+        .map(ToString::to_string)
+}
+
+/// Logs why the client's messages can't be read.
+fn log_client_error(error: &actix_ws::ProtocolError) {
+    // A client going away without closing, as a startup probe
+    // does, is routine; anything else is a real protocol error
+    if matches!(error, actix_ws::ProtocolError::Io(_)) {
+        log::debug!("client connection dropped: {error}");
+    } else {
+        log::error!("{error}");
+    }
+}
+
 /// What a message that waits takes, even if it's empty.
 const fn weight(text: &str) -> usize {
     size_of::<String>() + text.len()
@@ -254,13 +275,22 @@ async fn process_text_msg(
 
 #[cfg(all(test, feature = "sqlite-sqlx", not(feature = "simulator")))]
 mod tests {
-    use std::{net::SocketAddr, sync::Arc};
+    use std::{
+        net::SocketAddr,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
 
     use actix_web::{App, HttpServer};
     use futures_util::SinkExt as _;
     use switchy_database::{Database, config::ConfigDatabase};
     use tokio::net::TcpStream;
-    use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
+    use tokio_tungstenite::{
+        MaybeTlsStream, WebSocketStream,
+        tungstenite::{Message, protocol::frame::coding::CloseCode as ClientCloseCode},
+    };
 
     use super::*;
     use crate::ws::server::WsServer;
@@ -281,18 +311,23 @@ mod tests {
         WsServer::new(database)
     }
 
-    /// Starts an HTTP server that passes everything on to `handle`.
-    fn serve(handle: WsServerHandle) -> SocketAddr {
+    /// Starts an HTTP server that passes everything on to `handle` while `allowed`.
+    fn serve(handle: WsServerHandle, allowed: Arc<AtomicBool>) -> SocketAddr {
         let server = HttpServer::new(move || {
             let handle = handle.clone();
+            let allowed = allowed.clone();
             App::new().route(
                 "/ws",
                 web::get().to(move |request: HttpRequest, body: web::Payload| {
                     let handle = handle.clone();
+                    let allowed = allowed.clone();
                     async move {
                         let (response, session, messages) = upgrade(&request, body)?;
                         let profile = "test".to_string();
-                        actix_web::rt::spawn(handle_ws(handle, profile, session, messages));
+                        let is_allowed = move || allowed.load(Ordering::SeqCst);
+                        actix_web::rt::spawn(handle_ws(
+                            handle, profile, session, messages, is_allowed,
+                        ));
                         Ok::<_, actix_web::Error>(response)
                     }
                 }),
@@ -308,7 +343,12 @@ mod tests {
 
     /// A client of a server that passes everything on to `handle`.
     async fn connect(handle: WsServerHandle) -> Client {
-        let address = serve(handle);
+        connect_while(handle, Arc::new(AtomicBool::new(true))).await
+    }
+
+    /// A client that may use the server while `allowed`.
+    async fn connect_while(handle: WsServerHandle, allowed: Arc<AtomicBool>) -> Client {
+        let address = serve(handle, allowed);
         let (client, response) = tokio_tungstenite::connect_async(format!("ws://{address}/ws"))
             .await
             .unwrap();
@@ -363,6 +403,36 @@ mod tests {
                 panic!("the server stopped");
             };
             assert!(told.contains("CONNECTION_ID"), "{told}");
+        }
+    }
+
+    #[test_log::test(actix_web::test)]
+    async fn a_client_that_is_signed_out_is_hung_up_on() {
+        let (ws_server, handle) = ws_server().await;
+        actix_web::rt::spawn(ws_server.run());
+        // One asks for something afterwards, the other only listens
+        for asks in [true, false] {
+            let allowed = Arc::new(AtomicBool::new(true));
+            let mut client = connect_while(handle.clone(), allowed.clone()).await;
+            assert!(answers(&mut client).await);
+
+            allowed.store(false, Ordering::SeqCst);
+            if asks {
+                let text = r#"{"type":"GET_CONNECTION_ID"}"#;
+                client.send(Message::text(text)).await.unwrap();
+            }
+            let closed = soon(async {
+                while let Some(Ok(message)) = client.next().await {
+                    match message {
+                        Message::Close(reason) => return reason,
+                        Message::Text(text) => assert!(!asks, "it was told {text}"),
+                        _ => {}
+                    }
+                }
+                None
+            })
+            .await;
+            assert_eq!(closed.map(|x| x.code), Some(ClientCloseCode::Policy));
         }
     }
 

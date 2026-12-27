@@ -62,6 +62,7 @@ pub async fn websocket(
     profile_name: ProfileName,
 ) -> Result<HttpResponse, actix_web::Error> {
     let profile = profile_name.into();
+    let is_allowed = stays_allowed(&req);
     let (response, session, msg_stream) = handler::upgrade(&req, stream)?;
 
     // spawn websocket handler (and don't await it) so that the response is returned immediately
@@ -77,10 +78,31 @@ pub async fn websocket(
             profile,
             session,
             msg_stream,
+            is_allowed,
         ),
     );
 
     Ok(response)
+}
+
+/// Tells whether who sent `req` may still use the server, for as long as what it opened
+/// lives.
+#[cfg(feature = "auth-api")]
+fn stays_allowed(req: &actix_web::HttpRequest) -> impl Fn() -> bool + 'static {
+    use actix_web::HttpMessage as _;
+    use moosicbox_auth::{DeviceAuth, Principal};
+
+    let auth = req.app_data::<web::Data<DeviceAuth>>().cloned();
+    let principal = req.extensions().get::<Principal>().cloned();
+    move || match (&auth, &principal) {
+        (Some(auth), Some(principal)) => auth.still_allows(principal),
+        _ => true,
+    }
+}
+
+#[cfg(not(feature = "auth-api"))]
+fn stays_allowed(_: &actix_web::HttpRequest) -> impl Fn() -> bool + 'static {
+    || true
 }
 
 /// The `MoosicBox` icon, the same one the app and the marketing site use.

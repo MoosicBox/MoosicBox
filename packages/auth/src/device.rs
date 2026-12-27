@@ -323,6 +323,8 @@ struct Inner {
     keys: RwLock<SigningKeys>,
     require_sign_in: AtomicBool,
     active_devices: RwLock<BTreeSet<String>>,
+    /// The IDs of the shared tokens revoked since the server started.
+    revoked_shared_tokens: RwLock<BTreeSet<String>>,
     pairings: Mutex<BTreeMap<String, Pairing>>,
     setup_code: Mutex<SetupCode>,
     /// Set while the owner's pairing is being turned into a device, between
@@ -383,6 +385,7 @@ impl DeviceAuth {
                 keys: RwLock::new(keys),
                 require_sign_in: AtomicBool::new(require_sign_in),
                 active_devices: RwLock::new(active_devices),
+                revoked_shared_tokens: RwLock::new(BTreeSet::new()),
                 pairings: Mutex::new(BTreeMap::new()),
                 setup_code: Mutex::new(SetupCode {
                     code: random_code()?,
@@ -437,6 +440,19 @@ impl DeviceAuth {
 
     fn is_active(&self, device_id: &str) -> bool {
         read(&self.inner.active_devices).contains(device_id)
+    }
+
+    /// Whether a connection that `principal` opened may stay open: a device's
+    /// until it's signed out, and an anonymous one until the server requires
+    /// sign-in.
+    #[must_use]
+    pub fn still_allows(&self, principal: &Principal) -> bool {
+        match principal {
+            Principal::Device(id) => self.is_active(id),
+            Principal::SharedToken(id) => !read(&self.inner.revoked_shared_tokens).contains(id),
+            Principal::StaticToken | Principal::Internal => true,
+            Principal::Anonymous => !self.require_sign_in(),
+        }
     }
 
     /// Logs the one-time setup code while the server requires sign-in or no
@@ -1142,6 +1158,7 @@ impl DeviceAuth {
         };
 
         crate::db::delete_client_access_token(db, &shared.token).await?;
+        write(&self.inner.revoked_shared_tokens).insert(id.to_string());
         log::info!("The access token that magic links handed out was revoked");
         if let Some(action) = self.inner.on_shared_token_revoked.get() {
             action(&shared.token);
@@ -1734,6 +1751,34 @@ mod tests {
             TokenErrorCode::InvalidGrant
         );
         assert!(!auth.has_devices());
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn connections_stay_open_only_while_who_opened_them_is_let_in() {
+        let db = config_db().await;
+        db.insert("client_access_tokens")
+            .value("token", "shared")
+            .value("client_id", "client")
+            .execute(&*db)
+            .await
+            .unwrap();
+        let auth = DeviceAuth::init(db, None, false).await.unwrap();
+        let tokens = owner(&auth).await;
+        let device = Principal::Device(tokens.device_id.clone());
+        let shared = Principal::SharedToken(shared_token_id("shared"));
+
+        for principal in [&device, &shared, &Principal::Anonymous] {
+            assert!(auth.still_allows(principal), "{principal:?}");
+        }
+        auth.set_require_sign_in(true).await.unwrap();
+        assert!(!auth.still_allows(&Principal::Anonymous));
+        for principal in [&device, &shared] {
+            assert!(auth.still_allows(principal), "{principal:?}");
+            let id = principal.device_id().unwrap();
+            assert!(auth.revoke_device(id).await.unwrap());
+            assert!(!auth.still_allows(principal), "{principal:?}");
+        }
+        assert!(auth.still_allows(&Principal::Internal));
     }
 
     #[test_log::test(switchy_async::test)]
