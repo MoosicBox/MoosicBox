@@ -94,6 +94,20 @@ pub fn sanitize_filename(string: &str) -> String {
     NON_ALPHA_NUMERIC_REGEX.replace_all(string, "_").to_string()
 }
 
+/// The 64-bit FNV-1a hash of `bytes`: a stable name for a cache file.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// The name of the file that the cover at `url` is saved in: `stem`, and a hash of the URL, since
+/// another image has another URL.
+#[must_use]
+pub fn remote_cover_filename(stem: &str, url: &str) -> String {
+    format!("{stem}_{:016x}.jpg", fnv1a(url.as_bytes()))
+}
+
 /// Errors that can occur when retrieving content length from a remote URL.
 #[derive(Debug, Error)]
 pub enum GetContentLengthError {

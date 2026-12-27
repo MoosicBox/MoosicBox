@@ -8,7 +8,7 @@
 
 #![allow(clippy::needless_for_each)]
 
-use std::{str::FromStr, time::Duration};
+use std::time::Duration;
 
 use actix_web::{
     HttpRequest, HttpResponse, Result, Scope,
@@ -18,8 +18,8 @@ use actix_web::{
     route,
     web::{self, Json},
 };
-use bytes::{Bytes, BytesMut};
-use futures::{StreamExt, TryStreamExt as _};
+use bytes::Bytes;
+use futures::StreamExt;
 use moosicbox_media_api::MediaApis;
 use moosicbox_music_api::{
     SourceToMusicApi as _,
@@ -35,8 +35,6 @@ use moosicbox_music_models::{
 use serde::Deserialize;
 use switchy_database::profiles::LibraryDatabase;
 use thiserror::Error;
-use tokio::io::AsyncWriteExt;
-use tokio_util::codec::{BytesCodec, FramedRead};
 
 use crate::files::{
     album::{AlbumCoverError, get_album_cover},
@@ -51,6 +49,10 @@ use crate::files::{
         VideoArtworkError, VideoArtworkRequest, get_account_artwork, get_video_artwork,
     },
 };
+
+mod cover;
+
+use cover::{Cover, cover_response, parse_cover_size};
 
 /// Binds all file service endpoints to the provided Actix web scope.
 ///
@@ -985,21 +987,21 @@ pub async fn artist_source_artwork_endpoint(
     )
 )]
 #[route("/artists/{artistId}/{size}", method = "GET", method = "HEAD")]
+#[allow(clippy::future_not_send)]
 /// Returns resized artist artwork for a `{width}x{height}` size.
+///
+/// It fits the size, and is never larger than the original.
 ///
 /// # Errors
 ///
 /// * If `artistId` cannot be parsed for the selected source
-/// * If `size` does not contain valid numeric dimensions
+/// * If `size` isn't a `{width}x{height}` size, or a side is 0 or over
+///   [`MAX_DIMENSION`](crate::files::video_artwork::MAX_DIMENSION)
 /// * If the `source` query parameter is invalid
 /// * If the artist or cover cannot be found
 /// * If image resize processing fails
-///
-/// # Panics
-///
-/// * If `size` does not include both width and height values
-/// * If the selected dimensions cannot be converted into the internal cover-size type
 pub async fn artist_cover_endpoint(
+    req: HttpRequest,
     path: web::Path<(String, String)>,
     query: web::Query<ArtistCoverQuery>,
     db: LibraryDatabase,
@@ -1017,19 +1019,7 @@ pub async fn artist_cover_endpoint(
     }
     .map_err(|_e| ErrorBadRequest("Invalid artist_id"))?;
 
-    let dimensions = paths
-        .1
-        .split('x')
-        .take(2)
-        .map(|dimension| {
-            dimension
-                .parse::<u32>()
-                .map_err(|_e| ErrorBadRequest("Invalid dimension"))
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let (width, height) = (dimensions[0], dimensions[1]);
-
-    let size = u16::try_from(std::cmp::max(width, height)).unwrap().into();
+    let size = parse_cover_size(&paths.1)?;
     let api = music_apis
         .get(&source)
         .ok_or_else(|| ErrorBadRequest("Invalid source"))?;
@@ -1041,11 +1031,15 @@ pub async fn artist_cover_endpoint(
 
     log::debug!("artist_cover_endpoint: artist={artist:?}");
 
-    let path = get_artist_cover(&**api, &db, &artist, size).await?;
+    let path = get_artist_cover(&**api, &db, &artist, size.source).await?;
 
-    resize_image_path(artist.id, IdType::Artist, source, &path, width, height)
-        .await
-        .map_err(|e| ErrorInternalServerError(format!("Failed to resize image: {e:?}")))
+    let cover = Cover {
+        id: &artist.id,
+        id_type: IdType::Artist,
+        source: &source,
+        path: &path,
+    };
+    cover_response(&req, cover, size).await
 }
 
 impl From<AlbumCoverError> for actix_web::Error {
@@ -1169,21 +1163,21 @@ pub async fn album_source_artwork_endpoint(
     )
 )]
 #[route("/albums/{albumId}/{size}", method = "GET", method = "HEAD")]
+#[allow(clippy::future_not_send)]
 /// Returns resized album artwork for a `{width}x{height}` size.
+///
+/// It fits the size, and is never larger than the original.
 ///
 /// # Errors
 ///
 /// * If `albumId` cannot be parsed for the selected source
-/// * If `size` does not contain valid numeric dimensions
+/// * If `size` isn't a `{width}x{height}` size, or a side is 0 or over
+///   [`MAX_DIMENSION`](crate::files::video_artwork::MAX_DIMENSION)
 /// * If the `source` query parameter is invalid
 /// * If the album or cover cannot be found
 /// * If image resize processing fails
-///
-/// # Panics
-///
-/// * If `size` does not include both width and height values
-/// * If the selected dimensions cannot be converted into the internal cover-size type
 pub async fn album_artwork_endpoint(
+    req: HttpRequest,
     path: web::Path<(String, String)>,
     query: web::Query<AlbumCoverQuery>,
     db: LibraryDatabase,
@@ -1201,19 +1195,7 @@ pub async fn album_artwork_endpoint(
     }
     .map_err(|_e| ErrorBadRequest("Invalid album_id"))?;
 
-    let dimensions = paths
-        .1
-        .split('x')
-        .take(2)
-        .map(|dimension| {
-            dimension
-                .parse::<u32>()
-                .map_err(|_e| ErrorBadRequest("Invalid dimension"))
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let (width, height) = (dimensions[0], dimensions[1]);
-
-    let size = u16::try_from(std::cmp::max(width, height)).unwrap().into();
+    let size = parse_cover_size(&paths.1)?;
     let api = music_apis
         .get(&source)
         .ok_or_else(|| ErrorBadRequest("Invalid source"))?;
@@ -1225,11 +1207,15 @@ pub async fn album_artwork_endpoint(
 
     log::debug!("album_cover_endpoint: album={album:?}");
 
-    let path = get_album_cover(&**api, &db, &album, size).await?;
+    let path = get_album_cover(&**api, &db, &album, size.source).await?;
 
-    resize_image_path(album.id, IdType::Album, source, &path, width, height)
-        .await
-        .map_err(|e| ErrorInternalServerError(format!("Failed to resize image: {e:?}")))
+    let cover = Cover {
+        id: &album.id,
+        id_type: IdType::Album,
+        source: &source,
+        path: &path,
+    };
+    cover_response(&req, cover, size).await
 }
 
 /// How long a client may keep artwork: 14 days.
@@ -1580,147 +1566,10 @@ pub enum ResizeImageError {
     /// No image processing features enabled (requires `image` or `libvips` feature)
     #[error("No image resize features enabled")]
     NoImageResizeFeaturesEnabled,
-    /// Image file has invalid or missing file extension
-    #[error("Invalid image extension")]
-    InvalidExtension,
     /// Blocking task join error
     #[error(transparent)]
     Join(#[from] switchy_async::task::JoinError),
     /// IO error
     #[error(transparent)]
     IO(#[from] std::io::Error),
-}
-
-#[allow(unused, clippy::unused_async, clippy::too_many_lines)]
-pub(crate) async fn resize_image_path(
-    id: Id,
-    id_type: IdType,
-    source: ApiSource,
-    path: &str,
-    width: u32,
-    height: u32,
-) -> Result<HttpResponse, ResizeImageError> {
-    use actix_web::http::header::{CacheControl, CacheDirective};
-
-    log::trace!("resize_image_path");
-
-    #[allow(unused_mut)]
-    let mut image_type = "webp";
-
-    let extension = std::path::PathBuf::from_str(path)
-        .unwrap()
-        .extension()
-        .map_or_else(String::new, |x| format!(".{}", x.to_str().unwrap()));
-
-    let cache_path = moosicbox_config::get_cache_dir_path()
-        .unwrap()
-        .join("covers")
-        .join(source.to_string())
-        .join(id_type.to_string())
-        .join(format!("{id}_{width}_{height}{extension}"));
-
-    if cache_path.is_file() {
-        log::debug!(
-            "resize_image_path: cache_path={} is_file=true",
-            cache_path.display()
-        );
-        let Some(image_type) = extension.strip_prefix(".") else {
-            return Err(ResizeImageError::InvalidExtension);
-        };
-        let mut file = tokio::fs::File::open(&cache_path).await?;
-
-        let framed_read = FramedRead::with_capacity(
-            file,
-            BytesCodec::new(),
-            usize::try_from(cache_path.metadata().unwrap().len()).unwrap(),
-        );
-
-        let stream = framed_read.map_ok(BytesMut::freeze).boxed();
-
-        let mut response = HttpResponse::Ok();
-        response.insert_header(CacheControl(vec![CacheDirective::MaxAge(86400u32 * 14)]));
-        response.content_type(format!("image/{image_type}"));
-
-        return Ok(response.streaming(stream));
-    }
-    log::debug!(
-        "resize_image_path: cache_path={} is_file=false",
-        cache_path.display()
-    );
-
-    let resized: Bytes = if cfg!(feature = "libvips") {
-        #[cfg(feature = "libvips")]
-        {
-            use actix_web::http::header::{CacheControl, CacheDirective};
-            use moosicbox_image::libvips::{get_error, resize_local_file};
-
-            image_type = "jpeg";
-            switchy_async::runtime::Handle::current()
-                .spawn_blocking_with_name("files: resize_image_path", {
-                    let path = path.to_owned();
-                    move || {
-                        resize_local_file(width, height, &path).map_err(|e| {
-                            log::error!("{}", get_error());
-                            ResizeImageError::File(path, e.to_string())
-                        })
-                    }
-                })
-                .await??
-        }
-        #[cfg(not(feature = "libvips"))]
-        {
-            #[allow(unreachable_code)]
-            return Err(ResizeImageError::NoImageResizeFeaturesEnabled);
-        }
-    } else if cfg!(feature = "image") {
-        #[cfg(feature = "image")]
-        {
-            use moosicbox_image::{Encoding, image::try_resize_local_file_async};
-
-            if let Ok(Some(resized)) =
-                try_resize_local_file_async(width, height, path, Encoding::Webp, 80)
-                    .await
-                    .map_err(|e| ResizeImageError::File(path.to_string(), e.to_string()))
-            {
-                resized
-            } else {
-                image_type = "jpeg";
-                try_resize_local_file_async(width, height, path, Encoding::Jpeg, 80)
-                    .await
-                    .map_err(|e| ResizeImageError::File(path.to_string(), e.to_string()))?
-                    .expect("Failed to resize to jpeg image")
-            }
-        }
-        #[cfg(not(feature = "image"))]
-        {
-            #[allow(unreachable_code)]
-            return Err(ResizeImageError::NoImageResizeFeaturesEnabled);
-        }
-    } else {
-        #[allow(unreachable_code)]
-        return Err(ResizeImageError::NoImageResizeFeaturesEnabled);
-    };
-
-    tokio::fs::create_dir_all(cache_path.parent().unwrap()).await?;
-
-    // Concurrent requests for the same size race to cache it; the loser
-    // still serves the image it resized.
-    match tokio::fs::File::options()
-        .write(true)
-        .create_new(true)
-        .open(&cache_path)
-        .await
-    {
-        Ok(mut file) => file.write_all(&resized).await?,
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            log::debug!("resized image already cached: {}", cache_path.display());
-        }
-        Err(error) => return Err(error.into()),
-    }
-
-    let mut response = HttpResponse::Ok();
-    response.insert_header(CacheControl(vec![CacheDirective::MaxAge(86400u32 * 14)]));
-    response.content_type(format!("image/{image_type}"));
-
-    Ok(response.body(resized))
 }

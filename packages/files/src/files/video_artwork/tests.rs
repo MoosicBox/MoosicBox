@@ -539,7 +539,7 @@ fn cache_paths_keep_every_id_inside_its_directory() {
     assert_eq!(file_name_safe("a-Z_9"), "a-Z_9");
     assert_eq!(file_name_safe("a b.c"), "a%20b%2Ec");
     assert_eq!(
-        ArtworkEncoding::Jpeg.path(&cache_base(dir, &request)),
+        ImageEncoding::Jpeg.path(&cache_base(dir, &request)),
         Path::new("/cache/covers/VideoArtworkTube/videos/42_1x2.jpeg")
     );
 }

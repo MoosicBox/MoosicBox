@@ -35,7 +35,10 @@ use thiserror::Error;
 
 use crate::Encoding;
 
-/// Resizes an image file and encodes it in the specified format.
+/// Scales an image file down to fit a `width` x `height` box and encodes it in
+/// the specified format.
+///
+/// The image is never cropped or enlarged.
 ///
 /// # Errors
 ///
@@ -62,7 +65,11 @@ pub fn try_resize_local_file(
     quality: u8,
 ) -> Result<Option<Bytes>, image::error::ImageError> {
     let img = image::open(path)?;
-    let resized = img.resize(width, height, FilterType::Lanczos3);
+    let resized = if img.width() <= width && img.height() <= height {
+        img
+    } else {
+        img.resize(width, height, FilterType::Lanczos3)
+    };
     match encoding {
         Encoding::Jpeg => {
             let mut buffer = Vec::new();
@@ -247,6 +254,26 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(size(&resized), (32, 18));
+    }
+
+    #[test]
+    fn files_fit_the_box_and_keep_a_smaller_size() {
+        let dir = std::env::temp_dir().join(format!("moosicbox-image-fit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cover.png");
+        std::fs::write(&path, png(400, 200)).unwrap();
+        for (width, height, expected) in [
+            (100, 100, (100, 50)),
+            (4096, 50, (100, 50)),
+            (4096, 4096, (400, 200)),
+        ] {
+            let resized =
+                try_resize_local_file(width, height, path.to_str().unwrap(), Encoding::Webp, 80)
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(size(&resized), expected);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

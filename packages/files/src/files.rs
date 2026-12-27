@@ -10,6 +10,8 @@ use std::str::FromStr as _;
 pub mod album;
 /// Artist cover image fetching and caching.
 pub mod artist;
+/// Resized images kept on disk.
+pub(crate) mod image_cache;
 /// Track audio streaming, metadata, and visualization.
 pub mod track;
 /// Video thumbnails, channel avatars, and video playlist thumbnails.

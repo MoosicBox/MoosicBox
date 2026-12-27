@@ -43,10 +43,11 @@ static IMAGE_CLIENT: LazyLock<switchy_http::Client> = LazyLock::new(switchy_http
 async fn search_for_cover(
     client: &switchy_http::Client,
     path: &Path,
-    name: &str,
+    stem: &str,
     url: &str,
     headers: Option<&[(String, String)]>,
 ) -> Result<Option<PathBuf>, FetchAndSaveBytesFromRemoteUrlError> {
+    let name = moosicbox_files::remote_cover_filename(stem, url);
     std::fs::create_dir_all(path)?;
 
     log::debug!("Searching for existing cover in {}...", path.display());
@@ -56,7 +57,7 @@ async fn search_for_cover(
 
     if let Some(cover_file) = entries
         .into_iter()
-        .find(|p| p.file_name() == name)
+        .find(|p| p.file_name() == name.as_str())
         .map(|dir| dir.path())
     {
         log::debug!(
@@ -73,7 +74,7 @@ async fn search_for_cover(
         Ok(Some(
             moosicbox_files::fetch_and_save_bytes_from_remote_url(
                 client,
-                &path.join(name),
+                &path.join(&name),
                 url,
                 headers,
             )
@@ -310,16 +311,16 @@ impl ScanAlbum {
                 .join(moosicbox_files::sanitize_filename(&self.artist.name))
                 .join(moosicbox_files::sanitize_filename(&self.name));
 
-            let filename = if api_source.is_library() {
-                "album.jpg".to_string()
+            let stem = if api_source.is_library() {
+                "album".to_string()
             } else if let Some(id) = &self.id {
                 let size = ImageCoverSize::Max;
-                format!("album_{id}_{size}.jpg")
+                format!("album_{id}_{size}")
             } else {
-                "album.jpg".to_string()
+                "album".to_string()
             };
 
-            let cover = search_for_cover(&IMAGE_CLIENT, &path, &filename, &url, headers).await?;
+            let cover = search_for_cover(&IMAGE_CLIENT, &path, &stem, &url, headers).await?;
 
             self.searched_cover = true;
 
@@ -477,16 +478,16 @@ impl ScanArtist {
                 .join(api_source.to_string())
                 .join(moosicbox_files::sanitize_filename(&self.name));
 
-            let filename = if api_source.is_library() {
-                "artist.jpg".to_string()
+            let stem = if api_source.is_library() {
+                "artist".to_string()
             } else if let Some(id) = &self.id {
                 let size = ImageCoverSize::Max;
-                format!("artist_{id}_{size}.jpg")
+                format!("artist_{id}_{size}")
             } else {
-                "artist.jpg".to_string()
+                "artist".to_string()
             };
 
-            let cover = search_for_cover(&IMAGE_CLIENT, &path, &filename, &url, headers).await?;
+            let cover = search_for_cover(&IMAGE_CLIENT, &path, &stem, &url, headers).await?;
 
             if let Some(cover) = cover {
                 self.cover = cover.to_str().map(ToString::to_string);
@@ -1059,6 +1060,50 @@ mod test {
     use switchy_schema_test_utils::MigrationTestBuilder;
 
     use super::*;
+
+    /// Answers one request with `body`.
+    fn serve(body: &'static [u8]) -> String {
+        use std::io::{BufRead as _, BufReader, Write as _};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/cover.jpg", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            while lines.next().is_some_and(|x| !x.unwrap().is_empty()) {}
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            stream.write_all(body).unwrap();
+        });
+        url
+    }
+
+    #[test_log::test(switchy_async::test(no_simulator))]
+    async fn a_cover_with_another_url_is_fetched_and_a_known_one_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        // From before the name had a hash of the URL
+        std::fs::write(dir.path().join("album_1_max.jpg"), "stale").unwrap();
+        let client = switchy_http::Client::new();
+        let [first, second] = [serve(b"first"), serve(b"second")];
+
+        // Each server answers once
+        for (url, expected) in [
+            (&first, "first"),
+            (&second, "second"),
+            (&first, "first"),
+            (&second, "second"),
+        ] {
+            let path = search_for_cover(&client, dir.path(), "album_1_max", url, None)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(std::fs::read_to_string(path).unwrap(), expected);
+        }
+    }
 
     macro_rules! test_update_api_sources {
         ($db:ident, $init:expr $(,)?) => {

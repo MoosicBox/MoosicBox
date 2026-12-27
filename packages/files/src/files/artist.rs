@@ -24,16 +24,22 @@ use tokio_util::codec::{BytesCodec, FramedRead};
 
 use crate::{
     CoverBytes, FetchCoverError, get_or_fetch_cover_bytes_from_remote_url,
-    get_or_fetch_cover_from_remote_url, sanitize_filename, search_for_cover,
+    get_or_fetch_cover_from_remote_url, remote_cover_filename, sanitize_filename, search_for_cover,
 };
 
-fn get_artist_cover_path(size: &str, source: &str, artist_id: &str, artist_name: &str) -> PathBuf {
+fn get_artist_cover_path(
+    size: &str,
+    source: &str,
+    artist_id: &str,
+    artist_name: &str,
+    url: &str,
+) -> PathBuf {
     let path = moosicbox_config::get_cache_dir_path()
         .expect("Failed to get cache directory")
         .join(source)
         .join(sanitize_filename(artist_name));
 
-    let filename = format!("artist_{artist_id}_{size}.jpg");
+    let filename = remote_cover_filename(&format!("artist_{artist_id}_{size}"), url);
 
     path.join(filename)
 }
@@ -362,6 +368,7 @@ fn get_remote_artist_cover_request(
                 artist.api_source.as_ref(),
                 &artist.id.to_string(),
                 &artist.title,
+                &url,
             );
 
             Ok(ArtistCoverRequest {

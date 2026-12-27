@@ -57,7 +57,9 @@ pub fn get_error() -> String {
     error
 }
 
-/// Resizes an image file using libvips.
+/// Scales an image file down to fit a `width` x `height` box using libvips.
+///
+/// The image is never cropped or enlarged.
 ///
 /// # Errors
 ///
@@ -94,6 +96,7 @@ pub fn resize_local_file(
         height: height as i32,
         input_profile: Some("sRGB".into()),
         output_profile: Some("sRGB".into()),
+        size: ops::Size::Down,
         ..ops::ThumbnailImageOptions::default()
     };
 

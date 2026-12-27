@@ -27,6 +27,9 @@ use moosicbox_video_api::VideoApi;
 use moosicbox_video_models::{Thumbnail, VideoArtworkKind, thumbnails_for_size};
 use thiserror::Error;
 
+use super::image_cache::{self, ImageEncoding, file_name_safe};
+use crate::fnv1a;
+
 /// The largest image the server fetches for a piece of artwork.
 pub const MAX_SOURCE_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 
@@ -154,7 +157,7 @@ pub async fn get_video_artwork(
     check_size(width, height)?;
 
     let base = cache_base(cache_dir, request);
-    if let Some(artwork) = read_cached(&base).await? {
+    if let Some(artwork) = read_cached(&base).await {
         return Ok(artwork);
     }
 
@@ -216,7 +219,7 @@ pub async fn get_account_artwork(
         .join(file_name_safe(source.as_ref()))
         .join("account")
         .join(format!("{:016x}_{width}x{height}", fnv1a(urls.as_bytes())));
-    if let Some(artwork) = read_cached(&base).await? {
+    if let Some(artwork) = read_cached(&base).await {
         return Ok(artwork);
     }
     load(
@@ -230,38 +233,22 @@ pub async fn get_account_artwork(
 }
 
 /// Refuses sizes with a side of 0 or over [`MAX_DIMENSION`].
-const fn check_size(width: u32, height: u32) -> Result<(), VideoArtworkError> {
+pub(crate) const fn check_size(width: u32, height: u32) -> Result<(), VideoArtworkError> {
     if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION {
         return Err(VideoArtworkError::InvalidSize { width, height });
     }
     Ok(())
 }
 
-/// The 64-bit FNV-1a hash of `bytes`: a stable name for a cache file.
-fn fnv1a(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
-    })
-}
-
-/// The image cached at `base` (in any encoding), if there is one.
-async fn read_cached(base: &Path) -> Result<Option<VideoArtwork>, VideoArtworkError> {
-    for encoding in ENCODINGS {
-        let path = encoding.path(base);
-        match tokio::fs::read(&path).await {
-            Ok(bytes) => {
-                log::trace!("read_cached: {}", path.display());
-                return Ok(Some(VideoArtwork {
-                    bytes: bytes.into(),
-                    content_type: encoding.content_type(),
-                    cached: true,
-                }));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
-        }
-    }
-    Ok(None)
+/// The image cached at `base`, if there is one.
+async fn read_cached(base: &Path) -> Option<VideoArtwork> {
+    image_cache::read(base)
+        .await
+        .map(|(bytes, encoding)| VideoArtwork {
+            bytes,
+            content_type: encoding.content_type(),
+            cached: true,
+        })
 }
 
 /// Fetches the first of `thumbnails` (in [`thumbnails_for_size`]'s order)
@@ -284,7 +271,7 @@ async fn load(
         };
         match resized {
             Ok((bytes, encoding)) => {
-                cache(&encoding.path(base), &bytes).await?;
+                image_cache::write(base, &bytes, encoding).await?;
                 return Ok(VideoArtwork {
                     bytes,
                     content_type: encoding.content_type(),
@@ -324,37 +311,6 @@ fn describe(thumbnail: &Thumbnail) -> String {
     }
 }
 
-/// How resized artwork is encoded and cached.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ArtworkEncoding {
-    Webp,
-    Jpeg,
-}
-
-/// Every encoding a cached image can have, in the order they are looked for.
-const ENCODINGS: [ArtworkEncoding; 2] = [ArtworkEncoding::Webp, ArtworkEncoding::Jpeg];
-
-impl ArtworkEncoding {
-    const fn content_type(self) -> &'static str {
-        match self {
-            Self::Webp => "image/webp",
-            Self::Jpeg => "image/jpeg",
-        }
-    }
-
-    const fn extension(self) -> &'static str {
-        match self {
-            Self::Webp => "webp",
-            Self::Jpeg => "jpeg",
-        }
-    }
-
-    /// The cached image's path: `base` with this encoding's extension.
-    fn path(self, base: &Path) -> PathBuf {
-        base.with_extension(self.extension())
-    }
-}
-
 /// Where `request`'s image is cached, without its extension.
 ///
 /// It is `{cache_dir}/covers/{source}/{kind}/{id}_{width}x{height}`.
@@ -369,48 +325,6 @@ fn cache_base(cache_dir: &Path, request: &VideoArtworkRequest) -> PathBuf {
             request.width,
             request.height
         ))
-}
-
-/// `value` as part of a file name.
-///
-/// Letters, digits, `-`, and `_` stay as they are, every other byte becomes
-/// `%XX`, so no id reaches outside its directory or takes an extension.
-fn file_name_safe(value: &str) -> String {
-    use std::fmt::Write as _;
-
-    value
-        .bytes()
-        .fold(String::with_capacity(value.len()), |mut safe, byte| {
-            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_') {
-                safe.push(char::from(byte));
-            } else {
-                let _ = write!(safe, "%{byte:02X}");
-            }
-            safe
-        })
-}
-
-/// Writes `bytes` to `path` whole.
-///
-/// They go to a file beside it first, then renamed into place, so a
-/// concurrent request never reads half an image.
-async fn cache(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
-    let partial = path.with_extension(format!(
-        "{}.{}.partial",
-        path.extension()
-            .and_then(|x| x.to_str())
-            .unwrap_or_default(),
-        std::process::id()
-    ));
-    tokio::fs::write(&partial, bytes).await?;
-    if let Err(e) = tokio::fs::rename(&partial, path).await {
-        let _ = tokio::fs::remove_file(&partial).await;
-        return Err(e);
-    }
-    Ok(())
 }
 
 /// Why one source image couldn't become artwork.
@@ -489,7 +403,7 @@ async fn resize(
     bytes: Bytes,
     width: u32,
     height: u32,
-) -> Result<(Bytes, ArtworkEncoding), ArtworkImageError> {
+) -> Result<(Bytes, ImageEncoding), ArtworkImageError> {
     #[cfg(feature = "image")]
     {
         use moosicbox_image::{Encoding, image::try_resize_bytes_covering_async};
@@ -501,13 +415,13 @@ async fn resize(
             .await
             .map_err(|e| ArtworkImageError::Resize(e.to_string()))?;
         if let Some(webp) = webp {
-            return Ok((webp, ArtworkEncoding::Webp));
+            return Ok((webp, ImageEncoding::Webp));
         }
         let jpeg = resize(Encoding::Jpeg)
             .await
             .map_err(|e| ArtworkImageError::Resize(e.to_string()))?
             .ok_or_else(|| ArtworkImageError::Resize("JPEG encoding failed".to_string()))?;
-        Ok((jpeg, ArtworkEncoding::Jpeg))
+        Ok((jpeg, ImageEncoding::Jpeg))
     }
     #[cfg(all(
         not(feature = "image"),
@@ -522,7 +436,7 @@ async fn resize(
             .await
             .map_err(|e| ArtworkImageError::Resize(e.to_string()))?
             .map_err(|e| ArtworkImageError::Resize(e.to_string()))?;
-        Ok((jpeg, ArtworkEncoding::Jpeg))
+        Ok((jpeg, ImageEncoding::Jpeg))
     }
     #[cfg(not(any(
         feature = "image",

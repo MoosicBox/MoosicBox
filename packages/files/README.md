@@ -45,7 +45,14 @@ library when not given):
 | `GET /files/channels/{id}/{w}x{h}` | A channel's avatar, covering the box |
 | `GET /files/video-playlists/{id}/{w}x{h}` | A video playlist's thumbnail, covering the box |
 
-Each takes `source` (the library when not given). Video artwork
+Each takes `source` (the library when not given). Sizes go up to 4096x4096.
+
+Covers are scaled down to fit the size, never enlarged, and cached under the
+cache directory's `covers/`. A cover whose image file changes is made again.
+Clients may show one for an hour, and then ask with its `ETag` whether it
+changed. Cached images are removed after 30 days, and made again when asked for.
+
+Video artwork
 (`files::video_artwork`) comes from the source's `VideoApi::artwork`: the
 smallest of its sizes that covers the box is fetched (falling back to the
 next best when one fails), scaled down without cropping or enlarging,
