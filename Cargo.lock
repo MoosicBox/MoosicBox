@@ -13076,6 +13076,7 @@ name = "moosicbox_schema_migrations"
 version = "0.6.0"
 dependencies = [
  "include_dir",
+ "switchy_async",
  "switchy_database",
  "switchy_schema",
 ]

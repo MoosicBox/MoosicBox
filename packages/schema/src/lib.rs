@@ -87,6 +87,20 @@ fn should_drop_migrations_table() -> bool {
         == "1"
 }
 
+/// A runner that waits long enough for another server to migrate a big library
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+#[must_use]
+fn migration_runner(
+    source: switchy_schema::discovery::code::CodeMigrationSource<'static>,
+) -> switchy_schema::runner::MigrationRunner<'static> {
+    switchy_schema::runner::MigrationRunner::new(Box::new(source))
+        .with_table_name("__moosicbox_schema_migrations")
+        .with_lock_config(switchy_schema::lock::LockConfig {
+            timeout: std::time::Duration::from_mins(10),
+            ..Default::default()
+        })
+}
+
 /// Run `PostgreSQL` configuration migrations only
 ///
 /// # Errors
@@ -99,8 +113,7 @@ pub async fn migrate_config_postgres(
 ) -> Result<(), MigrateError> {
     log::debug!("migrate_config_postgres: running postgres migrations");
     let source = postgres_config_migrations();
-    let runner = switchy_schema::runner::MigrationRunner::new(Box::new(source))
-        .with_table_name("__moosicbox_schema_migrations");
+    let runner = migration_runner(source);
 
     if should_drop_migrations_table() {
         log::info!("migrate_config_postgres: dropping postgres migration table");
@@ -141,8 +154,7 @@ pub async fn migrate_config_sqlite(
 ) -> Result<(), MigrateError> {
     log::debug!("migrate_config_sqlite: running sqlite migrations");
     let source = sqlite_config_migrations();
-    let runner = switchy_schema::runner::MigrationRunner::new(Box::new(source))
-        .with_table_name("__moosicbox_schema_migrations");
+    let runner = migration_runner(source);
 
     if should_drop_migrations_table() {
         log::info!("migrate_config_sqlite: dropping sqlite migration table");
@@ -255,8 +267,7 @@ pub async fn migrate_library_postgres_until(
 ) -> Result<(), MigrateError> {
     log::debug!("migrate_library_postgres: running postgres migrations");
     let source = postgres_library_migrations();
-    let runner = switchy_schema::runner::MigrationRunner::new(Box::new(source))
-        .with_table_name("__moosicbox_schema_migrations");
+    let runner = migration_runner(source);
 
     if should_drop_migrations_table() {
         log::info!("migrate_library_postgres_until: dropping postgres migration table");
@@ -334,8 +345,7 @@ pub async fn migrate_library_sqlite_until(
 ) -> Result<(), MigrateError> {
     log::debug!("migrate_library_sqlite: running sqlite migrations");
     let source = sqlite_library_migrations();
-    let runner = switchy_schema::runner::MigrationRunner::new(Box::new(source))
-        .with_table_name("__moosicbox_schema_migrations");
+    let runner = migration_runner(source);
 
     if should_drop_migrations_table() {
         log::info!("migrate_library_sqlite_until: dropping sqlite migration table");

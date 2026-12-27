@@ -15,6 +15,9 @@ include_dir      = { workspace = true }
 switchy_database = { workspace = true, features = ["raw-sql"] }
 switchy_schema   = { workspace = true, features = ["code", "raw-sql"] }
 
+[dev-dependencies]
+switchy_async = { workspace = true, features = ["macros", "tokio"] }
+
 [features]
 default = ["postgres", "sqlite"]
 fail-on-warnings = [

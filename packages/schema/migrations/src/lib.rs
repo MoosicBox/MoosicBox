@@ -5,7 +5,7 @@
 #![allow(clippy::multiple_crate_versions)]
 
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
-use switchy_schema::discovery::code::CodeMigrationSource;
+use switchy_schema::discovery::{code::CodeMigrationSource, is_transactional_sql};
 
 // Include migration directories at compile time
 #[cfg(feature = "sqlite")]
@@ -24,18 +24,14 @@ static POSTGRES_CONFIG_MIGRATIONS_DIR: include_dir::Dir =
 static POSTGRES_LIBRARY_MIGRATIONS_DIR: include_dir::Dir =
     include_dir::include_dir!("$CARGO_MANIFEST_DIR/server/library/postgres");
 
-/// The line in an `up.sql` that has the migration run in one transaction with its
-/// record, so that it's rolled back and run again when it's stopped half way.
-#[cfg(any(feature = "sqlite", feature = "postgres"))]
-const TRANSACTIONAL: &str = "-- transactional";
-
 /// Load migrations from an embedded directory
 ///
 /// Scans the provided directory for migration subdirectories containing `up.sql` and
 /// optionally `down.sql` files, and returns a `CodeMigrationSource` with all discovered
 /// migrations sorted by directory name (which includes timestamps).
 ///
-/// One whose `up.sql` has the line [`TRANSACTIONAL`] is run in a transaction.
+/// Each is run in a transaction if it can be: see
+/// [`is_transactional_sql`](switchy_schema::discovery::is_transactional_sql).
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 #[must_use]
 fn load_migrations_from_dir(dir: &include_dir::Dir) -> CodeMigrationSource<'static> {
@@ -73,9 +69,10 @@ fn load_migrations_from_dir(dir: &include_dir::Dir) -> CodeMigrationSource<'stat
                     down_sql_content
                         .map(|s| Box::new(s.to_string()) as Box<dyn switchy_database::Executable>),
                 );
-                source.add_migration(
-                    migration.with_transactional(up_sql.lines().any(|line| line == TRANSACTIONAL)),
-                );
+                source.add_migration(migration.with_transactional(
+                    is_transactional_sql(up_sql)
+                        && down_sql_content.is_none_or(is_transactional_sql),
+                ));
             }
         }
     }
@@ -109,4 +106,32 @@ pub fn postgres_config_migrations() -> CodeMigrationSource<'static> {
 #[must_use]
 pub fn postgres_library_migrations() -> CodeMigrationSource<'static> {
     load_migrations_from_dir(&POSTGRES_LIBRARY_MIGRATIONS_DIR)
+}
+
+#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
+mod tests {
+    use include_dir::{Dir, DirEntry, File};
+    use switchy_schema::migration::MigrationSource as _;
+
+    #[switchy_async::test]
+    async fn either_file_keeps_a_migration_out_of_a_transaction() {
+        let plain: &[u8] = b"SELECT 1;";
+        let pragma: &[u8] = b"PRAGMA foreign_keys=OFF;";
+        for (up, down, expected) in [
+            (plain, plain, true),
+            (pragma, plain, false),
+            (plain, pragma, false),
+        ] {
+            let files = [
+                DirEntry::File(File::new("001/up.sql", up)),
+                DirEntry::File(File::new("001/down.sql", down)),
+            ];
+            let migrations = [DirEntry::Dir(Dir::new("001", &files))];
+            let source = super::load_migrations_from_dir(&Dir::new("", &migrations));
+            assert_eq!(
+                source.migrations().await.unwrap()[0].is_transactional(),
+                expected
+            );
+        }
+    }
 }
