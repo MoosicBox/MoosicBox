@@ -117,7 +117,7 @@ where
                 let (stream, addr) = connection.map_err(io::Error::other)?;
                 let app = app.clone();
                 connections.spawn_local(async move {
-                    if let Err(e) = answer(stream, &*app).await {
+                    if let Err(e) = answer(stream, addr, &*app).await {
                         log::debug!("simulated http: connection from {addr} failed: {e:?}");
                     }
                 });
@@ -151,8 +151,8 @@ fn log_failure(finished: Result<(), switchy_async::task::JoinError>) {
     }
 }
 
-/// Reads one request, has `app` answer it, and closes the connection.
-async fn answer<S, B>(mut stream: SimulatorTcpStream, app: &S) -> io::Result<()>
+/// Reads one request from `peer`, has `app` answer it, and closes the connection.
+async fn answer<S, B>(mut stream: SimulatorTcpStream, peer: SocketAddr, app: &S) -> io::Result<()>
 where
     S: Service<actix_http::Request, Response = ServiceResponse<B>, Error = Error>,
     B: MessageBody + 'static,
@@ -161,7 +161,7 @@ where
         Ok(request) => request,
         Err(status) => return write_response(&mut stream, HttpResponse::new(status), false).await,
     };
-    let response = match app.call(request.to_request()).await {
+    let response = match app.call(request.peer_addr(peer).to_request()).await {
         Ok(response) => response.into_parts().1.map_into_boxed_body(),
         Err(e) => e.error_response(),
     };
