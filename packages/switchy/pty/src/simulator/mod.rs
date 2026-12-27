@@ -905,9 +905,10 @@ pub fn close_masters(terminals: &[String]) {
     kernel.wake();
 }
 
-/// Close every end of a pipe the program under test holds, as the operating system does when
-/// that program dies: a process that reads its standard input from it is at the end, one that
-/// writes its output to it finds the pipe broken.
+/// Close every end of a pipe the program under test holds.
+///
+/// The operating system does this when that program dies: a process that reads its standard
+/// input from it is at the end, one that writes its output to it finds the pipe broken.
 ///
 /// The ends simulated processes hold stay open. Handles that still exist act as closed.
 pub fn close_pipes() {
