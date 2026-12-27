@@ -386,24 +386,16 @@ pub fn sort_albums<'a>(
             albums.sort_by_key(|b| std::cmp::Reverse(b.title.to_lowercase()));
         }
         Some(AlbumSort::ReleaseDateAsc) => albums.sort_by(|a, b| {
-            if a.date_released.is_none() {
-                return Ordering::Greater;
-            }
-            if b.date_released.is_none() {
-                return Ordering::Less;
-            }
-
-            compare_release_dates(a, b)
+            a.date_released
+                .is_none()
+                .cmp(&b.date_released.is_none())
+                .then_with(|| compare_release_dates(a, b))
         }),
         Some(AlbumSort::ReleaseDateDesc) => albums.sort_by(|a, b| {
-            if a.date_released.is_none() {
-                return Ordering::Greater;
-            }
-            if b.date_released.is_none() {
-                return Ordering::Less;
-            }
-
-            compare_release_dates(b, a)
+            a.date_released
+                .is_none()
+                .cmp(&b.date_released.is_none())
+                .then_with(|| compare_release_dates(b, a))
         }),
         Some(AlbumSort::DateAddedAsc) => albums.sort_by(|a, b| a.date_added.cmp(&b.date_added)),
         Some(AlbumSort::DateAddedDesc) => albums.sort_by(|b, a| a.date_added.cmp(&b.date_added)),
@@ -2380,6 +2372,30 @@ mod test {
 
         // None values should be sorted to the end (Greater)
         assert_eq!(result, vec![&new, &old, &no_date]);
+    }
+
+    #[test_log::test]
+    fn albums_without_release_dates_go_last_in_the_order_they_came() {
+        let albums = [None, Some("2003"), None, Some("2004"), None].map(|date| LibraryAlbum {
+            date_released: date.map(ToString::to_string),
+            ..Default::default()
+        });
+        let albums = (1..)
+            .zip(albums)
+            .map(|(id, album)| LibraryAlbum { id, ..album })
+            .collect::<Vec<_>>();
+
+        for (sort, expected) in [
+            (AlbumSort::ReleaseDateAsc, [2, 4, 1, 3, 5]),
+            (AlbumSort::ReleaseDateDesc, [4, 2, 1, 3, 5]),
+        ] {
+            let request = AlbumsRequest {
+                sort: Some(sort),
+                ..Default::default()
+            };
+            let sorted = sort_albums(albums.iter().collect(), &request);
+            assert_eq!(sorted.iter().map(|x| x.id).collect::<Vec<_>>(), expected);
+        }
     }
 
     #[test_log::test]
