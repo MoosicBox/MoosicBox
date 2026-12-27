@@ -1,7 +1,7 @@
 //! Direct connections from the app, beside the tunnel.
 //!
-//! An experiment that is off unless `DIRECT_CONNECTIONS` turns it on, and that only works on the
-//! simulated network so far. See `spec/p2p/app-to-server.md`.
+//! An experiment that is off unless `DIRECT_CONNECTIONS` turns it on. In a simulation they run on
+//! the simulated network. See `spec/p2p/app-to-server.md`.
 
 // Like actix's services, which stay on the thread that made them
 #![allow(clippy::future_not_send)]
@@ -9,7 +9,7 @@
 use std::{
     collections::BTreeSet,
     io,
-    net::{Ipv4Addr, SocketAddr},
+    net::{IpAddr, SocketAddr},
 };
 
 use actix_web::{
@@ -21,14 +21,9 @@ use actix_web::{
 };
 use moosicbox_direct_connection::{DirectServer, PeerId, SecretKey};
 use switchy_async::{task::JoinHandle, util::CancellationToken};
-use switchy_connect::p2p::P2pBackend;
-use switchy_p2p::{
-    EndpointConfig,
-    simulator::{PORT, SimEndpoint, SimEndpointConfig},
-};
 use thiserror::Error;
 
-use crate::http_server::simulated;
+use crate::http_server::ServerHandle;
 
 /// Turns direct connections on.
 const ENABLED: &str = "DIRECT_CONNECTIONS";
@@ -46,6 +41,9 @@ pub enum DirectError {
     /// A device's key can't be read.
     #[error("{DEVICES} has '{0}', which isn't a device's public key")]
     Device(String),
+    /// The server's address isn't an IP address.
+    #[error("direct connections need an IP address to listen on, not '{0}'")]
+    Address(String),
     /// The network can't be used.
     #[error(transparent)]
     Io(#[from] io::Error),
@@ -94,14 +92,17 @@ impl Settings {
 }
 
 /// Lets the devices in the settings reach `app` directly until `stop` is cancelled, if direct
-/// connections are turned on. The returned task ends once they are closed.
+/// connections are turned on. They arrive on the UDP port with the number of the server's own.
+/// The returned task ends once they are closed.
 ///
 /// # Errors
 ///
 /// * If the settings can't be read
 /// * If the network can't be used
 pub async fn start<T, B>(
-    app: impl FnOnce() -> App<T> + Send + 'static,
+    app: impl Fn() -> App<T> + Clone + Send + 'static,
+    addr: &str,
+    port: u16,
     stop: CancellationToken,
 ) -> Result<Option<JoinHandle<()>>, DirectError>
 where
@@ -118,12 +119,17 @@ where
     else {
         return Ok(None);
     };
+    let ip = addr
+        .parse::<IpAddr>()
+        .map_err(|_| DirectError::Address(addr.to_string()))?;
 
-    let network = SimEndpointConfig::here(EndpointConfig::new(key.clone()))
-        .with_bind_addr((Ipv4Addr::UNSPECIFIED, PORT).into());
-    let endpoint = SimEndpoint::bind(network).map_err(io::Error::from)?;
-    let (http, _, service) = start_http(app).await?;
-    let server = DirectServer::start(key, P2pBackend::new(endpoint), devices, service);
+    let listen = SocketAddr::new(ip, port);
+    #[cfg(feature = "simulator")]
+    let network = simulated_network(key.clone(), listen)?;
+    #[cfg(not(feature = "simulator"))]
+    let network = moosicbox_direct_connection::iroh::network(key.clone(), Some(listen)).await?;
+    let (http, service) = start_http(app).await?;
+    let server = DirectServer::start(key, network, devices, service);
     log::info!("Devices can connect directly to {:?}", server.addr());
 
     let closed =
@@ -135,18 +141,31 @@ where
     Ok(Some(closed))
 }
 
+/// The simulated network, where devices find the server by its name, at the usual port.
+#[cfg(feature = "simulator")]
+fn simulated_network(
+    key: SecretKey,
+    listen: SocketAddr,
+) -> io::Result<impl moosicbox_direct_connection::Backend> {
+    use switchy_p2p::{
+        EndpointConfig,
+        simulator::{PORT, SimEndpoint, SimEndpointConfig},
+    };
+
+    let config = SimEndpointConfig::here(EndpointConfig::new(key))
+        .with_bind_addr((listen.ip(), PORT).into());
+    let endpoint = SimEndpoint::bind(config).map_err(io::Error::from)?;
+    Ok(switchy_connect::p2p::P2pBackend::new(endpoint))
+}
+
 /// Serves `app` to requests from direct connections, on an address of its own.
 ///
 /// They come from this machine, whoever sent them. With an address of their own, all of them
 /// are known to be from elsewhere, so none is taken for a request of a program here, which
 /// could let others into the server for good.
-async fn start_http<T, B>(
-    app: impl FnOnce() -> App<T> + Send + 'static,
-) -> io::Result<(
-    simulated::StopHandle,
-    JoinHandle<io::Result<()>>,
-    SocketAddr,
-)>
+fn start_http<T, B>(
+    app: impl Fn() -> App<T> + Clone + Send + 'static,
+) -> impl Future<Output = io::Result<(ServerHandle, SocketAddr)>>
 where
     T: ServiceFactory<
             ServiceRequest,
@@ -157,10 +176,26 @@ where
         > + 'static,
     B: MessageBody + 'static,
 {
-    simulated::start("127.0.0.1:0".to_string(), || {
-        app().wrap(from_fn(mark_forwarded))
-    })
-    .await
+    let app = move || app().wrap(from_fn(mark_forwarded));
+
+    #[cfg(feature = "simulator")]
+    return async {
+        let (handle, _, addr) =
+            crate::http_server::simulated::start("127.0.0.1:0".to_string(), app).await?;
+        Ok((handle.into(), addr))
+    };
+    #[cfg(not(feature = "simulator"))]
+    return async {
+        // The server stops it, after it has closed the connections
+        let server = actix_web::HttpServer::new(app)
+            .disable_signals()
+            .bind(("127.0.0.1", 0))?;
+        let addr = server.addrs()[0];
+        let server = server.run();
+        let handle = server.handle().into();
+        switchy_async::runtime::Handle::current().spawn_with_name("server: direct http", server);
+        Ok((handle, addr))
+    };
 }
 
 /// Says that the request was passed on for another device, as a proxy does (RFC 7239).
@@ -223,11 +258,12 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "tunnel")]
+    #[cfg(all(feature = "simulator", feature = "tunnel"))]
     #[switchy_async::test(real_time)]
     async fn requests_of_devices_are_not_taken_for_ones_of_this_machine() {
         use std::sync::Arc;
 
+        use crate::http_server::simulated;
         use actix_web::web;
         use moosicbox_auth::{DeviceAuth, SignedInOrBuiltIn};
         use switchy_async::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -250,13 +286,13 @@ mod tests {
         let auth = DeviceAuth::init(config_db, None, true).await.unwrap();
         let app = move || {
             App::new()
-                .app_data(web::Data::new(auth))
+                .app_data(web::Data::new(auth.clone()))
                 .route("/", web::get().to(|_: SignedInOrBuiltIn| async { "" }))
         };
         let (local, _, local_addr) = simulated::start("127.0.0.1:0".to_string(), app.clone())
             .await
             .unwrap();
-        let (direct, _, direct_addr) = start_http(app).await.unwrap();
+        let (direct, direct_addr) = start_http(app).await.unwrap();
 
         assert_eq!(status(local_addr).await, "200");
         assert_eq!(status(direct_addr).await, "401");

@@ -61,7 +61,7 @@ mod backup;
 mod cors;
 #[cfg(feature = "sqlite")]
 pub(crate) mod db;
-#[cfg(feature = "simulator")]
+#[cfg(any(feature = "direct-connections", feature = "simulator"))]
 mod direct;
 mod events;
 mod http_server;
@@ -805,7 +805,7 @@ pub async fn run<T>(
         }
     };
 
-    #[cfg(feature = "simulator")]
+    #[cfg(any(feature = "direct-connections", feature = "simulator"))]
     let direct_app = app.clone();
 
     let (http_server_handle, http_server, ip) = match listener {
@@ -955,8 +955,8 @@ pub async fn run<T>(
     }
 
     // Nothing after this ends the start early, which would leave them open
-    #[cfg(feature = "simulator")]
-    let direct_closed = direct::start(direct_app, cancellation_token.clone())
+    #[cfg(any(feature = "direct-connections", feature = "simulator"))]
+    let direct_closed = direct::start(direct_app, addr, service_port, cancellation_token.clone())
         .await
         .inspect_err(|e| log::error!("Can't take direct connections: {e}"))
         .ok()
@@ -1072,7 +1072,7 @@ pub async fn run<T>(
             }
             cancellation_token.cancel();
 
-            #[cfg(feature = "simulator")]
+            #[cfg(any(feature = "direct-connections", feature = "simulator"))]
             if let Some(closed) = direct_closed {
                 log::debug!("Closing direct connections...");
                 if let Err(e) = closed.await {

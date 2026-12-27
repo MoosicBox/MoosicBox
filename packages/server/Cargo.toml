@@ -158,11 +158,16 @@ tracy-client = { workspace = true, default-features = false, optional = true, fe
 actix-web                = { workspace = true, features = ["experimental-introspection"] }
 futures-util             = { workspace = true, features = ["sink"] }
 moosicbox_audio_pipeline = { workspace = true }
+moosicbox_auth_models    = { workspace = true }
 moosicbox_media_models   = { workspace = true }
 serial_test              = { workspace = true }
 tempfile                 = { workspace = true }
 test-log                 = { workspace = true }
 tokio-tungstenite        = { workspace = true }
+
+[[test]]
+name              = "direct_connection"
+required-features = ["direct-connections", "sqlite"]
 
 [features]
 default = [
@@ -261,6 +266,16 @@ fail-on-warnings = [
 ]
 
 telemetry = ["dep:switchy_telemetry"]
+
+# Encrypted connections straight from the app, beside the tunnel. An experiment:
+# off by default, and off until `DIRECT_CONNECTIONS` turns it on. See
+# spec/p2p/app-to-server.md.
+direct-connections = [
+    "auth-api",
+    "dep:hex",
+    "dep:moosicbox_direct_connection",
+    "moosicbox_direct_connection/iroh",
+]
 
 # Background use on a desktop, all off by default:
 # `service` adds the `service-file` subcommand that prints a systemd, launchd or

@@ -96,14 +96,21 @@ Until pairing exchanges the keys, the server reads them from its environment:
 | `DIRECT_CONNECTIONS_KEY`     | The server's secret key, 64 hex digits                | -       |
 | `DIRECT_CONNECTIONS_DEVICES` | Public keys of the devices, separated by commas       | none    |
 
-Only builds with the `simulator` feature have them so far.
+Only servers built with the `direct-connections` feature have them, which isn't
+a default. Devices reach the server on the UDP port with the number of its HTTP
+port, so whoever knows the server's address knows this one too.
 
 ## Steps
 
 1. **App to server in the simulator.** Done: `moosicbox_direct_connection`, the
    server's setting, and a simulation in which the app's requests reach the
    real server.
-2. **Real networks.** The iroh backend on both ends, tested on loopback.
+2. **Real networks.** Done: iroh on both ends
+   (`moosicbox_direct_connection::iroh`). A test starts the real server as a
+   process of its own, and reaches it over the machine's network. So far a
+   device must know the server's address, and be able to reach it: iroh's public
+   relays and address lookup are off, since they would tell others about the
+   server.
 3. **Pairing.** Exchanges the keys along with the tokens. The server stores the
    device's key, which replaces the environment variables, and signing out
    removes it and closes the device's link.
@@ -116,9 +123,9 @@ Browsers can't take part directly, so the web app keeps the tunnel.
 
 ## Open
 
-- After a server stops without telling its devices, the app takes until the
-  link's idle timeout to notice: 30 seconds in the simulator. Step 2 sets it.
-- The simulated server doesn't take WebSockets. The package's tests keep
-  streams open both ways instead.
+- After a server stops without telling its devices, the app takes a while to
+  notice: up to 15 seconds, or 30 in the simulator.
+- The simulated server doesn't take WebSockets. The test with the real server
+  covers them.
 - A server that runs with TLS isn't affected: devices use the listener of their
   own, without it, inside the encrypted link.
