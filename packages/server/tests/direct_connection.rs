@@ -13,7 +13,8 @@ use std::{
 
 use futures_util::{SinkExt as _, StreamExt as _};
 use moosicbox_auth_models::{
-    DEVICE_AUTHORIZATION_PATH, DeviceAuthorizationResponse, TOKEN_PATH, TokenRequest, TokenResponse,
+    DEVICE_AUTHORIZATION_PATH, DEVICES_PATH, DeviceAuthorizationResponse, RIGHTS_PATH, TOKEN_PATH,
+    TokenRequest, TokenResponse,
 };
 use moosicbox_direct_connection::{
     DirectClient, DirectConnection, OpenError, PeerAddr, SecretKey, iroh,
@@ -90,8 +91,9 @@ fn server_addr(port: u16) -> PeerAddr {
     iroh::server_at(key, SocketAddr::from(([127, 0, 0, 1], port)))
 }
 
-/// Signs the app in to the server at `addr`, as its first device, and returns its access token.
-async fn sign_in(addr: &str) -> String {
+/// Signs a device in to the server at `addr`, and returns its access token. It's the first one, with
+/// full rights, or else a listen-only one that the one with the token `approver` lets in.
+async fn sign_in(addr: &str, approver: Option<&str>) -> String {
     let pairing = ask_json(
         addr,
         "POST",
@@ -100,6 +102,11 @@ async fn sign_in(addr: &str) -> String {
         r#"{"name":"Phone"}"#,
     );
     let pairing: DeviceAuthorizationResponse = serde_json::from_str(&pairing.await).unwrap();
+    if approver.is_some() {
+        let code = pairing.user_code;
+        let path = format!("{DEVICES_PATH}/pending/{code}/approve?rights=LISTEN_ONLY");
+        ask_json(addr, "POST", &path, approver, "").await;
+    }
     let request = TokenRequest::device_code(pairing.device_code);
     let request = serde_json::to_string(&request).unwrap();
     let tokens = ask_json(addr, "POST", TOKEN_PATH, None, &request).await;
@@ -191,7 +198,7 @@ async fn the_app_reaches_a_server_in_another_process() {
     until_healthy(&direct).await;
 
     // The API works, and so does the WebSocket
-    let token = sign_in(&http).await;
+    let token = sign_in(&http, None).await;
     let profile = send(&direct, "POST /config/profiles?name=test", Some(&token), "")
         .await
         .unwrap();
@@ -220,6 +227,78 @@ async fn the_app_reaches_a_server_in_another_process() {
     let took = until_healthy(&direct).await;
     println!("reached the restarted server after {took:?}");
     assert!(took < Duration::from_secs(30), "{took:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listen_only_device_changes_nothing_over_a_direct_connection() {
+    let home = tempfile::tempdir().unwrap();
+    let port = free_port();
+    let http = format!("127.0.0.1:{port}");
+    let key = SecretKey::generate();
+    let app = device(&key).await;
+    let _server = Server::start(home.path(), port, Some(&key));
+    until_healthy(&http).await;
+    let owner = sign_in(&http, None).await;
+    ask_json(
+        &http,
+        "POST",
+        "/config/profiles?name=test",
+        Some(&owner),
+        "",
+    )
+    .await;
+    let display = sign_in(&http, Some(&owner)).await;
+    let token = Some(display.as_str());
+
+    let connection = app.open(server_addr(port)).await.unwrap();
+    let direct = local_addr(&connection);
+
+    // It sees what there is
+    let rights = ask_json(&direct, "GET", RIGHTS_PATH, token, "").await;
+    assert!(rights.contains("LISTEN_ONLY"), "{rights}");
+    let profiles = ask_json(&direct, "GET", "/config/profiles", token, "").await;
+    assert!(profiles.contains("test"), "{profiles}");
+
+    for request in [
+        "POST /config/profiles?name=new",
+        "DELETE /config/profiles?name=test",
+        "POST /audio-zone?name=Kitchen",
+        "POST /auth/magic-token",
+        "POST /auth/settings",
+        "POST /player/pause?moosicboxProfile=test",
+        "POST /playlist/playlists?name=new&moosicboxProfile=test",
+        "DELETE /session/connection?connectionId=1",
+        "POST /scan/start-scan?moosicboxProfile=test",
+    ] {
+        // Neither with its token, nor by leaving it out or claiming to be the server itself
+        let refused = send(&direct, request, token, "{}").await.unwrap();
+        assert!(refused.contains(" 403 "), "{request}: {refused}");
+        let anonymous = send(&direct, request, None, "{}").await.unwrap();
+        assert!(anonymous.contains(" 401 "), "{request}: {anonymous}");
+        let claims = "HTTP/1.1\r\nmoosicbox-internal-rights: FULL\r\nx-rest:";
+        let claims = send(&direct, &format!("{request} {claims}"), token, "{}").await;
+        let claims = claims.unwrap();
+        assert!(claims.contains(" 403 "), "{request}: {claims}");
+    }
+    let after = ask_json(&direct, "GET", "/config/profiles", token, "").await;
+    assert_eq!(after, profiles);
+
+    let ws = format!("ws://{direct}/ws?moosicboxProfile=test&authorization={display}");
+    let (mut ws, _) = tokio_tungstenite::connect_async(ws).await.unwrap();
+    let message = r#"{"type":"CREATE_AUDIO_ZONE","payload":{"name":"Kitchen"}}"#;
+    ws.send(message.into()).await.unwrap();
+    timeout(Duration::from_secs(10), async {
+        while !ws
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .to_text()
+            .is_ok_and(|message| message.contains("\"REFUSED\""))
+        {}
+    })
+    .await
+    .expect("the server should refuse the message");
 }
 
 #[tokio::test(flavor = "multi_thread")]
