@@ -623,7 +623,7 @@ mod tests {
     }
 
     #[cfg(feature = "sqlite-sqlx")]
-    #[actix_web::test]
+    #[switchy_async::test]
     async fn credentials_from_an_older_version_still_work_for_the_same_tunnel_server() {
         let config_db = config_db().await;
         config_db
