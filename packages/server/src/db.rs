@@ -116,3 +116,103 @@ pub fn make_profile_library_db_path(
 
     None
 }
+
+/// Returns the path of `profile`'s library database, if the profile has a folder to itself.
+///
+/// Deleting a profile may only delete what's in there. The folders are compared as they are on
+/// disk, after links and without regard to how a name is written: `./master` is the folder of
+/// `master`, and so is `Master` on a file system that ignores case.
+///
+/// # Returns
+///
+/// * `Some(PathBuf)` - The library database file path
+/// * `None` - If the folder doesn't exist, one of the `others` uses it too, or it's outside the
+///   profiles folder
+///
+/// # Errors
+///
+/// * If a folder can't be looked up, so it isn't known whose it is
+#[cfg(all(feature = "sqlite", not(feature = "postgres")))]
+pub fn get_own_profile_library_db_path(
+    app_type: AppType,
+    profile: &str,
+    others: &[String],
+) -> std::io::Result<Option<std::path::PathBuf>> {
+    let (Some(profiles_dir), Some(dir), Some(path)) = (
+        moosicbox_config::get_profiles_dir_path(app_type),
+        get_profile_db_dir_path(app_type, profile),
+        get_profile_library_db_path(app_type, profile),
+    ) else {
+        return Ok(None);
+    };
+    let Some(dir) = resolve_dir(&dir)? else {
+        return Ok(None);
+    };
+    if !dir.path.starts_with(std::fs::canonicalize(profiles_dir)?) {
+        return Ok(None);
+    }
+    for other in others {
+        if let Some(other) = get_profile_db_dir_path(app_type, other)
+            && resolve_dir(&other)?.is_some_and(|x| x.is(&dir))
+        {
+            return Ok(None);
+        }
+    }
+    Ok(Some(path))
+}
+
+/// A folder as it is on disk.
+#[cfg(all(feature = "sqlite", not(feature = "postgres")))]
+struct ResolvedDir {
+    path: std::path::PathBuf,
+    /// The device and inode: a file system that ignores case may leave a path's case as it is.
+    #[cfg(unix)]
+    id: (u64, u64),
+}
+
+#[cfg(all(feature = "sqlite", not(feature = "postgres")))]
+impl ResolvedDir {
+    fn is(&self, other: &Self) -> bool {
+        #[cfg(unix)]
+        if self.id == other.id {
+            return true;
+        }
+        self.path == other.path
+    }
+}
+
+/// Resolves the folder `path`, or returns `None` if there's none.
+#[cfg(all(feature = "sqlite", not(feature = "postgres")))]
+fn resolve_dir(path: &std::path::Path) -> std::io::Result<Option<ResolvedDir>> {
+    let resolve = || {
+        let path = std::fs::canonicalize(path)?;
+        #[cfg(unix)]
+        let id = {
+            use std::os::unix::fs::MetadataExt as _;
+
+            let metadata = std::fs::metadata(&path)?;
+            (metadata.dev(), metadata.ino())
+        };
+        std::io::Result::Ok(ResolvedDir {
+            path,
+            #[cfg(unix)]
+            id,
+        })
+    };
+    match resolve() {
+        Ok(dir) => Ok(Some(dir)),
+        // A name that's too long or has a NUL can't be a folder's either
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound
+                    | std::io::ErrorKind::NotADirectory
+                    | std::io::ErrorKind::InvalidFilename
+                    | std::io::ErrorKind::InvalidInput
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}

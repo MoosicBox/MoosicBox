@@ -37,7 +37,10 @@ use moosicbox_profiles::api::ProfileNameUnverified;
 use serde::Deserialize;
 use switchy_database::config::ConfigDatabase;
 
-use crate::{DeleteOtherProfileError, api::models::ApiProfile};
+use crate::{
+    CreateProfileError, DeleteOtherProfileError, api::models::ApiProfile,
+    profile_name::ProfileNameError,
+};
 
 pub mod models;
 
@@ -111,12 +114,28 @@ pub struct CreateProfileQuery {
     pub name: String,
 }
 
+impl From<CreateProfileError> for actix_web::Error {
+    fn from(err: CreateProfileError) -> Self {
+        match err {
+            CreateProfileError::Name(ProfileNameError::Taken(_)) => ErrorConflict(err.to_string()),
+            CreateProfileError::Name(_) => ErrorBadRequest(err.to_string()),
+            CreateProfileError::DatabaseFetch(_) | CreateProfileError::SetUp { .. } => {
+                log::error!("{err:?}");
+                ErrorInternalServerError(err.to_string())
+            }
+        }
+    }
+}
+
 /// API endpoint to create a new `MoosicBox` profile.
 ///
 /// If a profile with the given name already exists, returns the existing profile.
 ///
 /// # Errors
 ///
+/// * If a profile can't have the name
+/// * If another profile's name differs only in case
+/// * If the profile can't be set up
 /// * If a database error occurs while creating the profile
 #[cfg_attr(
     feature = "openapi", utoipa::path(
@@ -132,7 +151,9 @@ pub struct CreateProfileQuery {
                 status = 200,
                 description = "The created MoosicBox profile",
                 body = ApiProfile,
-            )
+            ),
+            (status = 400, description = "A profile can't have the name"),
+            (status = 409, description = "Another profile's name differs only in case"),
         )
     )
 )]
@@ -143,10 +164,7 @@ pub async fn create_profile_endpoint(
 ) -> Result<Json<ApiProfile>> {
     Ok(Json(
         // Sets the profile up on the server too, not just in the database
-        crate::upsert_profile(&db, &query.name)
-            .await
-            .map_err(ErrorInternalServerError)?
-            .into(),
+        crate::upsert_profile(&db, &query.name).await?.into(),
     ))
 }
 
@@ -269,6 +287,49 @@ mod tests {
             .collect()
     }
 
+    #[actix_web::test]
+    async fn a_profile_that_cannot_be_set_up_is_not_kept() {
+        let db = config_db().await;
+        moosicbox_profiles::events::on_profiles_updated_event(|added, _| {
+            let fails = added.iter().any(|x| x == "cannot be set up");
+            async move {
+                if fails {
+                    return Err(Box::new(std::io::Error::other("no room"))
+                        as moosicbox_profiles::events::BoxErrorSend);
+                }
+                Ok(())
+            }
+        })
+        .await;
+
+        for _ in 0..2 {
+            let error = crate::upsert_profile(&db, "cannot be set up")
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "Failed to set up profile 'cannot be set up': no room"
+            );
+            assert_eq!(profile_names(&db).await, Vec::<String>::new());
+        }
+        crate::upsert_profile(&db, "fine").await.unwrap();
+        assert_eq!(profile_names(&db).await, vec!["fine"]);
+    }
+
+    #[actix_web::test]
+    async fn existing_profiles_with_odd_names_are_kept_and_can_be_deleted() {
+        let db = config_db().await;
+        crate::db::create_profile(&db, "home").await.unwrap();
+        crate::db::create_profile(&db, "./home").await.unwrap();
+
+        let odd = crate::upsert_profile(&db, "./home").await.unwrap();
+        assert_eq!(odd.name, "./home");
+        crate::delete_other_profile(&db, "./home", "home")
+            .await
+            .unwrap();
+        assert_eq!(profile_names(&db).await, vec!["home"]);
+    }
+
     fn delete(query: &str, active: &str) -> test::TestRequest {
         test::TestRequest::delete()
             .uri(&format!("/config/profiles?{query}"))
@@ -309,6 +370,21 @@ mod tests {
         .await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
 
+        assert_eq!(profile_names(&db).await, vec!["home", "guest"]);
+
+        let create = |query: &str| {
+            test::TestRequest::post()
+                .uri(&format!("/config/profiles?{query}"))
+                .to_request()
+        };
+        for (query, status) in [
+            ("name=./home", StatusCode::BAD_REQUEST),
+            ("name=Home", StatusCode::CONFLICT),
+            ("name=home", StatusCode::OK),
+        ] {
+            let response = test::call_service(&app, create(query)).await;
+            assert_eq!(response.status(), status, "{query}");
+        }
         assert_eq!(profile_names(&db).await, vec!["home", "guest"]);
 
         let response =

@@ -26,7 +26,9 @@ moosicbox_json_utils = { workspace = true, optional = true, features = [
     "database",
 ] }
 nanoid = { workspace = true, optional = true }
+switchy_async = { workspace = true, optional = true, features = ["sync"] }
 switchy_database = { workspace = true, optional = true }
+switchy_unicode_normalization = { workspace = true, optional = true }
 
 # API dependencies
 actix-web = { workspace = true, optional = true }
@@ -60,9 +62,11 @@ fail-on-warnings = [
     "moosicbox_json_utils?/fail-on-warnings",
     "moosicbox_profiles?/fail-on-warnings",
     "moosicbox_youtube_models?/fail-on-warnings",
+    "switchy_async?/fail-on-warnings",
     "switchy_database?/fail-on-warnings",
     "switchy_env?/fail-on-warnings",
     "switchy_fs?/fail-on-warnings",
+    "switchy_unicode_normalization?/fail-on-warnings",
 ]
 
 db = [
@@ -70,7 +74,9 @@ db = [
     "dep:moosicbox_json_utils",
     "dep:moosicbox_profiles",
     "dep:nanoid",
+    "dep:switchy_async",
     "dep:switchy_database",
+    "dep:switchy_unicode_normalization",
     "dep:thiserror",
 ]
 

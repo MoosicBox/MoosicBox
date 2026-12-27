@@ -120,9 +120,9 @@ pub struct BundledStartup {
 async fn ensure_bundled_app_profile(
     app_type: AppType,
     config_database: &ConfigDatabase,
-) -> Result<(), moosicbox_json_utils::database::DatabaseFetchError> {
+) -> Result<(), moosicbox_config::CreateProfileError> {
     if matches!(app_type, AppType::App) {
-        moosicbox_config::upsert_profile(config_database, "master").await?;
+        moosicbox_config::upsert_own_profile(config_database, "master").await?;
     }
     Ok(())
 }
@@ -1333,6 +1333,35 @@ mod bundled_lifecycle_tests {
                 .count(),
             1
         );
+    }
+
+    #[cfg(feature = "sqlite-sqlx")]
+    #[switchy_async::test]
+    async fn bundled_app_profile_is_created_beside_one_with_a_similar_name() {
+        let database = switchy_database_connection::init_sqlite_sqlx(None)
+            .await
+            .unwrap();
+        moosicbox_schema::migrate_config(&*database).await.unwrap();
+        let config_database: ConfigDatabase = Arc::new(database as Box<dyn Database>).into();
+        moosicbox_config::create_profile(&config_database, "Master")
+            .await
+            .unwrap();
+
+        // At every start
+        for _ in 0..2 {
+            ensure_bundled_app_profile(AppType::App, &config_database)
+                .await
+                .unwrap();
+        }
+
+        let mut names = moosicbox_config::get_profiles(&config_database)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|x| x.name)
+            .collect::<Vec<_>>();
+        names.sort();
+        assert_eq!(names, ["Master", "master"]);
     }
 
     #[cfg(feature = "sqlite-sqlx")]

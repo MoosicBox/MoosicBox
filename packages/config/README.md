@@ -307,6 +307,10 @@ fn configure_root_directory() {
 
 ### Profile Management (with db feature)
 
+A new profile's name is also its folder's, so `profile_name::check_profile_name` refuses
+names that some system doesn't allow, and names that differ from an existing one only in
+case. A profile that can't be set up isn't kept.
+
 ```rust
 use moosicbox_config::{upsert_profile, delete_profile, get_profiles};
 use switchy_database::config::ConfigDatabase;
@@ -413,8 +417,9 @@ pub fn make_cache_dir_path() -> Option<PathBuf>;
 
 ```rust
 // Profile management
-pub async fn create_profile(db: &ConfigDatabase, name: &str) -> Result<models::Profile, DatabaseFetchError>;
-pub async fn upsert_profile(db: &ConfigDatabase, name: &str) -> Result<models::Profile, DatabaseFetchError>;
+pub async fn create_profile(db: &ConfigDatabase, name: &str) -> Result<models::Profile, CreateProfileError>;
+pub async fn upsert_profile(db: &ConfigDatabase, name: &str) -> Result<models::Profile, CreateProfileError>;
+pub async fn upsert_own_profile(db: &ConfigDatabase, name: &str) -> Result<models::Profile, CreateProfileError>;
 pub async fn delete_profile(db: &ConfigDatabase, name: &str) -> Result<Vec<models::Profile>, DatabaseFetchError>;
 pub async fn get_profiles(db: &ConfigDatabase) -> Result<Vec<models::Profile>, DatabaseFetchError>;
 

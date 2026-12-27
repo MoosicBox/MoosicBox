@@ -54,7 +54,7 @@
 #![allow(clippy::multiple_crate_versions)]
 
 use std::{
-    path::PathBuf,
+    path::{Component, Path, PathBuf},
     sync::{LazyLock, Mutex},
 };
 
@@ -64,6 +64,8 @@ pub mod api;
 pub mod db;
 #[cfg(feature = "file")]
 pub mod file;
+#[cfg(feature = "db")]
+pub mod profile_name;
 
 /// Represents the type of `MoosicBox` application.
 ///
@@ -160,9 +162,23 @@ pub fn get_profiles_dir_path(app_type: AppType) -> Option<PathBuf> {
 ///
 /// For example, for `AppType::Server` and profile name `"default"`, this returns
 /// `~/.local/moosicbox/server/profiles/default`.
+///
+/// Returns `None` for a name that leads out of the profiles directory, such as
+/// `../other` or `/etc`. New profiles can't have such names, but an old
+/// database may.
 #[must_use]
 pub fn get_profile_dir_path(app_type: AppType, profile: &str) -> Option<PathBuf> {
+    if !stays_inside(Path::new(profile)) {
+        return None;
+    }
     get_profiles_dir_path(app_type).map(|x| x.join(profile))
+}
+
+/// Whether `path`, joined to a directory, names something in that directory.
+fn stays_inside(path: &Path) -> bool {
+    path.components()
+        .all(|x| matches!(x, Component::Normal(_) | Component::CurDir))
+        && path.file_name().is_some()
 }
 
 /// Returns the path to the cache directory.
@@ -236,10 +252,16 @@ pub use db_impl::*;
 
 #[cfg(feature = "db")]
 mod db_impl {
+    use std::sync::LazyLock;
+
     use moosicbox_json_utils::database::DatabaseFetchError;
+    use switchy_async::sync::Mutex;
     use switchy_database::{DatabaseError, config::ConfigDatabase};
 
-    use crate::db::{GetOrInitServerIdentityError, models};
+    use crate::{
+        db::{GetOrInitServerIdentityError, models},
+        profile_name::{ProfileNameError, check_profile_name},
+    };
 
     /// Retrieves the server identity from the database.
     ///
@@ -280,38 +302,73 @@ mod db_impl {
         crate::db::get_or_init_server_identity(db).await
     }
 
+    /// Held while profiles are created or deleted, so that a name that was
+    /// checked is still free when it's saved.
+    static CHANGING_PROFILES: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+
+    /// Why a profile couldn't be created.
+    #[derive(Debug, thiserror::Error)]
+    pub enum CreateProfileError {
+        /// A profile can't have the name.
+        #[error(transparent)]
+        Name(#[from] ProfileNameError),
+        /// Reading or saving the profile failed.
+        #[error(transparent)]
+        DatabaseFetch(#[from] DatabaseFetchError),
+        /// The profile couldn't be set up, so it wasn't kept.
+        #[error("Failed to set up profile '{name}': {reason}")]
+        SetUp {
+            /// The profile's name.
+            name: String,
+            /// What failed.
+            reason: String,
+        },
+    }
+
     /// Creates or retrieves a profile by name.
     ///
-    /// If a profile with the given name already exists, returns it. Otherwise, creates
-    /// a new profile and triggers a profile update event.
+    /// If a profile with the given name already exists, returns it, whatever
+    /// its name. Otherwise, creates it like [`create_profile`].
     ///
     /// # Errors
     ///
-    /// * If a database error occurs
+    /// * If the profile can't be created; see [`create_profile`]
     pub async fn upsert_profile(
         db: &ConfigDatabase,
         name: &str,
-    ) -> Result<models::Profile, DatabaseFetchError> {
-        let profiles = crate::db::get_profiles(db).await?;
+    ) -> Result<models::Profile, CreateProfileError> {
+        let _changing = CHANGING_PROFILES.lock().await;
 
+        let profiles = crate::db::get_profiles(db).await?;
         if let Some(profile) = profiles.into_iter().find(|x| x.name == name) {
             return Ok(profile);
         }
 
-        // Saved first, so a failed save doesn't leave the profile set up
-        // without a record of it
-        let profile = create_profile(db, name).await?;
+        create(db, name).await
+    }
 
-        if let Err(e) = moosicbox_profiles::events::trigger_profiles_updated_event(
-            vec![name.to_string()],
-            vec![],
-        )
-        .await
-        {
-            moosicbox_assert::die_or_error!("Failed to trigger profiles updated event: {e:?}");
+    /// Creates or retrieves the profile the app itself uses.
+    ///
+    /// Unlike [`upsert_profile`], doesn't check the name, which isn't the
+    /// user's choice: the app can't start without this profile, whatever other
+    /// profiles there are.
+    ///
+    /// # Errors
+    ///
+    /// * [`CreateProfileError::DatabaseFetch`] if a database error occurs
+    /// * [`CreateProfileError::SetUp`] if the profile couldn't be set up
+    pub async fn upsert_own_profile(
+        db: &ConfigDatabase,
+        name: &str,
+    ) -> Result<models::Profile, CreateProfileError> {
+        let _changing = CHANGING_PROFILES.lock().await;
+
+        let profiles = crate::db::get_profiles(db).await?;
+        if let Some(profile) = profiles.into_iter().find(|x| x.name == name) {
+            return Ok(profile);
         }
 
-        Ok(profile)
+        create_unchecked(db, name).await
     }
 
     /// Deletes a profile by name.
@@ -323,6 +380,15 @@ mod db_impl {
     ///
     /// * If a database error occurs
     pub async fn delete_profile(
+        db: &ConfigDatabase,
+        name: &str,
+    ) -> Result<Vec<models::Profile>, DatabaseFetchError> {
+        let _changing = CHANGING_PROFILES.lock().await;
+
+        delete(db, name).await
+    }
+
+    async fn delete(
         db: &ConfigDatabase,
         name: &str,
     ) -> Result<Vec<models::Profile>, DatabaseFetchError> {
@@ -365,8 +431,9 @@ mod db_impl {
     /// Deletes the profile `name` unless it's the `active` one or the only one.
     ///
     /// What the server keeps for the profile, such as its library, goes with
-    /// it. The profile a request comes from, and the only profile left, stay:
-    /// deleting either would leave someone without a profile to fall back to.
+    /// it, unless another profile uses the same folder. The profile a request
+    /// comes from, and the only profile left, stay: deleting either would leave
+    /// someone without a profile to fall back to.
     ///
     /// # Errors
     ///
@@ -383,6 +450,8 @@ mod db_impl {
             return Err(DeleteOtherProfileError::InUse(name.to_string()));
         }
 
+        let _changing = CHANGING_PROFILES.lock().await;
+
         let profiles = crate::db::get_profiles(db).await?;
         if !profiles.iter().any(|profile| profile.name == name) {
             return Err(DeleteOtherProfileError::NotFound(name.to_string()));
@@ -391,7 +460,7 @@ mod db_impl {
             return Err(DeleteOtherProfileError::OnlyProfile(name.to_string()));
         }
 
-        delete_profile(db, name)
+        delete(db, name)
             .await?
             .into_iter()
             .next()
@@ -400,24 +469,55 @@ mod db_impl {
 
     /// Creates a new profile with the given name.
     ///
-    /// After creation, triggers a profile update event to notify other components.
+    /// Triggers a profile update event, which sets the profile up. When that
+    /// fails, the profile is deleted again.
     ///
     /// # Errors
     ///
-    /// * If a database error occurs
+    /// * [`CreateProfileError::Name`] if a profile can't have the name; see
+    ///   [`check_profile_name`]
+    /// * [`CreateProfileError::DatabaseFetch`] if a database error occurs
+    /// * [`CreateProfileError::SetUp`] if the profile couldn't be set up
     pub async fn create_profile(
         db: &ConfigDatabase,
         name: &str,
-    ) -> Result<models::Profile, DatabaseFetchError> {
+    ) -> Result<models::Profile, CreateProfileError> {
+        let _changing = CHANGING_PROFILES.lock().await;
+
+        create(db, name).await
+    }
+
+    async fn create(
+        db: &ConfigDatabase,
+        name: &str,
+    ) -> Result<models::Profile, CreateProfileError> {
+        let profiles = crate::db::get_profiles(db).await?;
+        check_profile_name(name, profiles.iter().map(|x| x.name.as_str()))?;
+
+        create_unchecked(db, name).await
+    }
+
+    async fn create_unchecked(
+        db: &ConfigDatabase,
+        name: &str,
+    ) -> Result<models::Profile, CreateProfileError> {
         let profile = crate::db::create_profile(db, name).await?;
 
-        if let Err(e) = moosicbox_profiles::events::trigger_profiles_updated_event(
-            vec![profile.name.clone()],
+        if let Err(errors) = moosicbox_profiles::events::trigger_profiles_updated_event(
+            vec![name.to_string()],
             vec![],
         )
         .await
         {
-            moosicbox_assert::die_or_error!("Failed to trigger profiles updated event: {e:?}");
+            crate::db::delete_profile(db, name).await?;
+            return Err(CreateProfileError::SetUp {
+                name: name.to_string(),
+                reason: errors
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            });
         }
 
         Ok(profile)
@@ -612,6 +712,20 @@ mod tests {
         // Reset to default
         if let Some(home) = home::home_dir() {
             set_root_dir(home.join(".local").join("moosicbox"));
+        }
+    }
+
+    #[test_log::test]
+    fn names_that_lead_out_of_the_profiles_directory_have_no_directory() {
+        for name in ["", ".", "..", "../other", "a/../../b", "a/..", "/etc"] {
+            assert_eq!(get_profile_dir_path(AppType::Server, name), None, "{name}");
+        }
+        // Odd, but harmless
+        for name in ["./master", "a/b", "what?", "a:b", ".hidden"] {
+            assert!(
+                get_profile_dir_path(AppType::Server, name).is_some(),
+                "{name}"
+            );
         }
     }
 

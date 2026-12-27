@@ -68,7 +68,7 @@ pub fn init(app_type: AppType) -> Result<YoutubeProfiles, YoutubeInitError> {
 }
 
 /// Sets `YouTube` up for a server whose data directory is `dir`.
-fn init_in(dir: &Path) -> Result<YoutubeProfiles, YoutubeInitError> {
+pub fn init_in(dir: &Path) -> Result<YoutubeProfiles, YoutubeInitError> {
     let profiles = YoutubeProfiles::for_data_dir(dir)?
         .with_innertube_url_from_env()
         .with_thumbnail_url_from_env();

@@ -15,7 +15,6 @@ use switchy_database::profiles::PROFILES;
 
 /// The server's databases, for its backups.
 pub struct ServerDatabases {
-    #[allow(unused)]
     app_type: AppType,
 }
 
@@ -73,7 +72,7 @@ impl DatabaseSource for ServerDatabases {
                     .await
                     .map_err(|e| format!("Failed to migrate the config database: {e:?}"))?;
 
-                set_up_restored_profiles(live).await
+                set_up_restored_profiles(self.app_type, live).await
             }
             BackupDatabase::Library { profile } => {
                 #[cfg(any(feature = "sqlite", feature = "postgres"))]
@@ -92,7 +91,10 @@ impl DatabaseSource for ServerDatabases {
 /// Sets up the profiles a restored config database has that the server
 /// doesn't. Profiles the server has that the restored database doesn't stay
 /// until the server restarts; their libraries stay on disk either way.
-async fn set_up_restored_profiles(live: &LiveDatabase) -> Result<(), SourceError> {
+async fn set_up_restored_profiles(
+    app_type: AppType,
+    live: &LiveDatabase,
+) -> Result<(), SourceError> {
     let config_database = switchy_database::config::ConfigDatabase {
         database: live.database.clone(),
     };
@@ -118,6 +120,18 @@ async fn set_up_restored_profiles(live: &LiveDatabase) -> Result<(), SourceError
         log::warn!(
             "The restored config database doesn't have the profiles {missing:?}. They stay until the server restarts, and their libraries stay on disk: create them again to keep using them."
         );
+        // Names from before new ones were checked. The other profiles don't matter here: a
+        // similar name may be the same folder, which has to stay then.
+        for name in &missing {
+            if let Err(e) = moosicbox_config::profile_name::check_profile_name(name, []) {
+                log::warn!(
+                    "'{name}' can't be created again: {e}. To keep using its library, stop the server, give the profile's folder '{}' a name that's allowed directly in the profiles folder, and create a profile with that name.",
+                    moosicbox_config::get_profile_dir_path(app_type, name)
+                        .unwrap_or_default()
+                        .display()
+                );
+            }
+        }
     }
 
     if !added.is_empty() {
