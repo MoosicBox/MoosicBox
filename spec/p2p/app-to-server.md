@@ -61,6 +61,21 @@ each is marked as passed on (`Forwarded`). A mark per listener can't be missed,
 while one per connection could be, for a request read after its connection
 ended.
 
+### Who can reach the server
+
+A server listens on the address it's set to, as for HTTP. It doesn't ask the
+router to open a port to the internet, which iroh does by default: whoever
+turns direct connections on for the home network would open the server to
+everyone, without being told. To be reached from outside, its owner has to
+forward the UDP port at the router. A later setting of its own, off by default
+and documented, may let the server ask the router itself.
+
+A device that is refused can still learn the server's own addresses, such as
+the ones on the home network. The two ends exchange them as soon as the link is
+encrypted, which is before the server looks at who it is.
+
+### Programs on the app's device
+
 Programs on the app's device can use the local address too, as they can use a
 server on the home network. They get no sign-in with it.
 
@@ -110,7 +125,8 @@ port, so whoever knows the server's address knows this one too.
    process of its own, and reaches it over the machine's network. So far a
    device must know the server's address, and be able to reach it: iroh's public
    relays and address lookup are off, since they would tell others about the
-   server.
+   server. It isn't asked for a port at the router either (see
+   [Who can reach the server](#who-can-reach-the-server)).
 3. **Pairing.** Exchanges the keys along with the tokens. The server stores the
    device's key, which replaces the environment variables, and signing out
    removes it and closes the device's link.

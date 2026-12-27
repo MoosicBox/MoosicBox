@@ -3,6 +3,8 @@
 //! It takes direct ways only. Relays, and looking up addresses by key, are iroh's public ones by
 //! default, which would tell others about the server, so both are off until there is a relay of
 //! our own.
+//!
+//! It doesn't ask the router to open a port to the internet either, which iroh does by default.
 
 use std::{io, net::SocketAddr, time::Duration};
 
@@ -32,7 +34,9 @@ pub async fn network(
     };
     let mut base = EndpointConfig::new(key);
     base.limits = limits;
-    let mut config = IrohConfig::new(base).with_relay(RelayMode::Disabled);
+    let mut config = IrohConfig::new(base)
+        .with_relay(RelayMode::Disabled)
+        .with_port_mapping(false);
     config.bind_addr = listen;
     let endpoint = IrohEndpoint::bind(&config).await?;
     Ok(P2pBackend::new(endpoint).with_limits(limits))
