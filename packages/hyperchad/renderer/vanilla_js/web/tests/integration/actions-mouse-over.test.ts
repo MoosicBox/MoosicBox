@@ -170,4 +170,38 @@ describe('actions-mouse-over', () => {
         hoverState = (window as unknown as Record<string, string>).__hoverState;
         expect(hoverState).toBe('reset');
     });
+
+    it('undoes the branch that hovering took', async () => {
+        const { triggerHandlers } = await import('../../src/core');
+        await import('../../src/actions');
+        await import('../../src/actions-mouse-over');
+
+        // As the renderer writes it
+        const style = (x: string) =>
+            `ctx.ar(\`ctx.rs([ctx.element],'${x}');\`);ctx.ss([ctx.element],'${x}','hidden');`;
+        const div = document.createElement('div');
+        div.style.visibility = 'visible';
+        div.setAttribute(
+            'v-onmouseover',
+            `if(ctx.element.title==='a'){${style('visibility')}}else{${style('overflow')}}ctx.gr(\`\`)`,
+        );
+        document.body.appendChild(div);
+        triggerHandlers('domLoad', {
+            initial: false,
+            navigation: false,
+            elements: [div],
+        });
+
+        for (const [title, name] of [
+            ['a', 'visibility'],
+            ['b', 'overflow'],
+        ]) {
+            div.title = title;
+            const before = div.style.cssText;
+            div.dispatchEvent(new MouseEvent('mouseenter'));
+            expect(div.style.getPropertyValue(name)).toBe('hidden');
+            div.dispatchEvent(new MouseEvent('mouseleave'));
+            expect(div.style.cssText).toBe(before);
+        }
+    });
 });

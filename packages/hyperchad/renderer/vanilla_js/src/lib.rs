@@ -50,7 +50,7 @@ use hyperchad_transformer::{
     actions::{
         ActionEffect, ActionTrigger, ActionType, ElementTarget, InputActionType, LogLevel,
         StyleAction, Target,
-        dsl::{BinaryOp, Expression, Literal, UnaryOp},
+        dsl::{BinaryOp, Block, Expression, Literal, MatchArm, Pattern, Statement, UnaryOp},
         logic::{Arithmetic, CalcValue, Condition, Value},
     },
     models::{LayoutDirection, Route, Visibility},
@@ -203,19 +203,13 @@ pub static SCRIPT_NAME_HASHED: std::sync::LazyLock<String> = std::sync::LazyLock
 /// Recursively translates hyperchad arithmetic operations (plus, minus, multiply, divide, min, max)
 /// into their JavaScript equivalents, handling operator precedence with grouping parentheses.
 fn arithmetic_to_js(value: &Arithmetic) -> String {
+    let binary = |a, op, b| format!("{}{op}{}", operand_to_js(a), operand_to_js(b));
+
     match value {
-        Arithmetic::Plus(a, b) => {
-            format!("{}+{}", value_to_js(a, false).0, value_to_js(b, false).0)
-        }
-        Arithmetic::Minus(a, b) => {
-            format!("{}-{}", value_to_js(a, false).0, value_to_js(b, false).0)
-        }
-        Arithmetic::Multiply(a, b) => {
-            format!("{}*{}", value_to_js(a, false).0, value_to_js(b, false).0)
-        }
-        Arithmetic::Divide(a, b) => {
-            format!("{}/{}", value_to_js(a, false).0, value_to_js(b, false).0)
-        }
+        Arithmetic::Plus(a, b) => binary(a, '+', b),
+        Arithmetic::Minus(a, b) => binary(a, '-', b),
+        Arithmetic::Multiply(a, b) => binary(a, '*', b),
+        Arithmetic::Divide(a, b) => binary(a, '/', b),
         Arithmetic::Min(a, b) => format!(
             "Math.min({},{})",
             value_to_js(a, false).0,
@@ -227,6 +221,33 @@ fn arithmetic_to_js(value: &Arithmetic) -> String {
             value_to_js(b, false).0
         ),
         Arithmetic::Grouping(x) => format!("({})", arithmetic_to_js(x)),
+    }
+}
+
+/// An operand of an arithmetic operation, in parentheses if it would be read
+/// another way without them.
+fn operand_to_js(value: &Value) -> String {
+    let js = value_to_js(value, false).0;
+    let ambiguous = match value {
+        Value::Arithmetic(x) => matches!(
+            **x,
+            Arithmetic::Plus(..)
+                | Arithmetic::Minus(..)
+                | Arithmetic::Multiply(..)
+                | Arithmetic::Divide(..)
+        ),
+        Value::Real(x) => x.is_sign_negative(),
+        _ => false,
+    };
+    if ambiguous { format!("({js})") } else { js }
+}
+
+/// A number as JS, which has other names than Rust for infinity.
+fn number_to_js(value: &impl ToString) -> String {
+    match value.to_string().as_str() {
+        "inf" => "Infinity".to_string(),
+        "-inf" => "-Infinity".to_string(),
+        x => x.to_string(),
     }
 }
 
@@ -249,7 +270,7 @@ fn calc_value_to_js(value: &CalcValue, serializable: bool) -> String {
                 "ctx.value".to_string()
             };
         }
-        CalcValue::Key { key } => return format!("'{key}'"),
+        CalcValue::Key { key } => return js_string(&key.to_string()),
         CalcValue::UiState { key } => {
             let value = format!("ctx.gus({})", js_string(key));
             return if serializable {
@@ -330,7 +351,7 @@ fn value_to_js(value: &Value, serializable: bool) -> (String, bool) {
     match value {
         Value::Calc(calc_value) => (calc_value_to_js(calc_value, serializable), true),
         Value::Arithmetic(arithmetic) => (arithmetic_to_js(arithmetic), true),
-        Value::Real(x) => (x.to_string(), true),
+        Value::Real(x) => (number_to_js(x), true),
         Value::Visibility(visibility) => (
             match visibility {
                 Visibility::Visible => "'visible'".to_string(),
@@ -346,7 +367,7 @@ fn value_to_js(value: &Value, serializable: bool) -> (String, bool) {
             },
             true,
         ),
-        Value::Key(key) => (format!("'{key}'"), true),
+        Value::Key(key) => (js_string(&key.to_string()), true),
         Value::String(x) => (
             if serializable {
                 format!("{{String:{}}}", js_string(x))
@@ -360,24 +381,11 @@ fn value_to_js(value: &Value, serializable: bool) -> (String, bool) {
 
 /// Converts an action effect to JavaScript code.
 ///
-/// Wraps the action conversion with effect modifiers like delays and throttling.
-/// Returns a tuple of (action code, optional reset code).
-fn action_effect_to_js(effect: &ActionEffect) -> (String, Option<String>) {
-    action_to_js(&effect.action, true)
-}
-
-/// Converts an action effect to a JavaScript attribute string.
-///
-/// Applies effect modifiers (delay, throttle) to the action. The result is the
-/// script itself: `write_attr` escapes it, and only there.
-fn action_effect_to_js_attr(effect: &ActionEffect) -> String {
-    let (action, reset) = action_effect_to_js(effect);
-
-    let reset = if let Some(delay) = effect.delay_off {
-        reset.map(|x| format!("ctx.delay(()=>{{{x}}},{delay});"))
-    } else {
-        reset
-    };
+/// Returns a tuple of (action code, optional reset code), as [`action_to_js`]
+/// does. The reset waits for the effect's own delay, or else for `delay_off`,
+/// the one of the effect around it.
+fn action_effect_to_js(effect: &ActionEffect, delay_off: Option<u64>) -> (String, Option<String>) {
+    let (action, reset) = action_to_js(&effect.action, true, effect.delay_off.or(delay_off));
 
     let action = if let Some(throttle) = effect.throttle {
         format!("ctx.throttle(()=>{{{action}}},{throttle});")
@@ -385,64 +393,191 @@ fn action_effect_to_js_attr(effect: &ActionEffect) -> String {
         action
     };
 
-    format!(
-        "{action}{}",
-        reset.map_or_else(String::new, |reset| js_template(&reset))
+    (action, reset)
+}
+
+/// Converts an action effect to a JavaScript attribute string.
+///
+/// The script runs the action, and its value is the script that undoes it. The
+/// result is the script itself: `write_attr` escapes it, and only there.
+fn action_effect_to_js_attr(effect: &ActionEffect) -> String {
+    let (action, reset) = action_effect_to_js(effect, None);
+
+    let reset = reset.map_or_else(String::new, |reset| {
+        let reset = js_template(&reset);
+        // What a branch adds is only known once it ran
+        if action.contains(ADD_RESET) {
+            format!("ctx.gr({reset})")
+        } else {
+            reset
+        }
+    });
+
+    format!("{action}{reset}")
+}
+
+/// The call that adds the reset of a branch that is taken.
+const ADD_RESET: &str = "ctx.ar(";
+
+/// Converts actions that run one after another, given each with its code.
+///
+/// Returns a tuple of (action code, optional reset code), as [`action_to_js`]
+/// does.
+fn sequence_to_js<'a>(
+    actions: impl Iterator<Item = (&'a ActionType, (String, Option<String>))>,
+) -> (String, Option<String>) {
+    let mut script = String::new();
+    let mut all_resets = String::new();
+    let mut has_reset = false;
+
+    for (action, (js, reset)) in actions {
+        if matches!(action, ActionType::Let { .. }) {
+            // The reset runs by itself, so it needs its variables again
+            all_resets.push_str(&js);
+        } else if let Some(reset) = reset {
+            has_reset = true;
+            all_resets.push_str(&reset);
+        }
+        script.push_str(&js);
+    }
+
+    (script, has_reset.then_some(all_resets))
+}
+
+fn effects_to_js(effects: &[ActionEffect], delay_off: Option<u64>) -> (String, Option<String>) {
+    sequence_to_js(
+        effects
+            .iter()
+            .map(|x| (&x.action, action_effect_to_js(x, delay_off))),
     )
+}
+
+/// The actions of a branch, which add their reset when they run.
+fn branch_to_js(effects: &[ActionEffect], delay_off: Option<u64>) -> (String, bool) {
+    let (script, reset) = effects_to_js(effects, delay_off);
+    let has_reset = reset.is_some();
+    let add_reset = reset
+        .filter(|reset| !reset.is_empty())
+        .map_or_else(String::new, |reset| {
+            format!("{ADD_RESET}{});", js_template(&reset))
+        });
+
+    (format!("{add_reset}{script}"), has_reset)
 }
 
 /// Converts an element target to JavaScript code.
 ///
 /// Translates hyperchad element selectors (by ID, class, self, etc.) into JavaScript
 /// expressions that return an array of matching DOM elements.
-///
-/// # Panics
-///
-/// Panics if the target is `ElementTarget::Id(_)`, which should be converted to
-/// `ElementTarget::ById` before calling this function. This is an internal invariant.
 fn element_target_to_js(target: &ElementTarget) -> String {
-    #[allow(clippy::match_wildcard_for_single_variants)]
+    let class_selector = |class: &Target| match class {
+        Target::Literal(class) => js_string(&format!(".{class}")),
+        Target::Ref(name) => format!("'.'+{}", variable_to_js(name)),
+    };
+
     match target {
-        ElementTarget::ById(id) => match id {
-            Target::Literal(id) => format!("[document.getElementById({})]", js_string(id)),
-            Target::Ref(js_var) => format!("[document.getElementById({js_var})]"),
-        },
-        ElementTarget::Selector(selector) => match selector {
-            Target::Literal(sel) => {
-                format!("Array.from(document.querySelectorAll({}))", js_string(sel))
-            }
-            Target::Ref(js_var) => {
-                format!("Array.from(document.querySelectorAll({js_var}))")
-            }
-        },
-        ElementTarget::Class(class) => match class {
-            Target::Literal(class) => {
-                format!(
-                    "Array.from(document.querySelectorAll({}))",
-                    js_string(&format!(".{class}"))
-                )
-            }
-            Target::Ref(js_var) => {
-                format!("Array.from(document.querySelectorAll({js_var}))")
-            }
-        },
-        ElementTarget::ChildClass(class) => match class {
-            Target::Literal(class) => {
-                format!(
-                    "Array.from(ctx.element.querySelectorAll({}))",
-                    js_string(&format!(".{class}"))
-                )
-            }
-            Target::Ref(js_var) => {
-                format!("Array.from(ctx.element.querySelectorAll({js_var}))")
-            }
-        },
+        ElementTarget::ById(id) => format!("[document.getElementById({})]", target_to_js(id)),
+        ElementTarget::Selector(selector) => format!(
+            "Array.from(document.querySelectorAll({}))",
+            target_to_js(selector)
+        ),
+        ElementTarget::Class(class) => format!(
+            "Array.from(document.querySelectorAll({}))",
+            class_selector(class)
+        ),
+        ElementTarget::ChildClass(class) => format!(
+            "Array.from(ctx.element.querySelectorAll({}))",
+            class_selector(class)
+        ),
         ElementTarget::SelfTarget => "[ctx.element]".to_string(),
         ElementTarget::LastChild => {
             "(ctx.element.children.length>0?[ctx.element.children[ctx.element.children.length-1]]:[])"
                 .to_string()
         }
-        ElementTarget::Id(_) => unreachable!(),
+        ElementTarget::Id(id) => {
+            log::warn!("The numeric ID {id} of an action isn't in the HTML, so it has no effect");
+            "[]".to_string()
+        }
+    }
+}
+
+fn target_to_js(target: &Target) -> String {
+    match target {
+        Target::Literal(value) => js_string(value),
+        Target::Ref(name) => variable_to_js(name),
+    }
+}
+
+/// Names that a variable can't have: those that JS reserves, and those that the
+/// scripts themselves use.
+const RESERVED_NAMES: &[&str] = &[
+    "Array",
+    "Infinity",
+    "Math",
+    "NaN",
+    "arguments",
+    "await",
+    "break",
+    "case",
+    "catch",
+    "class",
+    "const",
+    "console",
+    "continue",
+    "ctx",
+    "debugger",
+    "default",
+    "delete",
+    "do",
+    "document",
+    "else",
+    "enum",
+    "eval",
+    "export",
+    "extends",
+    "false",
+    "finally",
+    "for",
+    "function",
+    "if",
+    "implements",
+    "import",
+    "in",
+    "instanceof",
+    "interface",
+    "let",
+    "navigate",
+    "new",
+    "null",
+    "package",
+    "private",
+    "protected",
+    "public",
+    "return",
+    "static",
+    "super",
+    "switch",
+    "this",
+    "throw",
+    "triggerAction",
+    "true",
+    "try",
+    "typeof",
+    "undefined",
+    "var",
+    "void",
+    "while",
+    "with",
+    "yield",
+];
+
+/// The JS name of a variable.
+fn variable_to_js(name: &str) -> String {
+    let name = name.strip_prefix("r#").unwrap_or(name);
+    if RESERVED_NAMES.contains(&name) {
+        format!("{name}_")
+    } else {
+        name.to_string()
     }
 }
 
@@ -474,160 +609,230 @@ const fn unary_op_to_js(op: &UnaryOp) -> &'static str {
         UnaryOp::Not => "!",
         UnaryOp::Minus => "-",
         UnaryOp::Plus => "+",
-        UnaryOp::Ref => "&",
+        // JS has no references to values
+        UnaryOp::Ref => "",
     }
 }
 
-/// Converts a hyperchad expression to JavaScript code.
+/// Converts a hyperchad expression to a JavaScript expression.
 ///
 /// Recursively translates hyperchad DSL expressions (literals, variables, function calls,
-/// operators, etc.) into their JavaScript equivalents for runtime evaluation.
-///
-/// # Panics
-///
-/// Panics if the expression contains:
-/// * `Expression::ElementRef` with an expression type other than `Literal::String` or `Variable`
-/// * `Expression::Match` - match expressions are not yet implemented
-/// * `Expression::Block` - block expressions are not yet implemented
-/// * `Expression::Array` - array expressions are not yet implemented
-/// * `Expression::Tuple` - tuple expressions are not yet implemented
-/// * `Expression::Closure` - closure expressions are not yet implemented
-#[allow(clippy::too_many_lines)]
+/// operators, etc.) into their JavaScript equivalents for runtime evaluation. `RawRust`
+/// is taken to be JavaScript already.
 fn expression_to_js(expr: &Expression) -> String {
+    let list = |values: &[Expression]| {
+        values
+            .iter()
+            .map(expression_to_js)
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+
     match expr {
-        Expression::Literal(lit) => match lit {
-            Literal::String(s) => js_string(s),
-            Literal::Integer(i) => format!("{i}"),
-            Literal::Float(f) => format!("{f}"),
-            Literal::Bool(b) => format!("{b}"),
-            Literal::Unit => "null".to_string(),
+        Expression::Literal(x) => literal_to_js(x),
+        Expression::Variable(name) => match name.as_str() {
+            "event_value" => "ctx.value".to_string(),
+            "self" => "ctx.element".to_string(),
+            name => name.rsplit_once("::").map_or_else(
+                || variable_to_js(name),
+                |(enum_name, variant)| variant_to_js(enum_name, variant),
+            ),
         },
-        Expression::Variable(name) => name.clone(),
-        Expression::ElementRef(element_ref) => match &**element_ref {
-            Expression::Literal(Literal::String(selector)) => {
-                format!("document.querySelector({})", js_string(selector))
-            }
-            Expression::Variable(selector) => {
-                let selector = selector.clone();
-                format!("document.querySelector({selector})")
-            }
-            _ => unimplemented!(),
-        },
-        Expression::ElementByIdRef(element_ref) => match &**element_ref {
-            Expression::Literal(Literal::String(id)) => {
-                format!("document.getElementById({})", js_string(id))
-            }
-            Expression::Variable(id) => {
-                let id = id.clone();
-                format!("document.getElementById({id})")
-            }
-            _ => unimplemented!(),
-        },
-        Expression::Call { function, args } => {
-            let args = args.iter().map(expression_to_js).collect::<Vec<_>>();
-            format!("{function}({})", args.join(","))
+        Expression::ElementRef(selector) => {
+            format!("document.querySelector({})", expression_to_js(selector))
         }
+        Expression::ElementByIdRef(id) => {
+            format!("document.getElementById({})", expression_to_js(id))
+        }
+        Expression::Call { function, args } => format!("{function}({})", list(args)),
         Expression::MethodCall {
             receiver,
             method,
             args,
-        } => {
-            let receiver = expression_to_js(receiver);
-            let args = args.iter().map(expression_to_js).collect::<Vec<_>>();
-            format!("{receiver}.{method}({})", args.join(","))
-        }
-        Expression::Field { object, field } => {
-            let object = expression_to_js(object);
-            format!("{object}.{field}")
-        }
-        Expression::Binary { left, op, right } => {
-            let left = expression_to_js(left);
-            let right = expression_to_js(right);
-            let op = binary_op_to_js(op);
-            format!("({left} {op} {right})")
-        }
+        } => format!("{}.{method}({})", object_to_js(receiver), list(args)),
+        Expression::Field { object, field } => format!("{}.{field}", object_to_js(object)),
+        Expression::Binary { left, op, right } => format!(
+            "({} {} {})",
+            expression_to_js(left),
+            binary_op_to_js(op),
+            expression_to_js(right)
+        ),
         Expression::Unary { op, expr } => {
-            let expr = expression_to_js(expr);
-            let op = unary_op_to_js(op);
-            format!("({op} {expr})")
+            format!("({} {})", unary_op_to_js(op), expression_to_js(expr))
         }
         Expression::If {
             condition,
             then_branch,
             else_branch,
-        } => {
-            let condition = expression_to_js(condition);
-            let then_branch = expression_to_js(then_branch);
-            let else_branch = else_branch
+        } => format!(
+            "({}?{}:{})",
+            expression_to_js(condition),
+            expression_to_js(then_branch),
+            else_branch
                 .as_ref()
-                .map(|else_branch| expression_to_js(else_branch));
-            format!(
-                "if({condition}){{{then_branch}}}{else_branch}",
-                else_branch = else_branch
-                    .map(|x| format!("else {{{x}}}"))
-                    .as_deref()
-                    .unwrap_or("")
-            )
+                .map_or_else(|| "null".to_string(), |x| expression_to_js(x))
+        ),
+        Expression::Match { expr, arms } => match_to_js(expr, arms),
+        Expression::Block(block) => {
+            let mut statements = block.statements.iter().map(statement_to_js);
+            // The last expression is the value of the block
+            let value = if let Some(Statement::Expression(value)) = block.statements.last() {
+                statements.next_back();
+                expression_to_js(value)
+            } else {
+                "null".to_string()
+            };
+            let statements = statements.collect::<String>();
+            format!("(()=>{{{statements}return {value};}})()")
         }
-        Expression::Match { .. } => {
-            unimplemented!("match expression")
-        }
-        Expression::Block(..) => {
-            unimplemented!("block expression")
-        }
-        Expression::Array(..) => {
-            unimplemented!("array expression")
-        }
-        Expression::Tuple(..) => {
-            unimplemented!("tuple expression")
-        }
+        Expression::Array(values) | Expression::Tuple(values) => format!("[{}]", list(values)),
         Expression::Range {
             start,
             end,
             inclusive,
         } => {
-            let start = start
-                .as_ref()
-                .map_or_else(|| "0".to_string(), |start| expression_to_js(start));
-
-            let end = end
-                .as_ref()
-                .map_or_else(|| "0".to_string(), |end| expression_to_js(end));
-
-            format!(
-                "ctx.range({start},{end},{inclusive})",
-                start = start,
-                end = end,
-                inclusive = if *inclusive { "true" } else { "false" }
-            )
+            let bound = |x: &Option<Box<Expression>>| {
+                x.as_ref()
+                    .map_or_else(|| "0".to_string(), |x| expression_to_js(x))
+            };
+            format!("ctx.range({},{},{inclusive})", bound(start), bound(end))
         }
-        Expression::Closure { .. } => {
-            unimplemented!("closure expression")
+        Expression::Closure { params, body } => {
+            let params = params
+                .iter()
+                .map(|x| variable_to_js(x))
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("(({params})=>({}))", expression_to_js(body))
         }
-        Expression::Grouping(x) => {
-            format!("({})", expression_to_js(x))
-        }
+        Expression::Grouping(x) => format!("({})", expression_to_js(x)),
         Expression::RawRust(code) => code.clone(),
     }
 }
 
-/// Converts a hyperchad action to JavaScript code.
-///
-/// Translates action types (style changes, navigation, logging, etc.) into JavaScript code
-/// that can be executed in response to user interactions. Returns a tuple of (action code,
-/// optional reset code) where reset code can be used to undo the action.
+/// An expression to read a member of. `1.max` isn't one in JS.
+fn object_to_js(object: &Expression) -> String {
+    let js = expression_to_js(object);
+    if matches!(
+        object,
+        Expression::Literal(Literal::Integer(_) | Literal::Float(_))
+    ) {
+        format!("({js})")
+    } else {
+        js
+    }
+}
+
+fn literal_to_js(literal: &Literal) -> String {
+    match literal {
+        Literal::String(x) => js_string(x),
+        Literal::Integer(x) => x.to_string(),
+        Literal::Float(x) => number_to_js(x),
+        Literal::Bool(x) => x.to_string(),
+        Literal::Unit => "null".to_string(),
+    }
+}
+
+/// The value of an enum variant: what the style has for a `Visibility`, and
+/// what the variant is serialized as for any other.
+fn variant_to_js(enum_name: &str, variant: &str) -> String {
+    match (enum_name.rsplit("::").next(), variant) {
+        (Some("Visibility"), "Visible") => "'visible'".to_string(),
+        (Some("Visibility"), "Hidden") => "'hidden'".to_string(),
+        _ => js_string(variant),
+    }
+}
+
+/// Converts a match to an expression, which is `null` if no arm matches.
+fn match_to_js(expr: &Expression, arms: &[MatchArm]) -> String {
+    use std::fmt::Write as _;
+
+    let mut js = String::new();
+    for MatchArm { pattern, body } in arms {
+        let body = expression_to_js(body);
+        let _ = match pattern {
+            Pattern::Literal(literal) => {
+                write!(js, "if($m==={}){{return {body};}}", literal_to_js(literal))
+            }
+            Pattern::Variable(name) => {
+                write!(js, "return (({})=>{body})($m);", variable_to_js(name))
+            }
+            Pattern::Wildcard => write!(js, "return {body};"),
+            Pattern::Variant {
+                enum_name,
+                variant,
+                fields,
+            } if fields.is_empty() => write!(
+                js,
+                "if($m==={}){{return {body};}}",
+                variant_to_js(enum_name, variant)
+            ),
+            // No value in the browser has fields to match
+            Pattern::Variant { .. } => Ok(()),
+        };
+    }
+    format!("(($m)=>{{{js}return null;}})({})", expression_to_js(expr))
+}
+
+/// Converts a statement of a block to JavaScript code.
+fn statement_to_js(statement: &Statement) -> String {
+    let block = |block: &Block| {
+        block
+            .statements
+            .iter()
+            .map(statement_to_js)
+            .collect::<String>()
+    };
+
+    match statement {
+        Statement::Expression(expr) => format!("{};", expression_to_js(expr)),
+        Statement::Let { name, value } => let_to_js(name, value),
+        Statement::If {
+            condition,
+            then_block,
+            else_block,
+        } => format!(
+            "if({}){{{}}}else{{{}}}",
+            expression_to_js(condition),
+            block(then_block),
+            else_block.as_ref().map_or_else(String::new, block)
+        ),
+        Statement::Match { expr, arms } => format!("{};", match_to_js(expr, arms)),
+        Statement::For {
+            pattern,
+            iter,
+            body,
+        } => format!(
+            "for(var {} of {}){{{}}}",
+            variable_to_js(pattern),
+            expression_to_js(iter),
+            block(body)
+        ),
+        Statement::While { condition, body } => {
+            format!("while({}){{{}}}", expression_to_js(condition), block(body))
+        }
+        Statement::Block(x) => format!("{{{}}}", block(x)),
+    }
+}
+
+/// Declares a variable. Unlike `let`, `var` allows to declare it again.
+fn let_to_js(name: &str, value: &Expression) -> String {
+    format!(
+        "var {}={};",
+        variable_to_js(name),
+        bound_element_id(value).unwrap_or_else(|| expression_to_js(value))
+    )
+}
+
 /// The ID a `let` binds for an element reference (`element_by_id("id")` or
 /// `element("#id")`). Methods on the variable target it by reference
 /// (`Target::Ref`), which looks the ID up, as the shared action handler does.
 fn bound_element_id(value: &Expression) -> Option<String> {
     match value {
-        Expression::ElementByIdRef(id) => match &**id {
-            Expression::Literal(Literal::String(id)) => Some(id.clone()),
-            _ => None,
-        },
+        Expression::ElementByIdRef(id) => Some(expression_to_js(id)),
         Expression::ElementRef(selector) => match &**selector {
             Expression::Literal(Literal::String(selector)) => {
-                selector.strip_prefix('#').map(ToOwned::to_owned)
+                selector.strip_prefix('#').map(js_string)
             }
             _ => None,
         },
@@ -636,9 +841,6 @@ fn bound_element_id(value: &Expression) -> Option<String> {
 }
 
 /// `value` as a single-quoted JS string literal.
-///
-/// It has no backtick, `$` or `%` of its own, so it stays the same when the
-/// client percent-decodes the attribute it's in.
 fn js_string(value: &str) -> String {
     let mut literal = String::with_capacity(value.len() + 2);
     literal.push('\'');
@@ -651,7 +853,8 @@ fn js_string(value: &str) -> String {
             '<' => literal.push_str("\\x3c"),
             '`' => literal.push_str("\\x60"),
             '$' => literal.push_str("\\x24"),
-            '%' => literal.push_str("\\x25"),
+            // The HTML parser doesn't keep it
+            '\0' => literal.push_str("\\x00"),
             c => literal.push(c),
         }
     }
@@ -668,28 +871,33 @@ fn js_template(script: &str) -> String {
     format!("`{script}`")
 }
 
-/// The JS or JSON `action` of an app, with each `%` in its double-quoted
-/// strings escaped, since the client percent-decodes the attribute it's in.
+/// The JSON of an app's action. A bare name, as in `custom("Play")`, is text.
 fn custom_action_to_js(action: &str) -> String {
-    let mut js = String::with_capacity(action.len());
-    let mut in_string = false;
-    let mut escaped = false;
-    for c in action.chars() {
-        if c == '%' && in_string {
-            js.push_str(if escaped { "u0025" } else { "\\u0025" });
-        } else {
-            js.push(c);
-        }
-        if c == '"' && !escaped {
-            in_string = !in_string;
-        }
-        escaped = in_string && c == '\\' && !escaped;
+    let is_name = action.starts_with(|c: char| c.is_ascii_alphabetic())
+        && action
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !matches!(action, "true" | "false" | "null");
+    if is_name {
+        js_string(action)
+    } else {
+        action.to_string()
     }
-    js
 }
 
+/// Converts a hyperchad action to JavaScript code.
+///
+/// Translates action types (style changes, navigation, logging, etc.) into JavaScript code
+/// that can be executed in response to user interactions. Returns a tuple of (action code,
+/// optional reset code) where reset code can be used to undo the action, after `delay_off`
+/// milliseconds if given. It's empty if only branches of the action have something to undo,
+/// which they add themselves.
 #[allow(clippy::too_many_lines)]
-fn action_to_js(action: &ActionType, trigger_action: bool) -> (String, Option<String>) {
+fn action_to_js(
+    action: &ActionType,
+    trigger_action: bool,
+    delay_off: Option<u64>,
+) -> (String, Option<String>) {
     match action {
         ActionType::NoOp => (String::new(), None),
         ActionType::UiState { key, action } => (
@@ -706,14 +914,7 @@ fn action_to_js(action: &ActionType, trigger_action: bool) -> (String, Option<St
             },
             None,
         ),
-        ActionType::Let { name, value } => (
-            format!(
-                "let {name}={};",
-                bound_element_id(value)
-                    .map_or_else(|| expression_to_js(value), |id| js_string(&id))
-            ),
-            None,
-        ),
+        ActionType::Let { name, value } => (let_to_js(name, value), None),
         ActionType::Input(action) => match action {
             InputActionType::Select { target } => {
                 let target = element_target_to_js(target);
@@ -726,6 +927,13 @@ fn action_to_js(action: &ActionType, trigger_action: bool) -> (String, Option<St
         },
         ActionType::Style { target, action } => {
             let target = element_target_to_js(target);
+            let reset = |name| {
+                let reset = format!("ctx.rs({target},'{name}');");
+                Some(match delay_off {
+                    Some(delay) => format!("ctx.delay(()=>{{{reset}}},{delay});"),
+                    None => reset,
+                })
+            };
 
             match action {
                 StyleAction::SetVisibility(visibility) => (
@@ -736,7 +944,7 @@ fn action_to_js(action: &ActionType, trigger_action: bool) -> (String, Option<St
                             Visibility::Hidden => "'hidden'",
                         },
                     ),
-                    Some(format!("ctx.rs({target},'visibility');")),
+                    reset("visibility"),
                 ),
                 StyleAction::SetFocus(focus) => (
                     format!(
@@ -751,66 +959,29 @@ fn action_to_js(action: &ActionType, trigger_action: bool) -> (String, Option<St
                     } else {
                         format!("ctx.ss({target},'display','none');")
                     },
-                    Some(format!("ctx.rs({target},'display');")),
+                    reset("display"),
                 ),
                 StyleAction::SetBackground(background) => (
                     format!(
                         "ctx.ss({target},'background',{});",
                         background
                             .as_ref()
-                            .map_or_else(|| "null".to_string(), |color| format!("'{color}'"))
+                            .map_or_else(|| "null".to_string(), |color| js_string(color))
                     ),
-                    Some(format!("ctx.rs({target},'background');")),
+                    reset("background"),
                 ),
             }
         }
-        ActionType::Multi(vec) => {
-            let actions = vec
+        ActionType::Multi(actions) => sequence_to_js(
+            actions
                 .iter()
-                .map(|x| action_to_js(x, true))
-                .collect::<Vec<_>>();
-            let all_actions = actions
-                .iter()
-                .map(|(action, _)| action.as_str())
-                .collect::<String>();
-            let all_reset = actions
-                .iter()
-                .filter_map(|(_, reset)| reset.as_ref().map(String::as_str))
-                .collect::<String>();
-
-            (
-                all_actions,
-                if all_reset.is_empty() {
-                    None
-                } else {
-                    Some(all_reset)
-                },
-            )
-        }
-        ActionType::MultiEffect(vec) => {
-            let effects = vec.iter().map(action_effect_to_js).collect::<Vec<_>>();
-            let all_effects = effects
-                .iter()
-                .map(|(effect, _)| effect.as_str())
-                .collect::<String>();
-            let all_reset = effects
-                .iter()
-                .filter_map(|(_, reset)| reset.as_ref().map(String::as_str))
-                .collect::<String>();
-
-            (
-                all_effects,
-                if all_reset.is_empty() {
-                    None
-                } else {
-                    Some(all_reset)
-                },
-            )
-        }
+                .map(|x| (x, action_to_js(x, true, delay_off))),
+        ),
+        ActionType::MultiEffect(effects) => effects_to_js(effects, delay_off),
         ActionType::Event {
             name: _name,
             action,
-        } => action_to_js(action, true),
+        } => action_to_js(action, true, delay_off),
         ActionType::Logic(logic) => {
             let expr = match &logic.condition {
                 Condition::Eq(a, b) => {
@@ -820,49 +991,16 @@ fn action_to_js(action: &ActionType, trigger_action: bool) -> (String, Option<St
                 }
                 Condition::Bool(b) => format!("{b}"),
             };
-            let if_true = logic
-                .actions
-                .iter()
-                .map(action_effect_to_js)
-                .collect::<Vec<_>>();
-
-            let true_reset = if_true
-                .iter()
-                .filter_map(|(_, reset)| reset.as_ref().map(String::as_str))
-                .collect::<String>();
-
-            let if_true = if_true
-                .iter()
-                .map(|(action, _)| action.as_str())
-                .collect::<String>();
-
-            let if_false = logic
-                .else_actions
-                .iter()
-                .map(action_effect_to_js)
-                .collect::<Vec<_>>();
-
-            let false_reset = if_false
-                .iter()
-                .filter_map(|(_, reset)| reset.as_ref().map(String::as_str))
-                .collect::<String>();
-
-            let if_false = if_false
-                .iter()
-                .map(|(action, _)| action.as_str())
-                .collect::<String>();
+            let (if_true, true_reset) = branch_to_js(&logic.actions, delay_off);
+            let (if_false, false_reset) = branch_to_js(&logic.else_actions, delay_off);
 
             (
                 format!("if({expr}){{{if_true}}}else{{{if_false}}}"),
-                if true_reset.is_empty() && false_reset.is_empty() {
-                    None
-                } else {
-                    Some(String::new())
-                },
+                (true_reset || false_reset).then(String::new),
             )
         }
         ActionType::Parameterized { action, value } => {
-            let (action, reset) = action_to_js(action, false);
+            let (action, reset) = action_to_js(action, false, delay_off);
 
             let action = action
                 .strip_prefix("{action:")
@@ -1455,7 +1593,7 @@ mod tests {
             let inner = Arithmetic::Plus(Value::Real(1.0), Value::Real(2.0));
             let arithmetic =
                 Arithmetic::Multiply(Value::Arithmetic(Box::new(inner)), Value::Real(3.0));
-            assert_eq!(arithmetic_to_js(&arithmetic), "1+2*3");
+            assert_eq!(arithmetic_to_js(&arithmetic), "(1+2)*3");
         }
 
         #[test_log::test]
@@ -1771,7 +1909,7 @@ mod tests {
             let target = ElementTarget::Class(Target::Ref("myRef".to_string()));
             assert_eq!(
                 element_target_to_js(&target),
-                "Array.from(document.querySelectorAll(myRef))"
+                "Array.from(document.querySelectorAll('.'+myRef))"
             );
         }
 
@@ -1789,7 +1927,7 @@ mod tests {
             let target = ElementTarget::ChildClass(Target::Ref("childRef".to_string()));
             assert_eq!(
                 element_target_to_js(&target),
-                "Array.from(ctx.element.querySelectorAll(childRef))"
+                "Array.from(ctx.element.querySelectorAll('.'+childRef))"
             );
         }
 
@@ -1935,7 +2073,7 @@ mod tests {
 
         #[test_log::test]
         fn test_unary_op_ref() {
-            assert_eq!(unary_op_to_js(&UnaryOp::Ref), "&");
+            assert_eq!(unary_op_to_js(&UnaryOp::Ref), "");
         }
     }
 
@@ -2071,7 +2209,7 @@ mod tests {
                 then_branch: Box::new(Expression::Literal(Literal::Integer(1))),
                 else_branch: Some(Box::new(Expression::Literal(Literal::Integer(0)))),
             };
-            assert_eq!(expression_to_js(&expr), "if(condition){1}else {0}");
+            assert_eq!(expression_to_js(&expr), "(condition?1:0)");
         }
 
         #[test_log::test]
@@ -2081,7 +2219,7 @@ mod tests {
                 then_branch: Box::new(Expression::Literal(Literal::Integer(1))),
                 else_branch: None,
             };
-            assert_eq!(expression_to_js(&expr), "if(condition){1}");
+            assert_eq!(expression_to_js(&expr), "(condition?1:null)");
         }
 
         #[test_log::test]
@@ -2152,11 +2290,11 @@ mod tests {
         #[test_log::test]
         fn test_expression_method_call_no_args() {
             let expr = Expression::MethodCall {
-                receiver: Box::new(Expression::Variable("document".to_string())),
+                receiver: Box::new(Expression::Variable("dialog".to_string())),
                 method: "close".to_string(),
                 args: vec![],
             };
-            assert_eq!(expression_to_js(&expr), "document.close()");
+            assert_eq!(expression_to_js(&expr), "dialog.close()");
         }
 
         #[test_log::test]
@@ -2210,7 +2348,7 @@ mod tests {
         #[test_log::test]
         fn test_action_noop() {
             let action = ActionType::NoOp;
-            let (result, reset) = action_to_js(&action, true);
+            let (result, reset) = action_to_js(&action, true, None);
             assert_eq!(result, "");
             assert_eq!(reset, None);
         }
@@ -2221,8 +2359,8 @@ mod tests {
                 name: "x".to_string(),
                 value: Expression::Literal(Literal::Integer(42)),
             };
-            let (result, reset) = action_to_js(&action, true);
-            assert_eq!(result, "let x=42;");
+            let (result, reset) = action_to_js(&action, true, None);
+            assert_eq!(result, "var x=42;");
             assert_eq!(reset, None);
         }
 
@@ -2240,15 +2378,15 @@ mod tests {
                     name: "dialog".to_string(),
                     value,
                 };
-                let (result, _) = action_to_js(&action, true);
-                assert_eq!(result, "let dialog='dialog';");
+                let (result, _) = action_to_js(&action, true, None);
+                assert_eq!(result, "var dialog='dialog';");
             }
         }
 
         #[test_log::test]
         fn test_action_input_scroll_into_view() {
             let action = ActionType::scroll_into_view_by_id(Target::Literal("now".to_string()));
-            let (result, reset) = action_to_js(&action, true);
+            let (result, reset) = action_to_js(&action, true, None);
             assert_eq!(
                 result,
                 "ctx.cf([document.getElementById('now')],'scrollIntoView');"
@@ -2261,7 +2399,7 @@ mod tests {
             let action = ActionType::Input(InputActionType::Select {
                 target: ElementTarget::ById(Target::Literal("myInput".to_string())),
             });
-            let (result, reset) = action_to_js(&action, true);
+            let (result, reset) = action_to_js(&action, true, None);
             assert_eq!(
                 result,
                 "ctx.cf([document.getElementById('myInput')],'select');"
@@ -2275,7 +2413,7 @@ mod tests {
                 target: ElementTarget::ById(Target::Literal("elem".to_string())),
                 action: StyleAction::SetVisibility(Visibility::Visible),
             };
-            let (result, reset) = action_to_js(&action, true);
+            let (result, reset) = action_to_js(&action, true, None);
             assert_eq!(
                 result,
                 "ctx.ss([document.getElementById('elem')],'visibility','visible');"
@@ -2292,7 +2430,7 @@ mod tests {
                 target: ElementTarget::ById(Target::Literal("elem".to_string())),
                 action: StyleAction::SetVisibility(Visibility::Hidden),
             };
-            let (result, reset) = action_to_js(&action, true);
+            let (result, reset) = action_to_js(&action, true, None);
             assert_eq!(
                 result,
                 "ctx.ss([document.getElementById('elem')],'visibility','hidden');"
@@ -2309,7 +2447,7 @@ mod tests {
                 target: ElementTarget::ById(Target::Literal("elem".to_string())),
                 action: StyleAction::SetFocus(true),
             };
-            let (result, reset) = action_to_js(&action, true);
+            let (result, reset) = action_to_js(&action, true, None);
             assert_eq!(result, "ctx.cf([document.getElementById('elem')],'focus');");
             assert_eq!(reset, None);
         }
@@ -2320,20 +2458,22 @@ mod tests {
                 target: ElementTarget::ById(Target::Literal("elem".to_string())),
                 action: StyleAction::SetFocus(false),
             };
-            let (result, reset) = action_to_js(&action, true);
+            let (result, reset) = action_to_js(&action, true, None);
             assert_eq!(result, "ctx.cf([document.getElementById('elem')],'blur');");
             assert_eq!(reset, None);
         }
 
         #[test_log::test]
         fn ui_state_actions_and_reads_call_the_page_store() {
-            let (set, reset) = action_to_js(&ActionType::set_ui_state("sidebar", "it's"), true);
+            let (set, reset) =
+                action_to_js(&ActionType::set_ui_state("sidebar", "it's"), true, None);
             assert_eq!(set, "ctx.us('sidebar','it\\'s');");
             assert_eq!(reset, None);
 
             let (toggle, _) = action_to_js(
                 &ActionType::toggle_ui_state("sidebar", "expanded", "collapsed"),
                 true,
+                None,
             );
             assert_eq!(toggle, "ctx.ust('sidebar','expanded','collapsed');");
 
@@ -2347,7 +2487,7 @@ mod tests {
                 target: ElementTarget::ById(Target::Literal("elem".to_string())),
                 action: StyleAction::SetDisplay(true),
             };
-            let (result, reset) = action_to_js(&action, true);
+            let (result, reset) = action_to_js(&action, true, None);
             assert_eq!(
                 result,
                 "ctx.ss([document.getElementById('elem')],'display',null);"
@@ -2364,7 +2504,7 @@ mod tests {
                 target: ElementTarget::ById(Target::Literal("elem".to_string())),
                 action: StyleAction::SetDisplay(false),
             };
-            let (result, reset) = action_to_js(&action, true);
+            let (result, reset) = action_to_js(&action, true, None);
             assert_eq!(
                 result,
                 "ctx.ss([document.getElementById('elem')],'display','none');"
@@ -2381,7 +2521,7 @@ mod tests {
                 target: ElementTarget::ById(Target::Literal("elem".to_string())),
                 action: StyleAction::SetBackground(Some("red".to_string())),
             };
-            let (result, reset) = action_to_js(&action, true);
+            let (result, reset) = action_to_js(&action, true, None);
             assert_eq!(
                 result,
                 "ctx.ss([document.getElementById('elem')],'background','red');"
@@ -2398,7 +2538,7 @@ mod tests {
                 target: ElementTarget::ById(Target::Literal("elem".to_string())),
                 action: StyleAction::SetBackground(None),
             };
-            let (result, reset) = action_to_js(&action, true);
+            let (result, reset) = action_to_js(&action, true, None);
             assert_eq!(
                 result,
                 "ctx.ss([document.getElementById('elem')],'background',null);"
@@ -2415,7 +2555,7 @@ mod tests {
                 message: "Error occurred".to_string(),
                 level: LogLevel::Error,
             };
-            let (result, reset) = action_to_js(&action, true);
+            let (result, reset) = action_to_js(&action, true, None);
             assert_eq!(result, "console.error('Error occurred');");
             assert_eq!(reset, None);
         }
@@ -2426,7 +2566,7 @@ mod tests {
                 message: "Warning".to_string(),
                 level: LogLevel::Warn,
             };
-            let (result, reset) = action_to_js(&action, true);
+            let (result, reset) = action_to_js(&action, true, None);
             assert_eq!(result, "console.warn('Warning');");
             assert_eq!(reset, None);
         }
@@ -2437,7 +2577,7 @@ mod tests {
                 message: "Info".to_string(),
                 level: LogLevel::Info,
             };
-            let (result, reset) = action_to_js(&action, true);
+            let (result, reset) = action_to_js(&action, true, None);
             assert_eq!(result, "console.log('Info');");
             assert_eq!(reset, None);
         }
@@ -2448,7 +2588,7 @@ mod tests {
                 message: "Debug".to_string(),
                 level: LogLevel::Debug,
             };
-            let (result, reset) = action_to_js(&action, true);
+            let (result, reset) = action_to_js(&action, true, None);
             assert_eq!(result, "console.debug('Debug');");
             assert_eq!(reset, None);
         }
@@ -2459,7 +2599,7 @@ mod tests {
                 message: "Trace".to_string(),
                 level: LogLevel::Trace,
             };
-            let (result, reset) = action_to_js(&action, true);
+            let (result, reset) = action_to_js(&action, true, None);
             assert_eq!(result, "console.trace('Trace');");
             assert_eq!(reset, None);
         }
@@ -2470,7 +2610,7 @@ mod tests {
                 message: "Message with \"quotes\"".to_string(),
                 level: LogLevel::Info,
             };
-            let (result, _) = action_to_js(&action, true);
+            let (result, _) = action_to_js(&action, true, None);
             assert_eq!(result, "console.log('Message with \"quotes\"');");
         }
 
@@ -2479,7 +2619,7 @@ mod tests {
             let action = ActionType::Navigate {
                 url: "/home".to_string(),
             };
-            let (result, reset) = action_to_js(&action, true);
+            let (result, reset) = action_to_js(&action, true, None);
             assert_eq!(result, "navigate('/home');");
             assert_eq!(reset, None);
         }
@@ -2487,7 +2627,7 @@ mod tests {
         #[test_log::test]
         fn test_action_multi_empty() {
             let action = ActionType::Multi(vec![]);
-            let (result, reset) = action_to_js(&action, true);
+            let (result, reset) = action_to_js(&action, true, None);
             assert_eq!(result, "");
             assert_eq!(reset, None);
         }
@@ -2498,7 +2638,7 @@ mod tests {
                 message: "test".to_string(),
                 level: LogLevel::Info,
             }]);
-            let (result, reset) = action_to_js(&action, true);
+            let (result, reset) = action_to_js(&action, true, None);
             assert_eq!(result, "console.log('test');");
             assert_eq!(reset, None);
         }
@@ -2515,7 +2655,7 @@ mod tests {
                     level: LogLevel::Info,
                 },
             ]);
-            let (result, reset) = action_to_js(&action, true);
+            let (result, reset) = action_to_js(&action, true, None);
             assert_eq!(result, "console.log('first');console.log('second');");
             assert_eq!(reset, None);
         }
@@ -2535,7 +2675,7 @@ mod tests {
                 }],
                 else_actions: vec![],
             });
-            let (result, _) = action_to_js(&action, true);
+            let (result, _) = action_to_js(&action, true, None);
             assert!(result.contains("if(5===5)"));
             assert!(result.contains("console.log('equal');"));
         }
@@ -2563,7 +2703,7 @@ mod tests {
                     unique: None,
                 }],
             });
-            let (result, _) = action_to_js(&action, true);
+            let (result, _) = action_to_js(&action, true, None);
             assert!(result.contains("if(true)"));
             assert!(result.contains("console.log('true');"));
             assert!(result.contains("else"));
@@ -2575,7 +2715,7 @@ mod tests {
             let action = ActionType::Custom {
                 action: "customAction()".to_string(),
             };
-            let (result, reset) = action_to_js(&action, true);
+            let (result, reset) = action_to_js(&action, true, None);
             assert_eq!(result, "triggerAction({action:customAction()});");
             assert_eq!(reset, None);
         }
@@ -2585,7 +2725,7 @@ mod tests {
             let action = ActionType::Custom {
                 action: "customAction()".to_string(),
             };
-            let (result, reset) = action_to_js(&action, false);
+            let (result, reset) = action_to_js(&action, false, None);
             assert_eq!(result, "{action:customAction()}");
             assert_eq!(reset, None);
         }
@@ -2595,7 +2735,7 @@ mod tests {
             let action = ActionType::Custom {
                 action: "'increment'".to_string(),
             };
-            let (result, reset) = action_to_js(&action, true);
+            let (result, reset) = action_to_js(&action, true, None);
             assert_eq!(result, "triggerAction({action:'increment'});");
             assert_eq!(reset, None);
         }
@@ -2610,7 +2750,7 @@ mod tests {
                 name: "myEvent".to_string(),
                 action: Box::new(inner_action),
             };
-            let (result, reset) = action_to_js(&action, true);
+            let (result, reset) = action_to_js(&action, true, None);
             assert_eq!(result, "console.log('event triggered');");
             assert_eq!(reset, None);
         }
@@ -2618,7 +2758,7 @@ mod tests {
         #[test_log::test]
         fn test_action_multi_effect_empty() {
             let action = ActionType::MultiEffect(vec![]);
-            let (result, reset) = action_to_js(&action, true);
+            let (result, reset) = action_to_js(&action, true, None);
             assert_eq!(result, "");
             assert_eq!(reset, None);
         }
@@ -2634,7 +2774,7 @@ mod tests {
                 delay_off: None,
                 unique: None,
             }]);
-            let (result, reset) = action_to_js(&action, true);
+            let (result, reset) = action_to_js(&action, true, None);
             assert_eq!(result, "console.log('test');");
             assert_eq!(reset, None);
         }
@@ -2650,7 +2790,7 @@ mod tests {
                 delay_off: None,
                 unique: None,
             }]);
-            let (result, reset) = action_to_js(&action, true);
+            let (result, reset) = action_to_js(&action, true, None);
             assert_eq!(result, "ctx.ss([ctx.element],'visibility','hidden');");
             assert!(reset.is_some());
             assert!(
@@ -2672,7 +2812,7 @@ mod tests {
                     action: StyleAction::SetDisplay(false),
                 },
             ]);
-            let (result, reset) = action_to_js(&action, true);
+            let (result, reset) = action_to_js(&action, true, None);
             assert!(result.contains("visibility"));
             assert!(result.contains("display"));
             assert!(reset.is_some());
@@ -2689,7 +2829,7 @@ mod tests {
                 }),
                 value: Value::Real(42.0),
             };
-            let (result, reset) = action_to_js(&action, false);
+            let (result, reset) = action_to_js(&action, false, None);
             // When trigger_action is false, it should not wrap with triggerAction()
             assert!(!result.starts_with("triggerAction("));
             assert!(result.contains("someAction"));
@@ -2711,7 +2851,7 @@ mod tests {
                 }],
                 else_actions: vec![],
             });
-            let (result, _) = action_to_js(&action, true);
+            let (result, _) = action_to_js(&action, true, None);
             // a_eq=false, b_eq=true, so a_eq != b_eq produces !==
             assert!(result.contains("!=="), "Expected !== but got: {result}");
         }
@@ -2732,8 +2872,11 @@ mod tests {
                 }],
                 else_actions: vec![],
             });
-            let (result, reset) = action_to_js(&action, true);
-            assert!(result.contains("if(true)"));
+            let (result, reset) = action_to_js(&action, true, None);
+            assert_eq!(
+                result,
+                "if(true){ctx.ar(`ctx.rs([ctx.element],'visibility');`);ctx.ss([ctx.element],'visibility','visible');}else{}"
+            );
             // Logic actions return Some("") when there are resets
             assert_eq!(reset, Some(String::new()));
         }
@@ -2899,7 +3042,7 @@ mod tests {
         #[test_log::test]
         fn text_in_an_action_stays_text() {
             let text = "'\"&\\%27`${a}<b>é\n";
-            let js = r#"'\'"&\\\x2527\x60\x24{a}\x3cb>é\n'"#;
+            let js = r#"'\'"&\\%27\x60\x24{a}\x3cb>é\n'"#;
 
             assert_eq!(
                 click(ActionType::Navigate {
@@ -2923,13 +3066,13 @@ mod tests {
         }
 
         #[test_log::test]
-        fn custom_actions_are_encoded_once() {
+        fn custom_actions_stay_as_they_are() {
             let action = r#"{"name":"a\"&<%27\\%","n":7 % 2}"#;
             assert_eq!(
                 click(ActionType::Custom {
                     action: action.to_string()
                 }),
-                r#"triggerAction({action:{"name":"a\"&<\u002527\\\u0025","n":7 % 2}});"#
+                r#"triggerAction({action:{"name":"a\"&<%27\\%","n":7 % 2}});"#
             );
         }
 
@@ -3426,7 +3569,7 @@ mod tests {
                 }),
                 value: Value::Real(100.0),
             };
-            let (result, reset) = action_to_js(&action, true);
+            let (result, reset) = action_to_js(&action, true, None);
             // When trigger_action is true, it should wrap with triggerAction()
             assert!(
                 result.starts_with("triggerAction("),
@@ -3445,7 +3588,7 @@ mod tests {
                 }),
                 value: Value::String("hello".to_string()),
             };
-            let (result, _) = action_to_js(&action, true);
+            let (result, _) = action_to_js(&action, true, None);
             assert!(result.contains("sendMessage"));
             assert!(result.contains("{String:'hello'}"));
         }
@@ -3455,7 +3598,7 @@ mod tests {
             let action = ActionType::Custom {
                 action: "action<with>special\"chars\"".to_string(),
             };
-            let (result, _) = action_to_js(&action, true);
+            let (result, _) = action_to_js(&action, true, None);
             // Only writing it as an attribute encodes it
             assert_eq!(
                 result,

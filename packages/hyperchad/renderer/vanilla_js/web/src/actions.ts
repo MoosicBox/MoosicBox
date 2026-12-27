@@ -26,7 +26,32 @@ export function triggerAction(action: {
         .finally(dropPrefetches);
 }
 
-const throttles: { [id: string]: { last: number } } = {};
+// When each throttled script of an element last ran. An element with an ID
+// keeps them when a render replaces it.
+type Throttles = Map<string, { last: number; duration: number }>;
+const throttlesById: { [id: string]: Throttles } = {};
+const throttlesByElement = new WeakMap<HTMLElement, Throttles>();
+
+function throttlesOf(element: HTMLElement): Throttles {
+    let throttles = element.id
+        ? throttlesById[element.id]
+        : throttlesByElement.get(element);
+    if (!throttles) {
+        throttles = new Map();
+        if (element.id) throttlesById[element.id] = throttles;
+        else throttlesByElement.set(element, throttles);
+    }
+    return throttles;
+}
+
+// Runs a script, and returns the value of its last statement. It's a `Function`
+// so that the script sees `ctx`, but none of the names in this file, which its
+// variables could hide. Strict, so that those variables stay in it.
+const run = new Function('ctx', '"use strict";return eval(arguments[1])') as (
+    ctx: object,
+    script: string,
+) => unknown;
+
 const styleOverrides: { [id: string]: Set<string> } = {};
 
 export function evaluate<T>(
@@ -124,19 +149,17 @@ export function evaluate<T>(
     }
 
     function throttle(f: () => T, duration: number): T | undefined {
-        if (!c.element.id) return;
-
-        const existing = throttles[c.element.id];
+        const throttles = throttlesOf(c.element);
+        const script = f.toString();
+        const last = throttles.get(script)?.last;
         const now = Date.now();
 
-        if (!existing) {
-            const t = { last: now };
-            throttles[c.element.id] = t;
-            return f();
-        }
-
-        if (now - existing.last >= duration) {
-            existing.last = now;
+        if (last === undefined || now - last >= duration) {
+            // A script with another value in each render would add up
+            throttles.forEach((x, key) => {
+                if (now - x.last >= x.duration) throttles.delete(key);
+            });
+            throttles.set(script, { last: now, duration });
             return f();
         }
     }
@@ -145,25 +168,46 @@ export function evaluate<T>(
         setTimeout(f, ms);
     }
 
-    // prettier-ignore
-    // get_context
-    const g = () => ({
-        a: a,
-        drn: drn,
-        ss: ss,
-        cf: cf,
-        rs: rs,
-        throttle: throttle,
-        delay: delay,
-        us: setUiState,
-        ust: toggleUiState,
-        gus: getUiState,
-        element: c.element,
-        event: c.event,
-        value: c.value,
-    });
+    const range = (start: number, end: number, inclusive: boolean) =>
+        Array.from(
+            { length: Math.max(0, end - start + (inclusive ? 1 : 0)) },
+            (_, i) => start + i,
+        );
 
-    return eval(`const ctx=${g.name}();${script}`);
+    // The scripts that undo the branches this one took
+    const resets: string[] = [];
+
+    // add_reset
+    function ar(reset: string) {
+        resets.push(reset);
+    }
+
+    // get_resets, after the `reset` of what runs in any case
+    function gr(reset: string): string {
+        return reset + resets.join('');
+    }
+
+    return run(
+        {
+            a: a,
+            drn: drn,
+            ss: ss,
+            cf: cf,
+            rs: rs,
+            throttle: throttle,
+            delay: delay,
+            range: range,
+            ar: ar,
+            gr: gr,
+            us: setUiState,
+            ust: toggleUiState,
+            gus: getUiState,
+            element: c.element,
+            event: c.event,
+            value: c.value,
+        },
+        script,
+    ) as T;
 }
 
 declare global {

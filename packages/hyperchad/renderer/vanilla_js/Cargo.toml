@@ -34,8 +34,15 @@ maud         = { workspace = true }
 md5          = { workspace = true, optional = true }
 
 [dev-dependencies]
+hyperchad_actions              = { workspace = true, features = ["logic"] }
+hyperchad_template             = { workspace = true, features = ["logic"] }
+hyperchad_template_actions_dsl = { workspace = true }
+hyperchad_transformer_models   = { workspace = true }
+
 html-escape       = { workspace = true, features = ["std"] }
 pretty_assertions = { workspace = true }
+rquickjs          = { workspace = true, features = ["std"] }
+serde_json        = { workspace = true, features = ["std"] }
 test-log          = { workspace = true }
 
 [features]

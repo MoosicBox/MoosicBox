@@ -920,6 +920,7 @@ reqwest = { version = "0.13.5", default-features = false, features = [
 rfd = { version = "0.17.2", default-features = false }
 ring = { version = "0.17.14", default-features = false, features = ["alloc"] }
 roxmltree = { version = "0.21.2", default-features = false }
+rquickjs = { version = "0.15.0", default-features = false }
 rubato = "=0.12.0"
 rupnp = { version = "3.0.0", features = ["full_device_spec"] }
 rusqlite = { version = "0.43.0", features = ["bundled", "fallible_uint"] }
