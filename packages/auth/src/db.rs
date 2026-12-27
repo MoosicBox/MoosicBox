@@ -4,7 +4,11 @@
 //! and magic tokens. All functions interact with the `ConfigDatabase` to persist and
 //! retrieve authentication credentials.
 
-use moosicbox_json_utils::{ParseError, ToValueType, database::DatabaseFetchError};
+use chrono::NaiveDateTime;
+use moosicbox_json_utils::{
+    ParseError, ToValueType,
+    database::{DatabaseFetchError, ToValue as _},
+};
 use switchy_database::{
     DatabaseValue, boxed,
     config::ConfigDatabase,
@@ -50,8 +54,15 @@ pub async fn get_client_access_token(
         .transpose()?)
 }
 
-/// Retrieves every valid (non-expired) client access token: the tokens magic
-/// links hand out.
+/// An access token for the tunnel server. The server itself takes it too.
+pub struct ClientAccessToken {
+    pub token: String,
+    /// The tunnel server it's for, unless it's from before that was kept.
+    pub host: Option<String>,
+    pub created: NaiveDateTime,
+}
+
+/// Retrieves every valid (non-expired) client access token.
 ///
 /// # Errors
 ///
@@ -59,7 +70,7 @@ pub async fn get_client_access_token(
 /// * Token data cannot be parsed to the expected type
 pub async fn get_client_access_tokens(
     db: &ConfigDatabase,
-) -> Result<Vec<String>, DatabaseFetchError> {
+) -> Result<Vec<ClientAccessToken>, DatabaseFetchError> {
     Ok(db
         .select("client_access_tokens")
         .where_or(boxed![
@@ -69,9 +80,31 @@ pub async fn get_client_access_tokens(
         .execute(&**db)
         .await?
         .iter()
-        .filter_map(|row| row.get("token"))
-        .map(ToValueType::to_value_type)
+        .map(|row| {
+            Ok(ClientAccessToken {
+                token: row.to_value("token")?,
+                host: row.to_value("host")?,
+                created: row.to_value("created")?,
+            })
+        })
         .collect::<Result<_, ParseError>>()?)
+}
+
+/// Deletes a client access token.
+///
+/// # Errors
+///
+/// * Database delete operation fails
+pub async fn delete_client_access_token(
+    db: &ConfigDatabase,
+    token: &str,
+) -> Result<(), DatabaseFetchError> {
+    db.delete("client_access_tokens")
+        .where_eq("token", token)
+        .execute(&**db)
+        .await?;
+
+    Ok(())
 }
 
 /// Creates or updates a client access token in the database.

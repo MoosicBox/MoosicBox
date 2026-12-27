@@ -31,6 +31,7 @@ switchy_uuid = { workspace = true, features = ["uuid"] }
 utoipa = { workspace = true, optional = true }
 
 actix-web  = { workspace = true }
+chrono     = { workspace = true }
 futures    = { workspace = true }
 hex        = { workspace = true }
 log        = { workspace = true }

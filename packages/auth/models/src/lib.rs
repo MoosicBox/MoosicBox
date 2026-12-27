@@ -170,6 +170,11 @@ pub struct Device {
     pub last_used: u64,
     /// Whether it's the device asking.
     pub current: bool,
+    /// Whether this isn't one device, but everyone with the access token that
+    /// magic links hand out through the tunnel, and used to hand out
+    /// everywhere. When it was last used isn't known.
+    #[serde(default)]
+    pub shared: bool,
 }
 
 /// A device waiting to be approved.

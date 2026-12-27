@@ -84,6 +84,11 @@ server keeps its signed-in devices in memory and checks every access token
 against them, and deletes the device's refresh tokens. The device's row
 stays, marked as signed out, so you can see who had access.
 
+The list also has the server's access tokens for the tunnel (`shared`), which
+everyone who used a magic link through the tunnel, or before links gave each
+device its own tokens, has a copy of. Signing one out deletes it, and the
+tunnel connects again with a new one, which needs `TUNNEL_ACCESS_TOKEN`.
+
 ### Requiring sign-in
 
 `DeviceAuthMiddleware` works out who each request is from and puts a

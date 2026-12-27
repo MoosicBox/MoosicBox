@@ -123,8 +123,22 @@ fn device_row(device: &Device) -> Containers {
     let url = format!("{DEVICE_ROUTE}?id={}", encode_query_value(&device.id));
     let question = if device.current {
         "Sign this app out of the server?".to_string()
+    } else if device.shared {
+        "Sign out everyone who used one of these magic links? The tunnel then connects again with a new access token.".to_string()
     } else {
         format!("Sign {} out of the server?", device.name)
+    };
+    let details = if device.shared {
+        format!(
+            "Everyone who used one shares an access token from {}",
+            date_text(device.created)
+        )
+    } else {
+        format!(
+            "Paired {}, last used {}",
+            date_text(device.created),
+            date_text(device.last_used)
+        )
     };
     let mut labels = vec![];
     if device.current {
@@ -138,9 +152,7 @@ fn device_row(device: &Device) -> Containers {
         div direction=row gap=10 align-items=center {
             div flex=1 gap=2 {
                 div { (device.name) }
-                div color=#888 {
-                    (format!("Paired {}, last used {}", date_text(device.created), date_text(device.last_used)))
-                }
+                div color=#888 { (details) }
             }
             @if !labels.is_empty() {
                 div color=#aaa { (labels.join(", ")) }
@@ -180,6 +192,7 @@ mod tests {
                     created: 1_700_000_000,
                     last_used: 1_700_000_000,
                     current: true,
+                    shared: false,
                 },
                 Device {
                     id: "phone".to_string(),
@@ -188,6 +201,16 @@ mod tests {
                     created: 1_700_000_000,
                     last_used: 1_700_000_000,
                     current: false,
+                    shared: false,
+                },
+                Device {
+                    id: "shared-1".to_string(),
+                    name: "Magic links".to_string(),
+                    owner: false,
+                    created: 1_700_000_000,
+                    last_used: 1_700_000_000,
+                    current: false,
+                    shared: true,
                 },
             ],
             pending: vec![PendingDevice {
@@ -222,6 +245,8 @@ mod tests {
             "{html}"
         );
         assert!(html.contains("Sign%20this%20app%20out"), "{html}");
+        assert!(html.contains("shares an access token from"), "{html}");
+        assert!(html.contains("Sign%20out%20everyone"), "{html}");
         assert!(html.contains("Require sign-in"), "{html}");
     }
 
