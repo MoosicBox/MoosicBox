@@ -226,8 +226,12 @@ mod tests {
     #[cfg(feature = "tunnel")]
     #[switchy_async::test(real_time)]
     async fn requests_of_devices_are_not_taken_for_ones_of_this_machine() {
+        use std::sync::Arc;
+
         use actix_web::web;
+        use moosicbox_auth::{DeviceAuth, SignedInOrBuiltIn};
         use switchy_async::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        use switchy_database::{Database, simulator::SimulationDatabase};
 
         async fn status(addr: SocketAddr) -> String {
             let mut stream = switchy_tcp::SimulatorTcpStream::connect(&addr.to_string())
@@ -239,13 +243,17 @@ mod tests {
             response.split(' ').nth(1).unwrap().to_string()
         }
 
-        let app = || {
-            App::new().route(
-                "/",
-                web::get().to(|_: moosicbox_auth::SignedInOrLocal| async { "" }),
-            )
+        // A server built into an app trusts the programs of its machine
+        let database = SimulationDatabase::new().unwrap();
+        moosicbox_schema::migrate_config(&database).await.unwrap();
+        let config_db = Arc::new(Box::new(database) as Box<dyn Database>).into();
+        let auth = DeviceAuth::init(config_db, None, true).await.unwrap();
+        let app = move || {
+            App::new()
+                .app_data(web::Data::new(auth))
+                .route("/", web::get().to(|_: SignedInOrBuiltIn| async { "" }))
         };
-        let (local, _, local_addr) = simulated::start("127.0.0.1:0".to_string(), app)
+        let (local, _, local_addr) = simulated::start("127.0.0.1:0".to_string(), app.clone())
             .await
             .unwrap();
         let (direct, _, direct_addr) = start_http(app).await.unwrap();
