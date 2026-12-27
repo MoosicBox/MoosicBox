@@ -71,3 +71,28 @@ describe('triggerAction', () => {
         });
     });
 });
+
+describe('a page whose policy forbids eval', () => {
+    beforeEach(() => {
+        vi.resetModules();
+        vi.stubGlobal('Function', function () {
+            throw new EvalError('forbidden by the page');
+        });
+    });
+
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    it('can load the module, and only scripts fail', async () => {
+        const { evaluate, triggerAction } = await import('../../src/actions');
+        const response = Promise.resolve(new Response());
+        vi.stubGlobal('fetch', vi.fn().mockReturnValue(response));
+
+        triggerAction({ action: 'test-action' });
+        expect(globalThis.fetch).toHaveBeenCalledOnce();
+
+        const element = document.createElement('div');
+        expect(() => evaluate('1', { element })).toThrow(EvalError);
+    });
+});

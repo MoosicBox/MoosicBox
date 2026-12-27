@@ -47,10 +47,10 @@ function throttlesOf(element: HTMLElement): Throttles {
 // Runs a script, and returns the value of its last statement. It's a `Function`
 // so that the script sees `ctx`, but none of the names in this file, which its
 // variables could hide. Strict, so that those variables stay in it.
-const run = new Function('ctx', '"use strict";return eval(arguments[1])') as (
-    ctx: object,
-    script: string,
-) => unknown;
+//
+// Made when the first script runs: where a page's policy forbids `eval`, making
+// it throws, which would stop everything else in this module too.
+let run: ((ctx: object, script: string) => unknown) | undefined;
 
 const styleOverrides: { [id: string]: Set<string> } = {};
 
@@ -186,6 +186,11 @@ export function evaluate<T>(
     function gr(reset: string): string {
         return reset + resets.join('');
     }
+
+    run ??= new Function(
+        'ctx',
+        '"use strict";return eval(arguments[1])',
+    ) as NonNullable<typeof run>;
 
     return run(
         {
