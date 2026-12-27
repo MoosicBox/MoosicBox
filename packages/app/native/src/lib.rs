@@ -35,6 +35,7 @@ use moosicbox_config::AppType;
 use moosicbox_music_models::ApiSource;
 
 pub mod actions;
+pub mod artists;
 pub mod autoplay;
 mod backups;
 pub mod channel_queue;

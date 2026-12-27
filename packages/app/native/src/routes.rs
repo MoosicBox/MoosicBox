@@ -596,22 +596,7 @@ pub async fn artist_albums_list_route(req: RouteRequest) -> Result<View, RouteEr
     let connection = require_ready_connection(&state)?;
     let host = &connection.api_url;
 
-    let response = CLIENT
-        .get(&format!("{host}/menu/albums"))
-        .query_param("artistId", artist_id)
-        .query_param("source", source.as_ref())
-        .query_param("albumType", album_type.as_ref())
-        .for_server()
-        .send()
-        .await?;
-
-    if !response.status().is_success() {
-        let message = format!("Error: {} {}", response.status(), response.text().await?);
-        log::error!("{message}");
-        return Err(RouteError::RouteFailed(message.into()));
-    }
-
-    let albums: Page<ApiAlbum> = response.json().await?;
+    let albums = crate::artists::fetch_albums(host, artist_id, &source, album_type).await?;
 
     log::trace!("albums_list_route: albums={albums:?}");
 
@@ -2100,21 +2085,7 @@ pub async fn artist_route(req: RouteRequest) -> Result<View, RouteError> {
         let source: Option<ApiSource> =
             req.query.get("source").map(TryFrom::try_from).transpose()?;
 
-        let response = CLIENT
-            .get(&format!("{host}/menu/artist"))
-            .query_param("artistId", artist_id)
-            .query_param_opt("source", source.as_ref().map(AsRef::as_ref))
-            .for_server()
-            .send()
-            .await?;
-
-        if !response.status().is_success() {
-            let message = format!("Error: {} {}", response.status(), response.text().await?);
-            log::error!("{message}");
-            return Err(RouteError::RouteFailed(message.into()));
-        }
-
-        let artist: ApiArtist = response.json().await?;
+        let artist = crate::artists::fetch_artist(host, artist_id, source.as_ref()).await?;
 
         log::debug!("artist: {artist:?}");
 

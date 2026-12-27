@@ -1100,37 +1100,22 @@ async fn is_hidden(
     }
 }
 
-/// Collects the tracks of an artist's albums and singles, album by album.
+/// The tracks of everything the artist's page shows, telling the user when
+/// some of it couldn't be loaded.
 async fn artist_tracks(
     artist_id: &moosicbox_music_models::id::Id,
     api_source: &moosicbox_music_models::ApiSource,
 ) -> Result<Vec<ApiMediaItem>, AppStateError> {
-    use moosicbox_music_models::AlbumType;
-
-    let api = REMOTE_MEDIA_APIS
-        .get(&crate::profile().await)
-        .and_then(|apis| apis.music(api_source))
-        .ok_or_else(|| AppStateError::unknown("Invalid source"))?;
-    let error = |e: moosicbox_music_api::Error| AppStateError::unknown(e.to_string());
-
-    let mut tracks = vec![];
-    for album_type in [AlbumType::Lp, AlbumType::EpsAndSingles] {
-        let albums = api
-            .artist_albums(artist_id, Some(album_type), None, None, None, None)
-            .await
-            .map_err(error)?;
-        for album in albums.items() {
-            let versions = api
-                .album_versions(&album.id, None, None)
-                .await
-                .map_err(error)?;
-            if let Some(version) = versions.items().first() {
-                tracks.extend(version.tracks.iter().cloned().map(Into::into));
-            }
-        }
+    let loaded =
+        crate::artists::fetch_tracks(artist_id, api_source, crate::artists::TimeLimits::default())
+            .await?;
+    if loaded.incomplete {
+        show(moosicbox_app_native_ui::toast(
+            "Some of the artist's music couldn't be loaded, so it's left out",
+        ))
+        .await;
     }
-
-    Ok(tracks)
+    Ok(loaded.tracks)
 }
 
 /// Where the track at `current` ends up when the track at `from` moves to
