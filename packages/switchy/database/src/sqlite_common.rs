@@ -309,6 +309,43 @@ fn sqlite_real_literal(value: f64, shortest: &impl std::fmt::Debug) -> String {
     }
 }
 
+/// The type a column of `data_type` is declared with in `CREATE TABLE`.
+#[cfg(feature = "schema")]
+#[must_use]
+pub fn sqlite_type_name(data_type: &DataType) -> String {
+    match data_type {
+        DataType::VarChar(size) => format!("VARCHAR({size})"),
+        DataType::Char(size) => format!("CHAR({size})"),
+        DataType::Text
+        | DataType::Date
+        | DataType::Time
+        | DataType::DateTime
+        | DataType::Timestamp
+        | DataType::Json
+        | DataType::Jsonb
+        | DataType::Uuid
+        | DataType::Xml
+        | DataType::Array(..)
+        | DataType::Inet
+        | DataType::MacAddr
+        | DataType::Decimal(..) => "TEXT".to_string(),
+        DataType::Bool
+        | DataType::TinyInt
+        | DataType::SmallInt
+        | DataType::Int
+        | DataType::BigInt
+        | DataType::TinyIntUnsigned
+        | DataType::SmallIntUnsigned
+        | DataType::IntUnsigned
+        | DataType::BigIntUnsigned
+        | DataType::Serial
+        | DataType::BigSerial => "INTEGER".to_string(),
+        DataType::Real | DataType::Double | DataType::Money => "REAL".to_string(),
+        DataType::Blob | DataType::Binary(_) => "BLOB".to_string(),
+        DataType::Custom(name) => name.clone(),
+    }
+}
+
 /// Resolve an optional schema name to the effective `SQLite` schema.
 #[must_use]
 pub fn sqlite_schema_or_default(schema: Option<&str>) -> &str {

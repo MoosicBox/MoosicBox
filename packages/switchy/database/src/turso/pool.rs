@@ -19,6 +19,9 @@ use std::{
     time::Duration,
 };
 
+#[cfg(feature = "schema")]
+use std::sync::atomic::AtomicBool;
+
 use switchy_async::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::DatabaseError;
@@ -107,11 +110,11 @@ impl TursoConnectionPool {
             Some(connection) => connection,
             None => self.open_connection()?,
         };
-        Ok(TursoPooledConnection {
-            connection: Some(connection),
+        Ok(TursoPooledConnection::new(Lease {
+            connection,
             pool: Arc::clone(self),
             _permit: permit,
-        })
+        }))
     }
 
     /// Wait until no connection is leased, then hand back exclusive access to
@@ -144,9 +147,34 @@ impl TursoConnectionPool {
 
 /// A leased pool connection, returned to the pool when dropped.
 pub struct TursoPooledConnection {
-    connection: Option<turso::Connection>,
+    /// Only taken on drop.
+    lease: Option<Lease>,
+    #[cfg(feature = "schema")]
+    foreign_keys_suspended: AtomicBool,
+}
+
+struct Lease {
+    connection: turso::Connection,
     pool: Arc<TursoConnectionPool>,
     _permit: OwnedSemaphorePermit,
+}
+
+impl TursoPooledConnection {
+    const fn new(lease: Lease) -> Self {
+        Self {
+            lease: Some(lease),
+            #[cfg(feature = "schema")]
+            foreign_keys_suspended: AtomicBool::new(false),
+        }
+    }
+
+    /// Whether a change of the schema has turned foreign keys off. If the connection is dropped
+    /// then, it is settled before it goes back to the pool.
+    #[cfg(feature = "schema")]
+    pub fn set_foreign_keys_suspended(&self, suspended: bool) {
+        self.foreign_keys_suspended
+            .store(suspended, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 impl std::fmt::Debug for TursoPooledConnection {
@@ -160,17 +188,47 @@ impl std::ops::Deref for TursoPooledConnection {
     type Target = turso::Connection;
 
     fn deref(&self) -> &Self::Target {
-        self.connection
+        &self
+            .lease
             .as_ref()
             .expect("pooled Turso connection is only taken on drop")
+            .connection
     }
 }
 
 impl Drop for TursoPooledConnection {
     fn drop(&mut self) {
-        if let Some(connection) = self.connection.take() {
-            self.pool.release(connection);
+        let Some(lease) = self.lease.take() else {
+            return;
+        };
+        #[cfg(feature = "schema")]
+        if *self.foreign_keys_suspended.get_mut() {
+            settle(lease);
+            return;
         }
+        lease.pool.release(lease.connection);
+    }
+}
+
+/// Roll back a change of the schema that was dropped halfway and turn foreign keys on again,
+/// before the connection returns to the pool. A new connection would not do, as Turso opens it
+/// with foreign keys off.
+///
+/// This has a thread of its own, as nothing can be awaited on drop.
+#[cfg(feature = "schema")]
+fn settle(lease: Lease) {
+    let mut connection = TursoPooledConnection::new(lease);
+    let settled = std::thread::Builder::new()
+        .name("turso-settle".to_string())
+        .spawn(move || {
+            let result = futures::executor::block_on(crate::sqlite_alter::settle(&mut &connection));
+            if let Err(e) = result {
+                log::error!("Closing a connection whose foreign keys do not turn on again: {e}");
+                drop(connection.lease.take());
+            }
+        });
+    if let Err(e) = settled {
+        log::error!("Closed a connection whose foreign keys are off: {e}");
     }
 }
 
@@ -200,5 +258,108 @@ impl TursoPoolExclusive {
     pub fn close(self) {
         self.pool.permits.close();
         self.pool.idle_connections().clear();
+    }
+}
+
+#[cfg(all(test, feature = "schema", feature = "raw-sql"))]
+mod tests {
+    use crate::{
+        Database as _, DatabaseError, DatabaseValue,
+        schema::DataType,
+        sqlite_alter::{AlterConnection, ColumnChange, change_column},
+    };
+
+    use super::TursoPooledConnection;
+
+    /// Waits forever before its last statement. Turso itself rarely waits, so that a change would
+    /// end at the first poll.
+    struct Stalling<'a> {
+        connection: &'a TursoPooledConnection,
+        statements: usize,
+    }
+
+    #[async_trait::async_trait]
+    impl AlterConnection for Stalling<'_> {
+        fn in_transaction(&self) -> Result<bool, DatabaseError> {
+            self.connection.in_transaction()
+        }
+
+        fn set_foreign_keys_suspended(&mut self, suspended: bool) {
+            AlterConnection::set_foreign_keys_suspended(&mut self.connection, suspended);
+        }
+
+        async fn execute(&mut self, sql: &str) -> Result<(), DatabaseError> {
+            if self.statements == 0 {
+                std::future::pending::<()>().await;
+            }
+            self.statements -= 1;
+            AlterConnection::execute(&mut self.connection, sql).await
+        }
+
+        async fn query(&mut self, sql: &str) -> Result<Vec<Vec<DatabaseValue>>, DatabaseError> {
+            AlterConnection::query(&mut self.connection, sql).await
+        }
+    }
+
+    /// A change dropped before any of its statements leaves the rows, the schema and the only
+    /// connection as they were.
+    #[allow(clippy::significant_drop_tightening)] // Dropping them is what this is about
+    #[switchy_async::test]
+    async fn dropped_changes_are_settled() {
+        use futures::FutureExt as _;
+
+        let db = crate::turso::TursoDatabase::new(":memory:").await.unwrap();
+        for sql in [
+            "PRAGMA foreign_keys = ON",
+            "CREATE TABLE artists (id INTEGER PRIMARY KEY, title TEXT)",
+            "CREATE TABLE albums (artist INTEGER REFERENCES artists(id) ON DELETE CASCADE)",
+            "INSERT INTO artists VALUES (1, '1')",
+            "INSERT INTO albums VALUES (1)",
+        ] {
+            db.exec_raw(sql).await.unwrap();
+        }
+        let mut halfway = 0;
+        for statements in 0.. {
+            let connection = db.connection().await.unwrap();
+            let mut stalling = Stalling {
+                connection: &connection,
+                statements,
+            };
+            let change = ColumnChange {
+                column: "title",
+                data_type: &DataType::BigInt,
+                nullable: None,
+                default: None,
+            };
+            let finished = change_column(&mut stalling, "artists", &change)
+                .now_or_never()
+                .map(Result::unwrap)
+                .is_some();
+            if !connection.is_autocommit().unwrap() {
+                let mut pragma = &connection;
+                let off = pragma.query("PRAGMA foreign_keys").await.unwrap();
+                assert_eq!(off, [[DatabaseValue::Int64(0)]]);
+                halfway += 1;
+            }
+            drop(connection);
+
+            let mut connection = &db.connection().await.unwrap();
+            assert!(connection.is_autocommit().unwrap());
+            for (sql, expected) in [
+                ("PRAGMA foreign_keys", 1),
+                ("SELECT count(*) FROM albums", 1),
+                (
+                    "SELECT count(*) FROM sqlite_master WHERE name LIKE 'switchy_new%'",
+                    0,
+                ),
+            ] {
+                let rows = connection.query(sql).await.unwrap();
+                assert_eq!(rows, [[DatabaseValue::Int64(expected)]], "{sql}");
+            }
+            if finished {
+                break;
+            }
+        }
+        assert!(halfway > 3, "dropped only {halfway} in their transaction");
     }
 }

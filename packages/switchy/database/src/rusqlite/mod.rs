@@ -1395,7 +1395,7 @@ impl Database for RusqliteDatabase {
         statement: &crate::schema::AlterTableStatement<'_>,
     ) -> Result<(), DatabaseError> {
         let connection = self.get_connection()?;
-        rusqlite_exec_alter_table(&*connection.lock().await, statement)
+        rusqlite_exec_alter_table(&mut *connection.lock().await, statement).await
     }
 
     #[cfg(feature = "schema")]
@@ -2000,7 +2000,7 @@ impl Database for RusqliteTransaction {
         &self,
         statement: &crate::schema::AlterTableStatement<'_>,
     ) -> Result<(), DatabaseError> {
-        rusqlite_exec_alter_table(&*self.connection.lock().await, statement)
+        rusqlite_exec_alter_table(&mut *self.connection.lock().await, statement).await
     }
 
     #[cfg(feature = "schema")]
@@ -2966,9 +2966,40 @@ pub(crate) fn rusqlite_exec_drop_index(
 }
 
 #[cfg(feature = "schema")]
+#[async_trait]
+impl crate::sqlite_alter::AlterConnection for Connection {
+    fn in_transaction(&self) -> Result<bool, DatabaseError> {
+        Ok(!self.is_autocommit())
+    }
+
+    /// Nothing here waits, so a change always ends once it has begun.
+    fn set_foreign_keys_suspended(&mut self, _suspended: bool) {}
+
+    async fn execute(&mut self, sql: &str) -> Result<(), DatabaseError> {
+        self.execute_batch(sql)
+            .map_err(RusqliteDatabaseError::Rusqlite)?;
+        Ok(())
+    }
+
+    async fn query(&mut self, sql: &str) -> Result<Vec<Vec<DatabaseValue>>, DatabaseError> {
+        let mut statement = self.prepare(sql).map_err(RusqliteDatabaseError::Rusqlite)?;
+        let columns = statement.column_count();
+        let rows = statement
+            .query_map([], |row| {
+                (0..columns)
+                    .map(|i| row.get::<_, Value>(i).map(Into::into))
+                    .collect()
+            })
+            .and_then(Iterator::collect)
+            .map_err(RusqliteDatabaseError::Rusqlite)?;
+        Ok(rows)
+    }
+}
+
+#[cfg(feature = "schema")]
 #[allow(clippy::too_many_lines)]
-pub(crate) fn rusqlite_exec_alter_table(
-    connection: &Connection,
+async fn rusqlite_exec_alter_table(
+    connection: &mut Connection,
     statement: &crate::schema::AlterTableStatement<'_>,
 ) -> Result<(), DatabaseError> {
     use crate::schema::AlterOperation;
@@ -3137,696 +3168,22 @@ pub(crate) fn rusqlite_exec_alter_table(
                 new_nullable,
                 new_default,
             } => {
-                // Use decision tree to determine correct workaround approach
-                if column_requires_table_recreation(connection, statement.table_name, name)
-                    .map_err(DatabaseError::Rusqlite)?
-                {
-                    // Use table recreation for complex columns (PRIMARY KEY, UNIQUE, CHECK, GENERATED)
-                    rusqlite_exec_table_recreation_workaround(
-                        connection,
-                        statement.table_name,
-                        name,
-                        new_data_type,
-                        *new_nullable,
-                        new_default.as_ref(),
-                    )?;
-                } else {
-                    // Use column-based workaround for simple columns
-                    rusqlite_exec_modify_column_workaround(
-                        connection,
-                        statement.table_name,
-                        name,
-                        new_data_type.clone(),
-                        *new_nullable,
-                        new_default.as_ref(),
-                    )?;
-                }
+                crate::sqlite_alter::change_column(
+                    connection,
+                    statement.table_name,
+                    &crate::sqlite_alter::ColumnChange {
+                        column: name,
+                        data_type: new_data_type,
+                        nullable: *new_nullable,
+                        default: new_default.as_ref(),
+                    },
+                )
+                .await?;
             }
         }
     }
 
     Ok(())
-}
-
-#[cfg(feature = "schema")]
-#[allow(clippy::too_many_lines)]
-fn rusqlite_exec_modify_column_workaround(
-    connection: &Connection,
-    table_name: &str,
-    column_name: &str,
-    new_data_type: crate::schema::DataType,
-    new_nullable: Option<bool>,
-    new_default: Option<&crate::DatabaseValue>,
-) -> Result<(), DatabaseError> {
-    // Implementation of the column-based workaround for MODIFY COLUMN
-    // This is a simplified version - the full implementation would check for constraints
-
-    let type_str = match new_data_type {
-        crate::schema::DataType::VarChar(len) => format!("VARCHAR({len})"),
-        crate::schema::DataType::Text
-        | crate::schema::DataType::Date
-        | crate::schema::DataType::Time
-        | crate::schema::DataType::DateTime
-        | crate::schema::DataType::Timestamp
-        | crate::schema::DataType::Json
-        | crate::schema::DataType::Jsonb
-        | crate::schema::DataType::Uuid
-        | crate::schema::DataType::Xml
-        | crate::schema::DataType::Array(_)
-        | crate::schema::DataType::Inet
-        | crate::schema::DataType::MacAddr => "TEXT".to_string(),
-        crate::schema::DataType::Char(len) => format!("CHAR({len})"),
-        crate::schema::DataType::Bool
-        | crate::schema::DataType::TinyInt
-        | crate::schema::DataType::SmallInt
-        | crate::schema::DataType::Int
-        | crate::schema::DataType::BigInt
-        | crate::schema::DataType::TinyIntUnsigned
-        | crate::schema::DataType::SmallIntUnsigned
-        | crate::schema::DataType::IntUnsigned
-        | crate::schema::DataType::BigIntUnsigned
-        | crate::schema::DataType::Serial
-        | crate::schema::DataType::BigSerial => "INTEGER".to_string(),
-        crate::schema::DataType::Real
-        | crate::schema::DataType::Double
-        | crate::schema::DataType::Decimal(_, _)
-        | crate::schema::DataType::Money => "REAL".to_string(),
-        crate::schema::DataType::Blob | crate::schema::DataType::Binary(_) => "BLOB".to_string(),
-        crate::schema::DataType::Custom(type_name) => type_name,
-    };
-
-    let temp_column = format!(
-        "{}_temp_{}",
-        column_name,
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs()
-    );
-
-    // Validate defaults before opening a transaction: unsupported values must not
-    // leave the connection inside an abandoned transaction.
-    let nullable_str = match new_nullable {
-        Some(true) | None => "",
-        Some(false) => " NOT NULL",
-    };
-
-    let default_str = match new_default {
-        Some(val) => {
-            let val_str = match val {
-                crate::DatabaseValue::String(s) => format!("'{}'", s.replace('\'', "''")),
-                crate::DatabaseValue::Int64(n) => n.to_string(),
-                crate::DatabaseValue::UInt64(n) => n.to_string(),
-                crate::DatabaseValue::Bool(b) => if *b { "1" } else { "0" }.to_string(),
-                crate::DatabaseValue::Real64(r) => r.to_string(),
-                crate::DatabaseValue::Real32(r) => r.to_string(),
-                crate::DatabaseValue::Null => "NULL".to_string(),
-                crate::DatabaseValue::Now => "CURRENT_TIMESTAMP".to_string(),
-                #[cfg(feature = "decimal")]
-                crate::DatabaseValue::Decimal(d) | crate::DatabaseValue::DecimalOpt(Some(d)) => {
-                    format!("'{d}'")
-                }
-                #[cfg(feature = "uuid")]
-                crate::DatabaseValue::Uuid(u) | crate::DatabaseValue::UuidOpt(Some(u)) => {
-                    format!("'{u}'")
-                }
-                _ => {
-                    return Err(DatabaseError::InvalidSchema(
-                        "Unsupported default value type for MODIFY COLUMN".to_string(),
-                    ));
-                }
-            };
-            format!(" DEFAULT {val_str}")
-        }
-        None => String::new(),
-    };
-
-    // These are identifiers even in compatibility builds, not SQL expressions.
-    let table_name = format!("\"{}\"", table_name.replace('"', "\"\""));
-    let column_name = format!("\"{}\"", column_name.replace('"', "\"\""));
-    let temp_column = format!("\"{}\"", temp_column.replace('"', "\"\""));
-    connection
-        .execute("BEGIN TRANSACTION", [])
-        .map_err(RusqliteDatabaseError::Rusqlite)?;
-
-    let result = (|| -> Result<(), RusqliteDatabaseError> {
-        connection
-            .execute(
-                &format!(
-                    "ALTER TABLE {table_name} ADD COLUMN {temp_column} {type_str}{nullable_str}{default_str}"
-                ),
-                [],
-            )
-            .map_err(RusqliteDatabaseError::Rusqlite)?;
-
-        // Step 2: Copy and convert data
-        connection
-            .execute(
-                &format!(
-                    "UPDATE {table_name} SET {temp_column} = CAST({column_name} AS {type_str})"
-                ),
-                [],
-            )
-            .map_err(RusqliteDatabaseError::Rusqlite)?;
-
-        // Step 3: Drop original column
-        connection
-            .execute(
-                &format!("ALTER TABLE {table_name} DROP COLUMN {column_name}"),
-                [],
-            )
-            .map_err(RusqliteDatabaseError::Rusqlite)?;
-
-        // Step 4: Add column with original name and new type
-        connection
-            .execute(
-                &format!(
-                    "ALTER TABLE {table_name} ADD COLUMN {column_name} {type_str}{nullable_str}{default_str}"
-                ),
-                [],
-            )
-            .map_err(RusqliteDatabaseError::Rusqlite)?;
-
-        // Step 5: Copy data from temp to final column
-        connection
-            .execute(
-                &format!("UPDATE {table_name} SET {column_name} = {temp_column}"),
-                [],
-            )
-            .map_err(RusqliteDatabaseError::Rusqlite)?;
-
-        // Step 6: Drop temporary column
-        connection
-            .execute(
-                &format!("ALTER TABLE {table_name} DROP COLUMN {temp_column}"),
-                [],
-            )
-            .map_err(RusqliteDatabaseError::Rusqlite)?;
-
-        Ok(())
-    })();
-
-    match result {
-        Ok(()) => {
-            connection
-                .execute("COMMIT", [])
-                .map_err(RusqliteDatabaseError::Rusqlite)?;
-        }
-        Err(e) => {
-            let _ = connection.execute("ROLLBACK", []);
-            return Err(DatabaseError::Rusqlite(e));
-        }
-    }
-
-    Ok(())
-}
-
-#[cfg(feature = "schema")]
-fn column_requires_table_recreation(
-    connection: &Connection,
-    table_name: &str,
-    column_name: &str,
-) -> Result<bool, RusqliteDatabaseError> {
-    // Check if column is PRIMARY KEY
-    let mut stmt = connection
-        .prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name=?")
-        .map_err(RusqliteDatabaseError::Rusqlite)?;
-
-    let table_sql: String = stmt
-        .query_row([table_name], |row| row.get(0))
-        .map_err(RusqliteDatabaseError::Rusqlite)?;
-
-    // Parse CREATE TABLE SQL to check for constraints
-    let table_sql_upper = table_sql.to_uppercase();
-    let column_name_upper = column_name.to_uppercase();
-
-    // Check for PRIMARY KEY - look for the pattern: column_name ... PRIMARY KEY
-    if table_sql_upper.contains(&format!("{column_name_upper} "))
-        && table_sql_upper.contains("PRIMARY KEY")
-    {
-        let column_pos = table_sql_upper.find(&column_name_upper);
-        let pk_pos = table_sql_upper.find("PRIMARY KEY");
-        if let (Some(col_pos), Some(pk_pos)) = (column_pos, pk_pos) {
-            // If PRIMARY KEY appears within 200 characters after column name, likely the same column
-            if pk_pos > col_pos && (pk_pos - col_pos) < 200 {
-                return Ok(true);
-            }
-        }
-    }
-
-    // Check for UNIQUE constraint on this column
-    if table_sql_upper.contains(&format!("{column_name_upper} "))
-        && table_sql_upper.contains("UNIQUE")
-    {
-        let column_pos = table_sql_upper.find(&column_name_upper);
-        let unique_pos = table_sql_upper.find("UNIQUE");
-        if let (Some(col_pos), Some(unique_pos)) = (column_pos, unique_pos) {
-            // If UNIQUE appears within 100 characters after column name
-            if unique_pos > col_pos && (unique_pos - col_pos) < 100 {
-                return Ok(true);
-            }
-        }
-    }
-
-    // Check for CHECK constraint mentioning this column
-    if table_sql_upper.contains("CHECK") && table_sql_upper.contains(&column_name_upper) {
-        return Ok(true);
-    }
-
-    // Check for GENERATED column
-    if table_sql_upper.contains(&format!("{column_name_upper} "))
-        && table_sql_upper.contains("GENERATED")
-    {
-        return Ok(true);
-    }
-
-    // Check for UNIQUE indexes on this column
-    let mut index_stmt = connection
-        .prepare(
-            "SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name=? AND sql IS NOT NULL",
-        )
-        .map_err(RusqliteDatabaseError::Rusqlite)?;
-
-    let index_rows: Vec<String> = index_stmt
-        .query_map([table_name], |row| row.get::<_, String>(0))
-        .map_err(RusqliteDatabaseError::Rusqlite)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(RusqliteDatabaseError::Rusqlite)?;
-
-    for index_sql in index_rows {
-        let index_sql_upper = index_sql.to_uppercase();
-        if index_sql_upper.contains("UNIQUE") && index_sql_upper.contains(&column_name_upper) {
-            return Ok(true);
-        }
-    }
-
-    // If none of the above conditions are met, we can use the simple column-based approach
-    Ok(false)
-}
-
-#[cfg(feature = "schema")]
-#[allow(clippy::too_many_lines)]
-fn modify_create_table_sql(
-    original_sql: &str,
-    original_table_name: &str,
-    new_table_name: &str,
-    column_name: &str,
-    new_data_type: &crate::schema::DataType,
-    new_nullable: Option<bool>,
-    new_default: Option<&crate::DatabaseValue>,
-) -> Result<String, RusqliteDatabaseError> {
-    // Simple regex-based approach to modify column definition
-    // This handles most common cases but could be enhanced with a proper SQL parser
-
-    let data_type_str = match new_data_type {
-        crate::schema::DataType::Text
-        | crate::schema::DataType::VarChar(_)
-        | crate::schema::DataType::Char(_)
-        | crate::schema::DataType::Date
-        | crate::schema::DataType::Time
-        | crate::schema::DataType::DateTime
-        | crate::schema::DataType::Timestamp
-        | crate::schema::DataType::Json
-        | crate::schema::DataType::Jsonb
-        | crate::schema::DataType::Uuid
-        | crate::schema::DataType::Xml
-        | crate::schema::DataType::Array(..)
-        | crate::schema::DataType::Inet
-        | crate::schema::DataType::MacAddr
-        | crate::schema::DataType::Custom(_)
-        | crate::schema::DataType::Decimal(..) => "TEXT",
-        crate::schema::DataType::Bool
-        | crate::schema::DataType::TinyInt
-        | crate::schema::DataType::SmallInt
-        | crate::schema::DataType::Int
-        | crate::schema::DataType::BigInt
-        | crate::schema::DataType::TinyIntUnsigned
-        | crate::schema::DataType::SmallIntUnsigned
-        | crate::schema::DataType::IntUnsigned
-        | crate::schema::DataType::BigIntUnsigned
-        | crate::schema::DataType::Serial
-        | crate::schema::DataType::BigSerial => "INTEGER",
-        crate::schema::DataType::Real
-        | crate::schema::DataType::Double
-        | crate::schema::DataType::Money => "REAL",
-        crate::schema::DataType::Blob | crate::schema::DataType::Binary(_) => "BLOB",
-    };
-
-    // Build the new column definition
-    let mut new_column_def = format!("`{column_name}` {data_type_str}");
-
-    if let Some(nullable) = new_nullable
-        && !nullable
-    {
-        new_column_def.push_str(" NOT NULL");
-    }
-
-    if let Some(default_value) = new_default {
-        use std::fmt::Write;
-
-        let default_str = match default_value {
-            crate::DatabaseValue::String(s) | crate::DatabaseValue::StringOpt(Some(s)) => {
-                format!("'{}'", s.replace('\'', "''"))
-            }
-            crate::DatabaseValue::StringOpt(None) | crate::DatabaseValue::Null => {
-                "NULL".to_string()
-            }
-            crate::DatabaseValue::Int8(i) | crate::DatabaseValue::Int8Opt(Some(i)) => i.to_string(),
-            crate::DatabaseValue::Int16(i) | crate::DatabaseValue::Int16Opt(Some(i)) => {
-                i.to_string()
-            }
-            crate::DatabaseValue::Int32(i) | crate::DatabaseValue::Int32Opt(Some(i)) => {
-                i.to_string()
-            }
-            crate::DatabaseValue::Int64(i) | crate::DatabaseValue::Int64Opt(Some(i)) => {
-                i.to_string()
-            }
-            crate::DatabaseValue::UInt8(i) | crate::DatabaseValue::UInt8Opt(Some(i)) => {
-                i.to_string()
-            }
-            crate::DatabaseValue::UInt16(i) | crate::DatabaseValue::UInt16Opt(Some(i)) => {
-                i.to_string()
-            }
-            crate::DatabaseValue::UInt32(i) | crate::DatabaseValue::UInt32Opt(Some(i)) => {
-                i.to_string()
-            }
-            crate::DatabaseValue::Int8Opt(None)
-            | crate::DatabaseValue::Int16Opt(None)
-            | crate::DatabaseValue::Int32Opt(None)
-            | crate::DatabaseValue::Int64Opt(None)
-            | crate::DatabaseValue::UInt8Opt(None)
-            | crate::DatabaseValue::UInt16Opt(None)
-            | crate::DatabaseValue::UInt32Opt(None)
-            | crate::DatabaseValue::UInt64Opt(None)
-            | crate::DatabaseValue::Real64Opt(None)
-            | crate::DatabaseValue::Real32Opt(None)
-            | crate::DatabaseValue::BoolOpt(None) => "NULL".to_string(),
-            #[cfg(feature = "decimal")]
-            crate::DatabaseValue::DecimalOpt(None) => "NULL".to_string(),
-            #[cfg(feature = "uuid")]
-            crate::DatabaseValue::UuidOpt(None) => "NULL".to_string(),
-            crate::DatabaseValue::UInt64(i) | crate::DatabaseValue::UInt64Opt(Some(i)) => {
-                i.to_string()
-            }
-            crate::DatabaseValue::Real64(f) | crate::DatabaseValue::Real64Opt(Some(f)) => {
-                f.to_string()
-            }
-            crate::DatabaseValue::Real32(f) | crate::DatabaseValue::Real32Opt(Some(f)) => {
-                f.to_string()
-            }
-            #[cfg(feature = "decimal")]
-            crate::DatabaseValue::Decimal(d) | crate::DatabaseValue::DecimalOpt(Some(d)) => {
-                format!("'{d}'")
-            }
-            #[cfg(feature = "uuid")]
-            crate::DatabaseValue::Uuid(u) | crate::DatabaseValue::UuidOpt(Some(u)) => {
-                format!("'{u}'")
-            }
-            crate::DatabaseValue::Bool(b) | crate::DatabaseValue::BoolOpt(Some(b)) => {
-                if *b { "1" } else { "0" }.to_string()
-            }
-            crate::DatabaseValue::DateTime(dt) => format!("'{}'", dt.format("%Y-%m-%d %H:%M:%S")),
-            crate::DatabaseValue::Now => "CURRENT_TIMESTAMP".to_string(),
-            crate::DatabaseValue::NowPlus(_) => return Err(RusqliteDatabaseError::InvalidRequest),
-            other => crate::sqlite_common::sqlite_literal(other),
-        };
-
-        write!(new_column_def, " DEFAULT {default_str}").unwrap();
-    }
-
-    // Find and replace the column definition using regex
-    // Pattern matches: column_name followed by type and optional constraints
-    let column_pattern = format!(
-        r"`?{}`?\s+\w+(\s+(NOT\s+NULL|PRIMARY\s+KEY|UNIQUE|CHECK\s*\([^)]+\)|DEFAULT\s+[^,\s)]+|GENERATED\s+[^,)]+))*",
-        regex::escape(column_name)
-    );
-
-    let re =
-        regex::Regex::new(&column_pattern).map_err(|_| RusqliteDatabaseError::InvalidRequest)?;
-
-    let modified_sql = re.replace(original_sql, new_column_def.as_str());
-
-    // Replace table name
-    let final_sql = modified_sql.replace(original_table_name, new_table_name);
-
-    Ok(final_sql)
-}
-
-#[cfg(all(test, feature = "schema"))]
-mod sql_parsing_tests {
-    use super::*;
-
-    #[test]
-    fn test_modify_create_table_sql_simple_column() {
-        let original_sql =
-            "CREATE TABLE test_table (id INTEGER PRIMARY KEY, name TEXT, age INTEGER)";
-        let result = modify_create_table_sql(
-            original_sql,
-            "test_table",
-            "temp_table",
-            "age",
-            &crate::schema::DataType::BigInt,
-            Some(false),
-            Some(&crate::DatabaseValue::Int64(18)),
-        )
-        .unwrap();
-
-        // Should replace table name and modify the age column
-        assert!(result.contains("temp_table"));
-        assert!(result.contains("`age` INTEGER NOT NULL DEFAULT 18"));
-        // Other columns should remain unchanged
-        assert!(result.contains("id INTEGER PRIMARY KEY"));
-        assert!(result.contains("name TEXT"));
-    }
-
-    #[test]
-    fn test_modify_create_table_sql_change_data_type() {
-        let original_sql =
-            "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT, active BOOLEAN)";
-        let result = modify_create_table_sql(
-            original_sql,
-            "users",
-            "users_temp",
-            "active",
-            &crate::schema::DataType::SmallInt,
-            Some(true),
-            None,
-        )
-        .unwrap();
-
-        // Should change BOOLEAN to INTEGER (SmallInt maps to INTEGER in SQLite)
-        assert!(result.contains("users_temp"));
-        assert!(result.contains("`active` INTEGER"));
-        // Should not add NOT NULL since nullable=true
-        assert!(!result.contains("`active` INTEGER NOT NULL"));
-        // Should not add DEFAULT since none provided
-        assert!(!result.contains("DEFAULT"));
-    }
-}
-
-#[cfg(feature = "schema")]
-#[allow(clippy::too_many_lines)]
-fn rusqlite_exec_table_recreation_workaround(
-    connection: &Connection,
-    table_name: &str,
-    column_name: &str,
-    new_data_type: &crate::schema::DataType,
-    new_nullable: Option<bool>,
-    new_default: Option<&crate::DatabaseValue>,
-) -> Result<(), DatabaseError> {
-    // Begin transaction
-    connection
-        .execute("BEGIN TRANSACTION", [])
-        .map_err(RusqliteDatabaseError::Rusqlite)?;
-
-    let result = (|| -> Result<(), RusqliteDatabaseError> {
-        // Step 1: Check and disable foreign keys if enabled
-        let foreign_keys_enabled: i32 = connection
-            .query_row("PRAGMA foreign_keys", [], |row| row.get(0))
-            .map_err(RusqliteDatabaseError::Rusqlite)?;
-
-        if foreign_keys_enabled == 1 {
-            connection
-                .execute("PRAGMA foreign_keys=OFF", [])
-                .map_err(RusqliteDatabaseError::Rusqlite)?;
-        }
-
-        // Step 2: Save existing schema objects (indexes, triggers, views)
-        let mut schema_stmt = connection
-            .prepare("SELECT sql FROM sqlite_master WHERE tbl_name=? AND type IN ('index','trigger','view') AND sql IS NOT NULL")
-            .map_err(RusqliteDatabaseError::Rusqlite)?;
-
-        let schema_objects: Vec<String> = schema_stmt
-            .query_map([table_name], |row| row.get::<_, String>(0))
-            .map_err(RusqliteDatabaseError::Rusqlite)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(RusqliteDatabaseError::Rusqlite)?;
-
-        // Step 3: Get original table schema and column info
-        let original_sql: String = connection
-            .query_row(
-                "SELECT sql FROM sqlite_master WHERE type='table' AND name=?",
-                [table_name],
-                |row| row.get(0),
-            )
-            .map_err(RusqliteDatabaseError::Rusqlite)?;
-
-        // Step 4: Create temporary table name
-        let temp_table = format!(
-            "{}_temp_{}",
-            table_name,
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_secs()
-        );
-
-        // Step 5: Parse and modify the CREATE TABLE SQL to update the column definition
-        let new_table_sql = modify_create_table_sql(
-            &original_sql,
-            table_name,
-            &temp_table,
-            column_name,
-            new_data_type,
-            new_nullable,
-            new_default,
-        )?;
-
-        connection
-            .execute(&new_table_sql, [])
-            .map_err(RusqliteDatabaseError::Rusqlite)?;
-
-        // Step 6: Get column list for INSERT SELECT
-        let mut columns_stmt = connection
-            .prepare(&format!("PRAGMA table_info({table_name})"))
-            .map_err(RusqliteDatabaseError::Rusqlite)?;
-
-        let columns: Vec<String> = columns_stmt
-            .query_map([], |row| row.get::<_, String>(1))
-            .map_err(RusqliteDatabaseError::Rusqlite)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(RusqliteDatabaseError::Rusqlite)?;
-
-        // Step 7: Copy data with potential type conversion for the modified column
-        let column_list = columns
-            .iter()
-            .map(|col| {
-                if col == column_name {
-                    // Apply CAST for the modified column to ensure proper type conversion
-                    let cast_type = match new_data_type {
-                        crate::schema::DataType::Text
-                        | crate::schema::DataType::VarChar(_)
-                        | crate::schema::DataType::Char(_)
-                        | crate::schema::DataType::Date
-                        | crate::schema::DataType::Time
-                        | crate::schema::DataType::DateTime
-                        | crate::schema::DataType::Timestamp
-                        | crate::schema::DataType::Json
-                        | crate::schema::DataType::Jsonb
-                        | crate::schema::DataType::Uuid
-                        | crate::schema::DataType::Xml
-                        | crate::schema::DataType::Array(_)
-                        | crate::schema::DataType::Inet
-                        | crate::schema::DataType::MacAddr
-                        | crate::schema::DataType::Custom(_) => "TEXT",
-                        crate::schema::DataType::Bool
-                        | crate::schema::DataType::TinyInt
-                        | crate::schema::DataType::SmallInt
-                        | crate::schema::DataType::Int
-                        | crate::schema::DataType::BigInt
-                        | crate::schema::DataType::TinyIntUnsigned
-                        | crate::schema::DataType::SmallIntUnsigned
-                        | crate::schema::DataType::IntUnsigned
-                        | crate::schema::DataType::BigIntUnsigned
-                        | crate::schema::DataType::Serial
-                        | crate::schema::DataType::BigSerial => "INTEGER",
-                        crate::schema::DataType::Real
-                        | crate::schema::DataType::Double
-                        | crate::schema::DataType::Decimal(_, _)
-                        | crate::schema::DataType::Money => "REAL",
-                        crate::schema::DataType::Blob | crate::schema::DataType::Binary(_) => {
-                            "BLOB"
-                        }
-                    };
-                    format!("CAST(`{col}` AS {cast_type}) AS `{col}`")
-                } else {
-                    format!("`{col}`")
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-
-        connection
-            .execute(
-                &format!("INSERT INTO {temp_table} SELECT {column_list} FROM {table_name}"),
-                [],
-            )
-            .map_err(RusqliteDatabaseError::Rusqlite)?;
-
-        // Step 8: Drop old table
-        connection
-            .execute(&format!("DROP TABLE {table_name}"), [])
-            .map_err(RusqliteDatabaseError::Rusqlite)?;
-
-        // Step 9: Rename temp table to original name
-        connection
-            .execute(
-                &format!("ALTER TABLE {temp_table} RENAME TO {table_name}"),
-                [],
-            )
-            .map_err(RusqliteDatabaseError::Rusqlite)?;
-
-        // Step 10: Recreate schema objects
-        for schema_sql in schema_objects {
-            // Skip auto-indexes and internal indexes
-            if !schema_sql.to_uppercase().contains("AUTOINDEX") {
-                connection
-                    .execute(&schema_sql, [])
-                    .map_err(RusqliteDatabaseError::Rusqlite)?;
-            }
-        }
-
-        // Step 11: Re-enable foreign keys if they were enabled
-        if foreign_keys_enabled == 1 {
-            connection
-                .execute("PRAGMA foreign_keys=ON", [])
-                .map_err(RusqliteDatabaseError::Rusqlite)?;
-
-            // Step 12: Check foreign key integrity
-            let mut fk_stmt = connection
-                .prepare("PRAGMA foreign_key_check")
-                .map_err(RusqliteDatabaseError::Rusqlite)?;
-            let fk_violations: Vec<String> = fk_stmt
-                .query_map([], |row| row.get::<_, String>(0))
-                .map_err(RusqliteDatabaseError::Rusqlite)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(RusqliteDatabaseError::Rusqlite)?;
-
-            if !fk_violations.is_empty() {
-                return Err(RusqliteDatabaseError::Rusqlite(
-                    rusqlite::Error::SqliteFailure(
-                        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY),
-                        Some("Foreign key violations detected after table recreation".to_string()),
-                    ),
-                ));
-            }
-        }
-
-        Ok(())
-    })();
-
-    match result {
-        Ok(()) => {
-            connection
-                .execute("COMMIT", [])
-                .map_err(RusqliteDatabaseError::Rusqlite)?;
-            Ok(())
-        }
-        Err(e) => {
-            let _ = connection.execute("ROLLBACK", []);
-            Err(DatabaseError::Rusqlite(e))
-        }
-    }
 }
 
 fn update_and_get_row(

@@ -161,11 +161,11 @@ async fn cascade_dependencies_use_exact_identifiers_and_rollback_together() {
 }
 
 #[tokio::test]
-async fn rejected_modify_default_releases_connection_without_schema_changes() {
+async fn rejected_modify_releases_connection_without_schema_changes() {
     let db = RusqliteDatabase::new(vec![Arc::new(switchy_async::sync::Mutex::new(
         rusqlite::Connection::open_in_memory().unwrap(),
     ))]);
-    db.create_table("rejected_default")
+    db.create_table("rejected")
         .column(Column {
             name: "payload".into(),
             data_type: DataType::Text,
@@ -176,30 +176,17 @@ async fn rejected_modify_default_releases_connection_without_schema_changes() {
         .execute(&db)
         .await
         .unwrap();
-    let before = db
-        .get_table_info("rejected_default")
+    db.exec_raw("INSERT INTO rejected VALUES (NULL)")
         .await
-        .unwrap()
         .unwrap();
-    let error = alter_table("rejected_default")
-        .modify_column(
-            "payload".into(),
-            DataType::Text,
-            Some(true),
-            Some(switchy_database::DatabaseValue::StringOpt(None)),
-        )
+    let before = db.get_table_info("rejected").await.unwrap().unwrap();
+    let error = alter_table("rejected")
+        .modify_column("payload".into(), DataType::Text, Some(false), None)
         .execute(&db)
         .await
         .unwrap_err();
-    assert!(matches!(
-        error,
-        switchy_database::DatabaseError::InvalidSchema(_)
-    ));
-    let after = db
-        .get_table_info("rejected_default")
-        .await
-        .unwrap()
-        .unwrap();
+    assert!(error.to_string().contains("NOT NULL"), "{error}");
+    let after = db.get_table_info("rejected").await.unwrap().unwrap();
     assert_eq!(before.columns, after.columns);
     // A fresh transaction must work: validation must not strand an open BEGIN.
     let transaction = db.begin_transaction().await.unwrap();

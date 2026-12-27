@@ -1150,8 +1150,9 @@ pub enum AlterOperation {
 ///
 /// ## Backend-Specific Notes
 ///
-/// * **`SQLite`**: Limited ALTER TABLE support. Some operations use table recreation workarounds.
-/// * **Column Order**: Modified columns may be added at the end of the table in `SQLite`.
+/// * **`SQLite`**: Limited ALTER TABLE support. Modifying a column makes the table again, with its
+///   rows, constraints, indexes, triggers and column order. See
+///   [`modify_column`](Self::modify_column).
 /// * **Transactions**: All operations are wrapped in transactions for atomicity.
 ///
 /// ## Examples
@@ -1280,6 +1281,29 @@ impl AlterTableStatement<'_> {
     }
 
     /// Modifies a column's data type, nullability, or default value
+    ///
+    /// # `SQLite`
+    ///
+    /// With rusqlite, sqlx and Turso:
+    ///
+    /// * `None` for the nullability or the default leaves what the column has.
+    /// * **Not in every transaction**: the table is made again with foreign keys off, which
+    ///   `SQLite` cannot do in a transaction. Within one,
+    ///   [`UnsupportedOperation`](DatabaseError::UnsupportedOperation) is returned if foreign keys
+    ///   are enforced and any refers to the table. Run it outside of a transaction, or turn
+    ///   foreign keys off before the transaction begins.
+    /// * Values are converted if the new type is stored differently, such as text to numbers. The
+    ///   change is refused if any would become another value: `'abc'`, `'1.5'` or an empty text as
+    ///   an integer, or an integer that a floating-point number cannot hold. If both types are
+    ///   stored alike, such as `BOOLEAN` and `INTEGER`, or the new one is [`DataType::Custom`],
+    ///   the values stay as they are.
+    /// * The change is also refused if a row breaks a constraint of the new definition, whatever its
+    ///   `ON CONFLICT` clauses say, or a foreign key from or to the table, and if a null key would
+    ///   become a number, as in `INTEGER PRIMARY KEY`.
+    /// * Temporary tables cannot be changed, nor a table while a temporary one of the same name
+    ///   hides it, or hides a table whose triggers name it.
+    /// * A change that is refused or fails leaves everything as it was. If the future is dropped
+    ///   within a transaction, roll that back, as the change may be half done.
     #[must_use]
     pub fn modify_column(
         mut self,
@@ -1305,12 +1329,7 @@ impl AlterTableStatement<'_> {
     ///
     /// # Notes
     ///
-    /// * **Column Order Changes**: For `SQLite` MODIFY COLUMN operations, column order may change
-    ///   as new columns are added at the end of the table. Do not rely on SELECT * or positional
-    ///   parameters.
     /// * **Transaction Safety**: All operations are wrapped in transactions for atomicity.
-    /// * **`SQLite` Workarounds**: Uses hybrid approach - native operations when possible,
-    ///   column-based workarounds for MODIFY COLUMN, table recreation as fallback.
     pub async fn execute(self, db: &dyn Database) -> Result<(), DatabaseError> {
         db.exec_alter_table(&self).await
     }

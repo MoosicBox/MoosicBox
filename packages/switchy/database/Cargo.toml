@@ -108,6 +108,7 @@ switchy_database_connection = { workspace = true, features = [
     "sqlite-sqlx",
     "turso",
 ], default-features = false }
+tempfile = { workspace = true }
 test-log = { workspace = true }
 tokio = { workspace = true, features = [
     "io-util",
@@ -220,6 +221,8 @@ sqlite-sqlx = [
     "placeholder-question-mark",
     "sqlx",
     "sqlx/sqlite",
+    "tokio/rt",
+    "tokio/time",
 ]
 sqlx = ["_any_backend", "_tokio"]
 turso = [

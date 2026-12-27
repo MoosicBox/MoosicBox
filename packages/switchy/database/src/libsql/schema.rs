@@ -10,8 +10,11 @@
 
 use std::fmt::Write as _;
 
-use crate::schema::{AlterOperation, DataType};
-use crate::{DatabaseError, DatabaseValue, sqlite_common::sqlite_literal};
+use crate::DatabaseError;
+#[cfg(any(feature = "cascade", test))]
+use crate::DatabaseValue;
+use crate::schema::AlterOperation;
+use crate::sqlite_common::{sqlite_literal, sqlite_type_name};
 
 use super::Executor;
 
@@ -23,41 +26,6 @@ fn identifier(name: &str) -> String {
 #[cfg(feature = "cascade")]
 fn quoted(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
-}
-
-/// The `SQLite` type a [`DataType`] is stored as.
-fn type_sql(data_type: &DataType) -> String {
-    match data_type {
-        DataType::VarChar(size) => format!("VARCHAR({size})"),
-        DataType::Char(size) => format!("CHAR({size})"),
-        DataType::Text
-        | DataType::Date
-        | DataType::Time
-        | DataType::DateTime
-        | DataType::Timestamp
-        | DataType::Json
-        | DataType::Jsonb
-        | DataType::Uuid
-        | DataType::Xml
-        | DataType::Array(..)
-        | DataType::Inet
-        | DataType::MacAddr
-        | DataType::Decimal(..) => "TEXT".to_string(),
-        DataType::Bool
-        | DataType::TinyInt
-        | DataType::SmallInt
-        | DataType::Int
-        | DataType::BigInt
-        | DataType::TinyIntUnsigned
-        | DataType::SmallIntUnsigned
-        | DataType::IntUnsigned
-        | DataType::BigIntUnsigned
-        | DataType::Serial
-        | DataType::BigSerial => "INTEGER".to_string(),
-        DataType::Real | DataType::Double | DataType::Money => "REAL".to_string(),
-        DataType::Blob | DataType::Binary(_) => "BLOB".to_string(),
-        DataType::Custom(name) => name.clone(),
-    }
 }
 
 /// `CREATE TABLE` for `statement`.
@@ -96,7 +64,7 @@ pub(super) fn create_table_sql(
         }
         sql.push_str(&identifier(&column.name));
         sql.push(' ');
-        sql.push_str(&type_sql(&column.data_type));
+        sql.push_str(&sqlite_type_name(&column.data_type));
         if !column.nullable {
             sql.push_str(" NOT NULL");
         }
@@ -335,7 +303,7 @@ pub(super) fn alter_table_sql(
                 let mut sql = format!(
                     "ALTER TABLE {table} ADD COLUMN {} {}",
                     identifier(name),
-                    type_sql(data_type)
+                    sqlite_type_name(data_type)
                 );
                 if !nullable {
                     sql.push_str(" NOT NULL");
@@ -372,7 +340,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
-    use crate::schema::Column;
+    use crate::schema::{Column, DataType};
 
     #[test]
     fn create_table_quotes_defaults_and_keys() {

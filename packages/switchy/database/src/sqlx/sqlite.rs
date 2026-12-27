@@ -27,6 +27,8 @@ use sqlx::{
     sqlite::{SqliteArguments, SqliteRow, SqliteValueRef},
 };
 use switchy_async::sync::Mutex;
+#[cfg(feature = "schema")]
+use switchy_async::sync::OwnedMutexGuard;
 use thiserror::Error;
 
 #[cfg(feature = "raw-sql")]
@@ -486,9 +488,10 @@ use switchy_database::sqlx::sqlite::update_multi;
 #[derive(Debug)]
 pub struct SqliteSqlxDatabase {
     pool: Arc<Mutex<SqlitePool>>,
-    #[allow(clippy::type_complexity)]
-    connection: Arc<Mutex<Option<Arc<Mutex<PoolConnection<Sqlite>>>>>>,
+    connection: Arc<Mutex<Option<SharedConnection>>>,
 }
+
+type SharedConnection = Arc<Mutex<PoolConnection<Sqlite>>>;
 
 impl SqliteSqlxDatabase {
     /// Creates a new database instance from an `SQLx` connection pool
@@ -931,11 +934,24 @@ impl Database for SqliteSqlxDatabase {
                 "Add-column CHECK on this backend".into(),
             ));
         }
-        sqlite_sqlx_exec_alter_table(
-            self.get_connection_internal().await?.lock().await.as_mut(),
-            statement,
-        )
-        .await?;
+        let connection = self.get_connection_internal().await?;
+        let mut altered = AlteredConnection {
+            locked: Some(LockedConnection {
+                guard: connection.clone().lock_owned().await,
+                connection,
+            }),
+            kept: self.connection.clone(),
+            foreign_keys_suspended: false,
+        };
+        if let Some(locked) = &mut altered.locked {
+            sqlite_sqlx_exec_alter_table(
+                locked.guard.as_mut(),
+                Some(&mut altered.foreign_keys_suspended),
+                statement,
+            )
+            .await?;
+        }
+        drop(altered);
 
         // Clear cached connection to ensure subsequent queries see the updated schema
         self.clear_connection_cache().await;
@@ -1471,7 +1487,7 @@ fn build_values_props(values: &[(&str, Box<dyn Expression>)], index: &AtomicU16)
 
 /// Quotes one exact `SQLite` schema identifier, even in raw-enabled builds.
 /// Names read back from `SQLite` are data, not trusted SQL fragments.
-#[cfg(feature = "schema")]
+#[cfg(any(feature = "cascade", all(feature = "schema", test)))]
 fn quote_schema_identifier(identifier: &str) -> String {
     format!("\"{}\"", identifier.replace('"', "\"\""))
 }
@@ -2019,12 +2035,149 @@ pub(crate) async fn sqlite_sqlx_exec_drop_index(
     Ok(())
 }
 
+/// The connection that a database keeps, for as long as a table is altered on it.
+#[cfg(feature = "schema")]
+struct AlteredConnection {
+    /// Only taken on drop.
+    locked: Option<LockedConnection>,
+    /// Where the database keeps it.
+    kept: Arc<Mutex<Option<SharedConnection>>>,
+    foreign_keys_suspended: bool,
+}
+
+#[cfg(feature = "schema")]
+struct LockedConnection {
+    guard: OwnedMutexGuard<PoolConnection<Sqlite>>,
+    /// What `guard` locks.
+    connection: SharedConnection,
+}
+
+#[cfg(feature = "schema")]
+impl Drop for AlteredConnection {
+    /// Settles a connection whose change was dropped halfway, before anyone else gets it.
+    ///
+    /// This has a thread and a runtime of its own, as nothing can be awaited here, and the
+    /// caller's runtime may be gone.
+    fn drop(&mut self) {
+        if !self.foreign_keys_suspended {
+            return;
+        }
+        // Moved, as the thread has to see whether it has the last reference.
+        let Some(locked) = self.locked.take() else {
+            return;
+        };
+        let kept = self.kept.clone();
+        let settled = std::thread::Builder::new()
+            .name("sqlite-settle".to_string())
+            .spawn(move || {
+                match tokio::runtime::Builder::new_current_thread()
+                    .enable_time()
+                    .build()
+                {
+                    Ok(runtime) => runtime.block_on(settle(locked, &kept)),
+                    Err(e) => log::error!("No runtime to turn foreign keys on again with: {e}"),
+                }
+            });
+        if let Err(e) = settled {
+            log::error!("No thread to turn foreign keys on again with: {e}");
+        }
+    }
+}
+
+/// Roll back what a dropped change left behind and turn foreign keys on again. If that fails,
+/// the connection is closed, and the database gets another one.
+///
+/// If nobody else has the connection, it is back in the pool or closed when this returns. Its own
+/// drop would leave that to a task, which the end of the runtime cancels, and with the connection
+/// a database in memory would be gone.
+#[cfg(feature = "schema")]
+async fn settle(locked: LockedConnection, kept: &Mutex<Option<SharedConnection>>) {
+    let LockedConnection {
+        mut guard,
+        connection,
+    } = locked;
+    let result = crate::sqlite_alter::settle(&mut SqlxAlterConnection {
+        connection: guard.as_mut(),
+        foreign_keys_suspended: None,
+    })
+    .await;
+    if let Err(e) = &result {
+        log::error!("Closing a connection whose foreign keys do not turn on again: {e}");
+        kept.lock()
+            .await
+            .take_if(|kept| Arc::ptr_eq(kept, &connection));
+        // Those who already wait for this connection get errors from it, rather than write
+        // without foreign keys or into a transaction that nobody commits.
+        if let Ok(mut handle) = guard.lock_handle().await {
+            handle.set_progress_handler(1, || false);
+        }
+        guard.close_on_drop();
+    }
+    drop(guard);
+
+    if let Some(last) = Arc::into_inner(connection) {
+        let mut connection = last.into_inner();
+        if result.is_ok() {
+            connection.return_to_pool().await;
+        } else if let Err(e) = connection.close().await {
+            log::debug!("Failed to close a connection: {e}");
+        }
+    }
+}
+
+#[cfg(feature = "schema")]
+struct SqlxAlterConnection<'a> {
+    connection: &'a mut SqliteConnection,
+    /// Where to note that foreign keys are suspended. `None` in a transaction.
+    foreign_keys_suspended: Option<&'a mut bool>,
+}
+
+#[cfg(feature = "schema")]
+#[async_trait]
+impl crate::sqlite_alter::AlterConnection for SqlxAlterConnection<'_> {
+    fn in_transaction(&self) -> Result<bool, DatabaseError> {
+        Ok(self.foreign_keys_suspended.is_none())
+    }
+
+    fn set_foreign_keys_suspended(&mut self, suspended: bool) {
+        if let Some(foreign_keys_suspended) = &mut self.foreign_keys_suspended {
+            **foreign_keys_suspended = suspended;
+        }
+    }
+
+    async fn execute(&mut self, sql: &str) -> Result<(), DatabaseError> {
+        self.connection
+            .execute(sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_string())))
+            .await
+            .map_err(SqlxDatabaseError::Sqlx)?;
+        Ok(())
+    }
+
+    async fn query(&mut self, sql: &str) -> Result<Vec<Vec<DatabaseValue>>, DatabaseError> {
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.to_string()))
+            .fetch_all(&mut *self.connection)
+            .await
+            .map_err(SqlxDatabaseError::Sqlx)?;
+        rows.iter()
+            .map(|row| {
+                (0..row.len())
+                    .map(|i| column_value(&row.try_get_raw(i)?))
+                    .collect::<Result<_, sqlx::Error>>()
+                    .map_err(|e| SqlxDatabaseError::Sqlx(e).into())
+            })
+            .collect()
+    }
+}
+
+/// `foreign_keys_suspended` is where to note that foreign keys are suspended, or `None` in a
+/// transaction.
 #[cfg(feature = "schema")]
 #[allow(clippy::too_many_lines)]
-pub(crate) async fn sqlite_sqlx_exec_alter_table(
+async fn sqlite_sqlx_exec_alter_table(
     connection: &mut SqliteConnection,
+    mut foreign_keys_suspended: Option<&mut bool>,
     statement: &crate::schema::AlterTableStatement<'_>,
-) -> Result<(), SqlxDatabaseError> {
+) -> Result<(), DatabaseError> {
     use crate::schema::AlterOperation;
 
     for operation in &statement.operations {
@@ -2146,7 +2299,8 @@ pub(crate) async fn sqlite_sqlx_exec_alter_table(
                                         indexes.len(),
                                         foreign_keys.len()
                                     ),
-                                )));
+                                ))
+                                .into());
                             }
                         }
                         DropBehavior::Default => {
@@ -2182,593 +2336,25 @@ pub(crate) async fn sqlite_sqlx_exec_alter_table(
                 new_nullable,
                 new_default,
             } => {
-                // Use decision tree to determine correct workaround approach
-                if column_requires_table_recreation(connection, statement.table_name, name).await? {
-                    // Use table recreation for complex columns (PRIMARY KEY, UNIQUE, CHECK, GENERATED)
-                    sqlite_sqlx_exec_table_recreation_workaround(
-                        connection,
-                        statement.table_name,
-                        name,
-                        new_data_type.clone(),
-                        *new_nullable,
-                        new_default.as_ref(),
-                    )
-                    .await?;
-                } else {
-                    // Use column-based workaround for simple columns
-                    sqlite_sqlx_exec_modify_column_workaround(
-                        connection,
-                        statement.table_name,
-                        name,
-                        new_data_type.clone(),
-                        *new_nullable,
-                        new_default.as_ref(),
-                    )
-                    .await?;
-                }
+                crate::sqlite_alter::change_column(
+                    &mut SqlxAlterConnection {
+                        connection: &mut *connection,
+                        foreign_keys_suspended: foreign_keys_suspended.as_deref_mut(),
+                    },
+                    statement.table_name,
+                    &crate::sqlite_alter::ColumnChange {
+                        column: name,
+                        data_type: new_data_type,
+                        nullable: *new_nullable,
+                        default: new_default.as_ref(),
+                    },
+                )
+                .await?;
             }
         }
     }
 
     Ok(())
-}
-
-#[cfg(feature = "schema")]
-#[allow(clippy::too_many_lines)]
-async fn sqlite_sqlx_exec_modify_column_workaround(
-    connection: &mut SqliteConnection,
-    table_name: &str,
-    column_name: &str,
-    new_data_type: crate::schema::DataType,
-    new_nullable: Option<bool>,
-    new_default: Option<&crate::DatabaseValue>,
-) -> Result<(), SqlxDatabaseError> {
-    use sqlx::Connection;
-
-    // Implementation of the column-based workaround for MODIFY COLUMN
-
-    let type_str = match new_data_type {
-        crate::schema::DataType::VarChar(len) => format!("VARCHAR({len})"),
-        crate::schema::DataType::Text
-        | crate::schema::DataType::Date
-        | crate::schema::DataType::Time
-        | crate::schema::DataType::DateTime
-        | crate::schema::DataType::Timestamp
-        | crate::schema::DataType::Json
-        | crate::schema::DataType::Jsonb
-        | crate::schema::DataType::Uuid
-        | crate::schema::DataType::Xml
-        | crate::schema::DataType::Array(_)
-        | crate::schema::DataType::Inet
-        | crate::schema::DataType::MacAddr => "TEXT".to_string(),
-        crate::schema::DataType::Char(len) => format!("CHAR({len})"),
-        crate::schema::DataType::Bool
-        | crate::schema::DataType::TinyInt
-        | crate::schema::DataType::SmallInt
-        | crate::schema::DataType::Int
-        | crate::schema::DataType::BigInt
-        | crate::schema::DataType::TinyIntUnsigned
-        | crate::schema::DataType::SmallIntUnsigned
-        | crate::schema::DataType::IntUnsigned
-        | crate::schema::DataType::BigIntUnsigned
-        | crate::schema::DataType::Serial
-        | crate::schema::DataType::BigSerial => "INTEGER".to_string(),
-        crate::schema::DataType::Real
-        | crate::schema::DataType::Double
-        | crate::schema::DataType::Decimal(_, _)
-        | crate::schema::DataType::Money => "REAL".to_string(),
-        crate::schema::DataType::Blob | crate::schema::DataType::Binary(_) => "BLOB".to_string(),
-        crate::schema::DataType::Custom(type_name) => type_name.clone(),
-    };
-
-    let temp_column = format!(
-        "{}_temp_{}",
-        column_name,
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs()
-    );
-
-    // Execute the column-based workaround in a transaction
-    let mut tx = connection.begin().await.map_err(SqlxDatabaseError::Sqlx)?;
-
-    // Step 1: Add temporary column with new type
-    let nullable_str = match new_nullable {
-        Some(true) | None => "",
-        Some(false) => " NOT NULL",
-    };
-
-    let default_str = match new_default {
-        Some(val) => {
-            let val_str = match val {
-                crate::DatabaseValue::String(s) => format!("'{s}'"),
-                crate::DatabaseValue::Int64(n) => n.to_string(),
-                crate::DatabaseValue::UInt8(n) => n.to_string(),
-                crate::DatabaseValue::UInt16(n) => n.to_string(),
-                crate::DatabaseValue::UInt32(n) => n.to_string(),
-                crate::DatabaseValue::UInt64(n) => n.to_string(),
-                crate::DatabaseValue::Bool(b) => if *b { "1" } else { "0" }.to_string(),
-                crate::DatabaseValue::Real64(r) => r.to_string(),
-                crate::DatabaseValue::Null => "NULL".to_string(),
-                crate::DatabaseValue::Now => "CURRENT_TIMESTAMP".to_string(),
-                #[cfg(feature = "decimal")]
-                crate::DatabaseValue::Decimal(d) | crate::DatabaseValue::DecimalOpt(Some(d)) => {
-                    format!("'{d}'")
-                }
-                #[cfg(feature = "uuid")]
-                crate::DatabaseValue::Uuid(u) | crate::DatabaseValue::UuidOpt(Some(u)) => {
-                    format!("'{u}'")
-                }
-                _ => {
-                    return Err(SqlxDatabaseError::Sqlx(sqlx::Error::TypeNotFound {
-                        type_name: "Unsupported default value type for MODIFY COLUMN".to_string(),
-                    }));
-                }
-            };
-            format!(" DEFAULT {val_str}")
-        }
-        None => String::new(),
-    };
-
-    tx.execute(sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "ALTER TABLE {table_name} ADD COLUMN `{temp_column}` {type_str}{nullable_str}{default_str}"
-    ))))
-    .await
-    .map_err(SqlxDatabaseError::Sqlx)?;
-
-    // Step 2: Copy and convert data
-    tx.execute(sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "UPDATE {table_name} SET `{temp_column}` = CAST(`{column_name}` AS {type_str})"
-    ))))
-    .await
-    .map_err(SqlxDatabaseError::Sqlx)?;
-
-    // Step 3: Drop original column
-    tx.execute(sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "ALTER TABLE {table_name} DROP COLUMN `{column_name}`"
-    ))))
-    .await
-    .map_err(SqlxDatabaseError::Sqlx)?;
-
-    // Step 4: Add column with original name and new type
-    tx.execute(sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "ALTER TABLE {table_name} ADD COLUMN `{column_name}` {type_str}{nullable_str}{default_str}"
-    ))))
-    .await
-    .map_err(SqlxDatabaseError::Sqlx)?;
-
-    // Step 5: Copy data from temp to final column
-    tx.execute(sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "UPDATE {table_name} SET `{column_name}` = `{temp_column}`"
-    ))))
-    .await
-    .map_err(SqlxDatabaseError::Sqlx)?;
-
-    // Step 6: Drop temporary column
-    tx.execute(sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "ALTER TABLE {table_name} DROP COLUMN `{temp_column}`"
-    ))))
-    .await
-    .map_err(SqlxDatabaseError::Sqlx)?;
-
-    tx.commit().await.map_err(SqlxDatabaseError::Sqlx)?;
-
-    Ok(())
-}
-
-#[cfg(feature = "schema")]
-async fn column_requires_table_recreation(
-    connection: &mut SqliteConnection,
-    table_name: &str,
-    column_name: &str,
-) -> Result<bool, SqlxDatabaseError> {
-    // Check if column is PRIMARY KEY
-    let table_sql: String =
-        sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE type='table' AND name=?")
-            .bind(table_name)
-            .fetch_one(&mut *connection)
-            .await
-            .map_err(SqlxDatabaseError::Sqlx)?;
-
-    // Parse CREATE TABLE SQL to check for constraints
-    let table_sql_upper = table_sql.to_uppercase();
-    let column_name_upper = column_name.to_uppercase();
-
-    // Check for PRIMARY KEY - look for the pattern: column_name ... PRIMARY KEY
-    if table_sql_upper.contains(&format!("{column_name_upper} "))
-        && table_sql_upper.contains("PRIMARY KEY")
-    {
-        let column_pos = table_sql_upper.find(&column_name_upper);
-        let pk_pos = table_sql_upper.find("PRIMARY KEY");
-        if let (Some(col_pos), Some(pk_pos)) = (column_pos, pk_pos) {
-            // If PRIMARY KEY appears within 200 characters after column name, likely the same column
-            if pk_pos > col_pos && (pk_pos - col_pos) < 200 {
-                return Ok(true);
-            }
-        }
-    }
-
-    // Check for UNIQUE constraint on this column
-    if table_sql_upper.contains(&format!("{column_name_upper} "))
-        && table_sql_upper.contains("UNIQUE")
-    {
-        let column_pos = table_sql_upper.find(&column_name_upper);
-        let unique_pos = table_sql_upper.find("UNIQUE");
-        if let (Some(col_pos), Some(unique_pos)) = (column_pos, unique_pos) {
-            // If UNIQUE appears within 100 characters after column name
-            if unique_pos > col_pos && (unique_pos - col_pos) < 100 {
-                return Ok(true);
-            }
-        }
-    }
-
-    // Check for CHECK constraint mentioning this column
-    if table_sql_upper.contains("CHECK") && table_sql_upper.contains(&column_name_upper) {
-        return Ok(true);
-    }
-
-    // Check for GENERATED column
-    if table_sql_upper.contains(&format!("{column_name_upper} "))
-        && table_sql_upper.contains("GENERATED")
-    {
-        return Ok(true);
-    }
-
-    // Check for UNIQUE indexes on this column
-    let index_sqls: Vec<String> = sqlx::query_scalar(
-        "SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name=? AND sql IS NOT NULL",
-    )
-    .bind(table_name)
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(SqlxDatabaseError::Sqlx)?;
-
-    for index_sql in index_sqls {
-        let index_sql_upper = index_sql.to_uppercase();
-        if index_sql_upper.contains("UNIQUE") && index_sql_upper.contains(&column_name_upper) {
-            return Ok(true);
-        }
-    }
-
-    // If none of the above conditions are met, we can use the simple column-based approach
-    Ok(false)
-}
-
-#[cfg(feature = "schema")]
-#[allow(clippy::too_many_lines)]
-fn sqlite_modify_create_table_sql(
-    original_sql: &str,
-    original_table_name: &str,
-    new_table_name: &str,
-    column_name: &str,
-    new_data_type: &crate::schema::DataType,
-    new_nullable: Option<bool>,
-    new_default: Option<&crate::DatabaseValue>,
-) -> Result<String, SqlxDatabaseError> {
-    // Simple regex-based approach to modify column definition
-    // This handles most common cases but could be enhanced with a proper SQL parser
-
-    let data_type_str = match new_data_type {
-        crate::schema::DataType::Bool
-        | crate::schema::DataType::TinyInt
-        | crate::schema::DataType::SmallInt
-        | crate::schema::DataType::Int
-        | crate::schema::DataType::BigInt
-        | crate::schema::DataType::TinyIntUnsigned
-        | crate::schema::DataType::SmallIntUnsigned
-        | crate::schema::DataType::IntUnsigned
-        | crate::schema::DataType::BigIntUnsigned
-        | crate::schema::DataType::Serial
-        | crate::schema::DataType::BigSerial => "INTEGER",
-        crate::schema::DataType::Real
-        | crate::schema::DataType::Double
-        | crate::schema::DataType::Money => "REAL",
-        crate::schema::DataType::Date
-        | crate::schema::DataType::Time
-        | crate::schema::DataType::DateTime
-        | crate::schema::DataType::Text
-        | crate::schema::DataType::VarChar(..)
-        | crate::schema::DataType::Char(..)
-        | crate::schema::DataType::Timestamp
-        | crate::schema::DataType::Json
-        | crate::schema::DataType::Jsonb
-        | crate::schema::DataType::Uuid
-        | crate::schema::DataType::Xml
-        | crate::schema::DataType::Array(..)
-        | crate::schema::DataType::Inet
-        | crate::schema::DataType::MacAddr
-        | crate::schema::DataType::Custom(..)
-        | crate::schema::DataType::Decimal(..) => "TEXT",
-        crate::schema::DataType::Blob | crate::schema::DataType::Binary(..) => "BLOB",
-    };
-
-    // Build the new column definition
-    let mut new_column_def = format!("`{column_name}` {data_type_str}");
-
-    if let Some(nullable) = new_nullable
-        && !nullable
-    {
-        new_column_def.push_str(" NOT NULL");
-    }
-
-    if let Some(default_value) = new_default {
-        use std::fmt::Write;
-
-        let default_str = match default_value {
-            crate::DatabaseValue::String(s) | crate::DatabaseValue::StringOpt(Some(s)) => {
-                format!("'{}'", s.replace('\'', "''"))
-            }
-            crate::DatabaseValue::StringOpt(None) | crate::DatabaseValue::Null => {
-                "NULL".to_string()
-            }
-            crate::DatabaseValue::Int8(i) | crate::DatabaseValue::Int8Opt(Some(i)) => i.to_string(),
-            crate::DatabaseValue::Int16(i) | crate::DatabaseValue::Int16Opt(Some(i)) => {
-                i.to_string()
-            }
-            crate::DatabaseValue::Int32(i) | crate::DatabaseValue::Int32Opt(Some(i)) => {
-                i.to_string()
-            }
-            crate::DatabaseValue::Int64(i) | crate::DatabaseValue::Int64Opt(Some(i)) => {
-                i.to_string()
-            }
-            crate::DatabaseValue::UInt8(i) | crate::DatabaseValue::UInt8Opt(Some(i)) => {
-                i.to_string()
-            }
-            crate::DatabaseValue::UInt16(i) | crate::DatabaseValue::UInt16Opt(Some(i)) => {
-                i.to_string()
-            }
-            crate::DatabaseValue::UInt32(i) | crate::DatabaseValue::UInt32Opt(Some(i)) => {
-                i.to_string()
-            }
-            crate::DatabaseValue::Int8Opt(None)
-            | crate::DatabaseValue::Int16Opt(None)
-            | crate::DatabaseValue::Int32Opt(None)
-            | crate::DatabaseValue::Int64Opt(None)
-            | crate::DatabaseValue::UInt8Opt(None)
-            | crate::DatabaseValue::UInt16Opt(None)
-            | crate::DatabaseValue::UInt32Opt(None)
-            | crate::DatabaseValue::UInt64Opt(None)
-            | crate::DatabaseValue::Real64Opt(None)
-            | crate::DatabaseValue::Real32Opt(None)
-            | crate::DatabaseValue::BoolOpt(None) => "NULL".to_string(),
-            #[cfg(feature = "decimal")]
-            crate::DatabaseValue::DecimalOpt(None) => "NULL".to_string(),
-            #[cfg(feature = "uuid")]
-            crate::DatabaseValue::UuidOpt(None) => "NULL".to_string(),
-            crate::DatabaseValue::UInt64(i) | crate::DatabaseValue::UInt64Opt(Some(i)) => {
-                i.to_string()
-            }
-            crate::DatabaseValue::Real64(f) | crate::DatabaseValue::Real64Opt(Some(f)) => {
-                f.to_string()
-            }
-            crate::DatabaseValue::Real32(f) | crate::DatabaseValue::Real32Opt(Some(f)) => {
-                f.to_string()
-            }
-            #[cfg(feature = "decimal")]
-            crate::DatabaseValue::Decimal(d) | crate::DatabaseValue::DecimalOpt(Some(d)) => {
-                f64::try_from(*d).unwrap_or(0.0).to_string()
-            }
-            #[cfg(feature = "uuid")]
-            crate::DatabaseValue::Uuid(u) | crate::DatabaseValue::UuidOpt(Some(u)) => {
-                format!("'{u}'")
-            }
-            crate::DatabaseValue::Bool(b) | crate::DatabaseValue::BoolOpt(Some(b)) => {
-                if *b { "1" } else { "0" }.to_string()
-            }
-            crate::DatabaseValue::DateTime(dt) => format!("'{}'", dt.format("%Y-%m-%d %H:%M:%S")),
-            crate::DatabaseValue::Now => "CURRENT_TIMESTAMP".to_string(),
-            crate::DatabaseValue::NowPlus(_) => return Err(SqlxDatabaseError::InvalidRequest),
-            other => crate::sqlite_common::sqlite_literal(other),
-        };
-
-        write!(new_column_def, " DEFAULT {default_str}").unwrap();
-    }
-
-    // Find and replace the column definition using regex
-    // Pattern matches: column_name followed by type and optional constraints
-    let column_pattern = format!(
-        r"`?{}`?\s+\w+(\s+(NOT\s+NULL|PRIMARY\s+KEY|UNIQUE|CHECK\s*\([^)]+\)|DEFAULT\s+[^,\s)]+|GENERATED\s+[^,)]+))*",
-        regex::escape(column_name)
-    );
-
-    let re = regex::Regex::new(&column_pattern).map_err(|_| SqlxDatabaseError::InvalidRequest)?;
-
-    let modified_sql = re.replace(original_sql, new_column_def.as_str());
-
-    // Replace table name
-    let final_sql = modified_sql.replace(original_table_name, new_table_name);
-
-    Ok(final_sql)
-}
-
-#[cfg(feature = "schema")]
-#[allow(clippy::too_many_lines)]
-async fn sqlite_sqlx_exec_table_recreation_workaround(
-    connection: &mut SqliteConnection,
-    table_name: &str,
-    column_name: &str,
-    new_data_type: crate::schema::DataType,
-    new_nullable: Option<bool>,
-    new_default: Option<&crate::DatabaseValue>,
-) -> Result<(), SqlxDatabaseError> {
-    use sqlx::Connection;
-
-    // Execute the table recreation workaround in a transaction
-    let mut tx = connection.begin().await.map_err(SqlxDatabaseError::Sqlx)?;
-
-    let result = async {
-        // Step 1: Check and disable foreign keys if enabled
-        let foreign_keys_enabled: i32 = sqlx::query_scalar("PRAGMA foreign_keys")
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(SqlxDatabaseError::Sqlx)?;
-
-        if foreign_keys_enabled == 1 {
-            sqlx::query("PRAGMA foreign_keys=OFF")
-                .execute(&mut *tx)
-                .await
-                .map_err(SqlxDatabaseError::Sqlx)?;
-        }
-
-        // Step 2: Save existing schema objects (indexes, triggers, views)
-        let schema_objects: Vec<String> = sqlx::query_scalar(
-            "SELECT sql FROM sqlite_master WHERE tbl_name=? AND type IN ('index','trigger','view') AND sql IS NOT NULL"
-        )
-        .bind(table_name)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(SqlxDatabaseError::Sqlx)?;
-
-        // Step 3: Get original table schema
-        let original_sql: String = sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE type='table' AND name=?")
-            .bind(table_name)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(SqlxDatabaseError::Sqlx)?;
-
-        // Step 4: Create temporary table name
-        let temp_table = format!("{}_temp_{}", table_name,
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_secs()
-        );
-
-        // Step 5: Parse and modify the CREATE TABLE SQL to update the column definition
-        let new_table_sql = sqlite_modify_create_table_sql(
-            &original_sql,
-            table_name,
-            &temp_table,
-            column_name,
-            &new_data_type,
-            new_nullable,
-            new_default,
-        )?;
-
-        sqlx::query(sqlx::AssertSqlSafe(new_table_sql.clone()))
-            .execute(&mut *tx)
-            .await
-            .map_err(SqlxDatabaseError::Sqlx)?;
-
-        // Step 6: Get column list for INSERT SELECT
-        let columns: Vec<String> = sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA table_info({})", quote_schema_identifier(table_name))))
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(SqlxDatabaseError::Sqlx)?
-            .into_iter()
-            .map(|row| row.get::<String, _>(1)) // Column 1 is the name
-            .collect();
-
-        // Step 7: Copy data with potential type conversion for the modified column
-        let column_list = columns
-            .iter()
-            .map(|col| {
-                if col == column_name {
-                    // Apply CAST for the modified column to ensure proper type conversion
-                    let cast_type = match new_data_type {
-                        crate::schema::DataType::Bool |
-                        crate::schema::DataType::TinyInt |
-                        crate::schema::DataType::SmallInt |
-                        crate::schema::DataType::Int |
-                        crate::schema::DataType::BigInt |
-                        crate::schema::DataType::TinyIntUnsigned |
-                        crate::schema::DataType::SmallIntUnsigned |
-                        crate::schema::DataType::IntUnsigned |
-                        crate::schema::DataType::BigIntUnsigned |
-                        crate::schema::DataType::Serial |
-                        crate::schema::DataType::BigSerial => "INTEGER",
-                        crate::schema::DataType::Real |
-                        crate::schema::DataType::Double |
-                        crate::schema::DataType::Decimal(_, _) |
-                        crate::schema::DataType::Money => "REAL",
-                        crate::schema::DataType::Text |
-                        crate::schema::DataType::VarChar(_) |
-                        crate::schema::DataType::Char(_) |
-                        crate::schema::DataType::Date |
-                        crate::schema::DataType::Time |
-                        crate::schema::DataType::DateTime |
-                        crate::schema::DataType::Timestamp |
-                        crate::schema::DataType::Json |
-                        crate::schema::DataType::Jsonb |
-                        crate::schema::DataType::Uuid |
-                        crate::schema::DataType::Xml |
-                        crate::schema::DataType::Array(_) |
-                        crate::schema::DataType::Inet |
-                        crate::schema::DataType::MacAddr |
-                        crate::schema::DataType::Custom(_) => "TEXT",
-                        crate::schema::DataType::Blob |
-                        crate::schema::DataType::Binary(_) => "BLOB",
-                    };
-                    format!("CAST(`{col}` AS {cast_type}) AS `{col}`")
-                } else {
-                    format!("`{col}`")
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-
-        sqlx::query(sqlx::AssertSqlSafe(format!("INSERT INTO {temp_table} SELECT {column_list} FROM {table_name}")))
-            .execute(&mut *tx)
-            .await
-            .map_err(SqlxDatabaseError::Sqlx)?;
-
-        // Step 8: Drop old table
-        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table_name}")))
-            .execute(&mut *tx)
-            .await
-            .map_err(SqlxDatabaseError::Sqlx)?;
-
-        // Step 9: Rename temp table to original name
-        sqlx::query(sqlx::AssertSqlSafe(format!("ALTER TABLE {temp_table} RENAME TO {table_name}")))
-            .execute(&mut *tx)
-            .await
-            .map_err(SqlxDatabaseError::Sqlx)?;
-
-        // Step 10: Recreate schema objects
-        for schema_sql in schema_objects {
-            // Skip auto-indexes and internal indexes
-            if !schema_sql.to_uppercase().contains("AUTOINDEX") {
-                sqlx::query(sqlx::AssertSqlSafe(schema_sql.clone()))
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(SqlxDatabaseError::Sqlx)?;
-            }
-        }
-
-        // Step 11: Re-enable foreign keys if they were enabled
-        if foreign_keys_enabled == 1 {
-            sqlx::query("PRAGMA foreign_keys=ON")
-                .execute(&mut *tx)
-                .await
-                .map_err(SqlxDatabaseError::Sqlx)?;
-
-            // Step 12: Check foreign key integrity
-            let fk_violations: Vec<String> = sqlx::query_scalar("PRAGMA foreign_key_check")
-                .fetch_all(&mut *tx)
-                .await
-                .map_err(SqlxDatabaseError::Sqlx)?;
-
-            if !fk_violations.is_empty() {
-                return Err(SqlxDatabaseError::Sqlx(sqlx::Error::TypeNotFound {
-                    type_name: "Foreign key violations detected after table recreation".to_string(),
-                }));
-            }
-        }
-
-        Ok::<(), SqlxDatabaseError>(())
-    }.await;
-
-    match result {
-        Ok(()) => {
-            tx.commit().await.map_err(SqlxDatabaseError::Sqlx)?;
-            Ok(())
-        }
-        Err(e) => {
-            let _ = tx.rollback().await;
-            Err(e)
-        }
-    }
 }
 
 fn to_values(values: &[(&str, DatabaseValue)]) -> Vec<SqliteDatabaseValue> {
@@ -3841,9 +3427,7 @@ impl Database for SqliteSqlxTransaction {
             .as_mut()
             .ok_or(DatabaseError::TransactionCommitted)?;
 
-        sqlite_sqlx_exec_alter_table(&mut *tx, statement)
-            .await
-            .map_err(Into::into)
+        sqlite_sqlx_exec_alter_table(&mut *tx, None, statement).await
     }
 
     #[cfg(feature = "schema")]

@@ -252,6 +252,16 @@ pub mod rusqlite;
 #[cfg(feature = "simulator")]
 /// Database simulator for testing
 pub mod simulator;
+#[cfg(all(
+    feature = "schema",
+    any(
+        feature = "sqlite-rusqlite",
+        feature = "sqlite-sqlx",
+        feature = "turso"
+    )
+))]
+mod sqlite_alter;
+
 #[cfg(feature = "_sqlite")]
 /// Shared helpers for `SQLite`-family backends
 pub(crate) mod sqlite_common;

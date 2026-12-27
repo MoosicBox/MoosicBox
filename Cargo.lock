@@ -20718,6 +20718,7 @@ dependencies = [
  "switchy_async",
  "switchy_database_connection",
  "switchy_time",
+ "tempfile",
  "test-log",
  "thiserror 2.0.21",
  "tiberius",
