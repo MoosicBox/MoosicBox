@@ -9,26 +9,18 @@ use std::sync::{Arc, PoisonError};
 use moosicbox_date_utils::chrono;
 use moosicbox_json_utils::database::DatabaseFetchError;
 use moosicbox_library::{
-    LibraryAlbumTracksError,
-    db::{delete_track_sizes_by_track_id, delete_tracks},
-    models::LibraryAlbum,
+    LibraryAlbumTracksError, db::remove_album_source, models::LibraryAlbum,
+    reindex_global_search_index,
 };
 use moosicbox_library_music_api::LibraryMusicApi;
 use moosicbox_menu_models::AlbumVersion;
 use moosicbox_music_api::{MusicApi, SourceToMusicApi as _, models::AlbumsRequest};
-use moosicbox_music_models::{
-    Album, ApiSource, Artist, TrackApiSource,
-    id::{Id, TryFromIdError},
-};
+use moosicbox_music_models::{Album, ApiSource, Artist, id::Id};
 use moosicbox_paging::Page;
 use moosicbox_scan::{music_api::ScanError, output::ScanOutput};
-use moosicbox_search::{
-    DeleteFromIndexError, PopulateIndexError,
-    data::{AsDataValues, AsDeleteTerm},
-};
-use moosicbox_session::delete_library_tracks_from_session_playlists;
+use moosicbox_search::{PopulateIndexError, data::AsDataValues};
 use switchy_async::sync::RwLock;
-use switchy_database::{DatabaseError, profiles::LibraryDatabase, query::FilterableQuery};
+use switchy_database::profiles::LibraryDatabase;
 use thiserror::Error;
 
 use super::{GetAlbumError, get_albums};
@@ -406,49 +398,33 @@ pub async fn add_album(
 /// Error types that can occur when removing an album from the library.
 #[derive(Debug, Error)]
 pub enum RemoveAlbumError {
-    /// Database error
-    #[error(transparent)]
-    Database(#[from] DatabaseError),
     /// Database fetch error
     #[error(transparent)]
     DatabaseFetch(#[from] DatabaseFetchError),
     /// Music API error
     #[error(transparent)]
     MusicApi(#[from] moosicbox_music_api::Error),
-    /// Error deleting from search index
-    #[error(transparent)]
-    DeleteFromIndex(#[from] DeleteFromIndexError),
-    /// Date/time parsing error
-    #[error(transparent)]
-    ChronoParse(#[from] chrono::ParseError),
     /// Album not found
     #[error("No album")]
     NoAlbum,
-    /// Invalid album ID type
-    #[error("Invalid album_id type")]
-    InvalidAlbumIdType,
-    /// Error converting ID types
-    #[error(transparent)]
-    TryFromId(#[from] TryFromIdError),
 }
 
-/// Removes an album from the local library.
+/// Removes what `api`'s service has of an album from the local library, and
+/// the album from the user's favorites on the service.
 ///
-/// Deletes an album and its associated tracks from the library database, including
-/// removing tracks from session playlists, track size records, API source mappings,
-/// and search index entries. If the album has local tracks or other API source
-/// associations, the album record is retained but the specified source is removed.
+/// The service's tracks and the album's link to it go, also from session
+/// playlists. The album stays for its local tracks and the other services it's
+/// linked to, and goes when there are none. It isn't listed while its only
+/// tracks are missing. The search index is rebuilt; if
+/// that fails, the album is still removed and the failure is logged.
+///
+/// Returns the album as it was before.
 ///
 /// # Errors
 ///
-/// * `RemoveAlbumError::MusicApi` if the music API fails during album removal
+/// * `RemoveAlbumError::MusicApi` if looking the album up in the library fails
 /// * `RemoveAlbumError::NoAlbum` if the album is not found in the library
-/// * `RemoveAlbumError::Database` if database operations fail
-/// * `RemoveAlbumError::DatabaseFetch` if reading existing records from the database fails
-/// * `RemoveAlbumError::DeleteFromIndex` if removing from the search index fails
-/// * `RemoveAlbumError::TryFromId` if ID type conversion fails
-/// * `RemoveAlbumError::ChronoParse` if date parsing fails while converting album data
-/// * `RemoveAlbumError::InvalidAlbumIdType` if album IDs cannot be converted to expected types
+/// * `RemoveAlbumError::DatabaseFetch` if database operations fail
 ///
 /// # Examples
 ///
@@ -466,7 +442,6 @@ pub enum RemoveAlbumError {
 /// # Ok(())
 /// # }
 /// ```
-#[allow(clippy::too_many_lines)]
 pub async fn remove_album(
     api: &dyn MusicApi,
     library_api: &LibraryMusicApi,
@@ -478,8 +453,7 @@ pub async fn remove_album(
         api.source()
     );
 
-    #[allow(unused_mut)]
-    let mut album = library_api
+    let album = library_api
         .library_album_from_source(album_id, api.source())
         .await?
         .ok_or(RemoveAlbumError::NoAlbum)?;
@@ -490,96 +464,15 @@ pub async fn remove_album(
         log::error!("Failed to remove album from MusicApi: {err:?}");
     }
 
-    let tracks = library_api
-        .album_tracks(&album.id.into(), None, None, None, None)
-        .await?
-        .with_rest_of_items_in_batches()
-        .await?;
-
-    let has_local_tracks = tracks
-        .iter()
-        .any(|track| track.track_source == TrackApiSource::Local);
-
-    let target_tracks = tracks
-        .into_iter()
-        .filter(|track| match &track.track_source {
-            TrackApiSource::Local => false,
-            TrackApiSource::Api(source) => album.album_sources.iter().any(|x| &x.source == source),
-        })
-        .collect::<Vec<_>>();
-
-    let track_ids = target_tracks
-        .iter()
-        .map(|t| t.id.clone())
-        .collect::<Vec<_>>();
-
-    log::debug!("Deleting track db items: {track_ids:?}");
-    delete_library_tracks_from_session_playlists(
-        db,
-        Some(
-            &track_ids
-                .iter()
-                .map(TryInto::try_into)
-                .collect::<Result<Vec<_>, _>>()?,
-        ),
-    )
-    .await?;
-    delete_track_sizes_by_track_id(
-        db,
-        Some(
-            &track_ids
-                .iter()
-                .map(TryInto::try_into)
-                .collect::<Result<Vec<_>, _>>()?,
-        ),
-    )
-    .await?;
-    delete_tracks(
-        db,
-        Some(
-            &track_ids
-                .iter()
-                .map(TryInto::try_into)
-                .collect::<Result<Vec<_>, _>>()?,
-        ),
-    )
-    .await?;
-
-    db.delete("api_sources")
-        .where_eq("entity_type", "albums")
-        .where_eq("entity_id", album.id)
-        .execute(&**db)
-        .await?;
+    let removed = remove_album_source(db, album.id, api.source()).await?;
+    log::debug!("Removed from library album_id={}: {removed:?}", album.id);
 
     moosicbox_library::cache::clear_cache();
-
-    moosicbox_search::delete_from_global_search_index(
-        &target_tracks
-            .iter()
-            .map(AsDeleteTerm::as_delete_term)
-            .collect::<Vec<_>>(),
-    )?;
-
-    if has_local_tracks
-        || album
-            .album_sources
-            .iter()
-            .any(|x| x.source != ApiSource::library())
-    {
-        log::debug!("Album has other sources, keeping LibraryAlbum");
-        return Ok(album);
-    }
-
-    log::debug!("Deleting album db item: {}", album.id);
-    db.delete("albums")
-        .where_eq("id", album.id)
-        .execute(&**db)
-        .await?;
-
-    {
-        let album: Album = album.clone().try_into()?;
-
-        moosicbox_search::delete_from_global_search_index(&[album.as_delete_term()])?;
+    if let Err(e) = reindex_global_search_index(db).await {
+        log::error!(
+            "Failed to update the search index after removing album {}: {e:?}",
+            album.id
+        );
     }
 
     Ok(album)

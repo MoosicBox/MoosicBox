@@ -12,6 +12,7 @@ use moosicbox_json_utils::{
     ParseError, ToValueType,
     database::{AsModelResultMapped as _, DatabaseFetchError, ToValue as _},
 };
+use moosicbox_media_models::MediaKind;
 use moosicbox_music_models::{
     ApiSource, AudioFormat, PlaybackQuality, TrackApiSource, TrackSize, id::Id,
 };
@@ -1601,6 +1602,12 @@ pub async fn set_tracks_missing(
 ///
 /// * If there was a database error
 pub async fn update_missing_albums_and_artists(db: &LibraryDatabase) -> Result<(), DatabaseError> {
+    update_missing_rows(&**db).await
+}
+
+/// [`update_missing_albums_and_artists`]'s work, in `db`'s transaction if
+/// it's one.
+async fn update_missing_rows(db: &dyn Database) -> Result<(), DatabaseError> {
     let found_tracks = || {
         select("tracks")
             .project(qualified_column("tracks", "album_id"))
@@ -1610,7 +1617,7 @@ pub async fn update_missing_albums_and_artists(db: &LibraryDatabase) -> Result<(
         .value("missing_since", DatabaseValue::Null)
         .filter(is_missing("albums"))
         .where_in("albums.id", found_tracks())
-        .execute(&**db)
+        .execute(db)
         .await?;
     db.update("albums")
         .value("missing_since", DatabaseValue::Now)
@@ -1620,7 +1627,7 @@ pub async fn update_missing_albums_and_artists(db: &LibraryDatabase) -> Result<(
             select("tracks").project(qualified_column("tracks", "album_id")),
         )
         .where_not_in("albums.id", found_tracks())
-        .execute(&**db)
+        .execute(db)
         .await?;
 
     let found_albums = || {
@@ -1632,7 +1639,7 @@ pub async fn update_missing_albums_and_artists(db: &LibraryDatabase) -> Result<(
         .value("missing_since", DatabaseValue::Null)
         .filter(is_missing("artists"))
         .where_in("artists.id", found_albums())
-        .execute(&**db)
+        .execute(db)
         .await?;
     db.update("artists")
         .value("missing_since", DatabaseValue::Now)
@@ -1642,7 +1649,7 @@ pub async fn update_missing_albums_and_artists(db: &LibraryDatabase) -> Result<(
             select("albums").project(qualified_column("albums", "artist_id")),
         )
         .where_not_in("artists.id", found_albums())
-        .execute(&**db)
+        .execute(db)
         .await?;
 
     Ok(())
@@ -1893,6 +1900,128 @@ pub async fn remove_library_item(
 ) -> Result<RemovedItems, DatabaseFetchError> {
     let tracks = item.tracks.iter().map(|x| x.id).collect::<Vec<_>>();
     remove_from_library(db, &tracks, &item.albums, &item.artists, exclude).await
+}
+
+/// What [`remove_album_source`] removed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RemovedAlbumSource {
+    /// The IDs of the tracks removed.
+    pub track_ids: Vec<u64>,
+    /// Whether the album went too.
+    pub album_removed: bool,
+}
+
+/// Removes what the music service `source` has of the album with `album_id`,
+/// all or nothing: its tracks, hidden ones too, also from session playlists,
+/// and the album's link to it.
+///
+/// The album goes too when that leaves it without tracks and links to other
+/// services. Its artist stays. If only missing tracks are left, the album is
+/// missing from then on, and so is its artist without any other album.
+///
+/// # Errors
+///
+/// * If there was a database error, in which case nothing is removed
+pub async fn remove_album_source(
+    db: &LibraryDatabase,
+    album_id: u64,
+    source: &ApiSource,
+) -> Result<RemovedAlbumSource, DatabaseFetchError> {
+    let tx = db.begin_transaction().await?;
+
+    match remove_album_source_rows(&*tx, album_id, source).await {
+        Ok(removed) => {
+            tx.commit().await?;
+            Ok(removed)
+        }
+        Err(e) => {
+            tx.rollback().await?;
+            Err(e)
+        }
+    }
+}
+
+/// [`remove_album_source`]'s work, in `db`'s transaction.
+async fn remove_album_source_rows(
+    db: &dyn Database,
+    album_id: u64,
+    source: &ApiSource,
+) -> Result<RemovedAlbumSource, DatabaseFetchError> {
+    let track_ids = db
+        .select("tracks")
+        .columns(&["id"])
+        .where_eq("album_id", album_id)
+        .where_eq("source", TrackApiSource::Api(source.clone()).to_string())
+        .execute(db)
+        .await?
+        .iter()
+        .map(|row| row.to_value("id"))
+        .collect::<Result<Vec<u64>, _>>()?;
+
+    for ids in track_ids.chunks(IDS_PER_QUERY) {
+        db.delete("track_sizes")
+            .where_in("track_id", ids.to_vec())
+            .execute(db)
+            .await?;
+        // In the same transaction, as another track may get the ID afterwards
+        db.delete("session_playlist_items")
+            .where_eq("media_type", MediaKind::Track)
+            .where_eq("api_source", ApiSource::library().to_string())
+            .where_in(
+                "media_id",
+                ids.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            )
+            .execute(db)
+            .await?;
+    }
+    delete_with_api_sources(db, "tracks", &track_ids).await?;
+
+    db.delete("api_sources")
+        .where_eq("entity_type", "albums")
+        .where_eq("entity_id", album_id)
+        .where_eq("source", source.as_ref())
+        .execute(db)
+        .await?;
+
+    let links = db
+        .select("api_sources")
+        .columns(&["source", "source_id"])
+        .where_eq("entity_type", "albums")
+        .where_eq("entity_id", album_id)
+        .sort("id", SortDirection::Asc)
+        .execute(db)
+        .await?
+        .iter()
+        .map(|row| {
+            Ok(ApiSourceJson {
+                id: row.to_value("source_id")?,
+                source: row.to_value("source")?,
+            })
+        })
+        .collect::<Result<Vec<_>, ParseError>>()?;
+    let album_removed = links.is_empty()
+        && ids_where_in(db, "tracks", "id", "album_id", &[album_id])
+            .await?
+            .is_empty();
+
+    if album_removed {
+        delete_with_api_sources(db, "albums", &[album_id]).await?;
+    } else {
+        db.update("albums")
+            .value(
+                "api_sources",
+                serde_json::to_string(&links).map_err(|e| ParseError::Parse(e.to_string()))?,
+            )
+            .where_eq("id", album_id)
+            .execute(db)
+            .await?;
+    }
+    update_missing_rows(db).await?;
+
+    Ok(RemovedAlbumSource {
+        track_ids,
+        album_removed,
+    })
 }
 
 /// Leaves the music files `paths` out of scans, so they stay out of the
