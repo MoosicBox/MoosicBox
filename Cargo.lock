@@ -12430,9 +12430,12 @@ dependencies = [
 name = "moosicbox_log_runtime"
 version = "0.6.0"
 dependencies = [
+ "switchy_env",
  "switchy_error_derive",
  "switchy_fs 0.6.0",
  "switchy_log",
+ "switchy_process",
+ "switchy_thread",
  "switchy_time",
  "tempfile",
  "tracing",
@@ -21007,6 +21010,7 @@ version = "0.6.0"
 dependencies = [
  "log 0.4.34",
  "switchy_regex",
+ "switchy_simulation",
  "tracing",
  "tracing-core",
 ]

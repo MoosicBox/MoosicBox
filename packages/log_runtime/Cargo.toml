@@ -11,10 +11,13 @@ repository  = { workspace = true }
 version     = "0.6.0"
 
 [dependencies]
+switchy_env          = { workspace = true, features = ["std"] }
 switchy_error_derive = { workspace = true }
-switchy_fs           = { workspace = true, features = ["native-directories"] }
+switchy_fs           = { workspace = true, features = ["native-directories", "std", "sync"] }
 switchy_log          = { workspace = true, optional = true, features = ["fmt"] }
-switchy_time         = { workspace = true, optional = true }
+switchy_process      = { workspace = true }
+switchy_thread       = { workspace = true, optional = true, features = ["std"] }
+switchy_time         = { workspace = true, optional = true, features = ["std"] }
 
 tracing-log        = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, optional = true }
@@ -26,12 +29,22 @@ tracing  = { workspace = true }
 [features]
 default = []
 fail-on-warnings = [
+    "switchy_env/fail-on-warnings",
     "switchy_error_derive/fail-on-warnings",
     "switchy_fs/fail-on-warnings",
     "switchy_log?/fail-on-warnings",
+    "switchy_process/fail-on-warnings",
+    "switchy_thread?/fail-on-warnings",
     "switchy_time?/fail-on-warnings",
 ]
-simulator = ["switchy_fs/simulator", "switchy_time?/simulator"]
+simulator = [
+    "switchy_env/simulator",
+    "switchy_fs/simulator",
+    "switchy_log?/simulator",
+    "switchy_process/simulator",
+    "switchy_thread?/simulator",
+    "switchy_time?/simulator",
+]
 
 env-filter = ["init"]
 file = ["init"]
@@ -48,7 +61,7 @@ layer-ext = ["init", "tracing-subscriber/registry"]
 log-compat = ["init"]
 
 # The bounded background writer and daily files, without any subscriber.
-writer = ["dep:switchy_time"]
+writer = ["dep:switchy_thread", "dep:switchy_time"]
 
 # `switchy_init`: the same sinks and directives through switchy_log instead of tracing.
 switchy-log = ["dep:switchy_log", "writer"]

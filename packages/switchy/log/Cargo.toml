@@ -16,6 +16,7 @@ group = "switchy"
 [dependencies]
 log           = { workspace = true, optional = true }
 switchy_regex = { workspace = true, optional = true }
+switchy_simulation = { workspace = true, optional = true }
 tracing-core  = { workspace = true, optional = true }
 
 [dev-dependencies]
@@ -25,7 +26,13 @@ tracing = { workspace = true }
 [features]
 default = []
 
-fail-on-warnings = ["switchy_regex?/fail-on-warnings"]
+fail-on-warnings = [
+    "switchy_regex?/fail-on-warnings",
+    "switchy_simulation?/fail-on-warnings",
+]
+
+# Every process of a simulation run has a subscriber of its own.
+simulator = ["dep:switchy_simulation"]
 
 # Filters (directive strings), the subscriber that fans events out to layers, and the
 # formatted text layer with its timestamps and writers.
@@ -39,3 +46,7 @@ tracing = ["dep:tracing-core"]
 [[test]]
 name              = "fixtures"
 required-features = ["fmt", "log", "tracing"]
+
+[[test]]
+name              = "processes"
+required-features = ["simulator"]

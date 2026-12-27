@@ -57,7 +57,7 @@ pub fn open_file_sink(
     paths: &LogRuntimePaths,
     file_sink: &FileSinkConfig<'_>,
 ) -> Result<(NonBlocking, WorkerGuard), FileSinkError> {
-    std::fs::create_dir_all(&paths.log_dir).map_err(FileSinkError::CreateLogDir)?;
+    switchy_fs::sync::create_dir_all(&paths.log_dir).map_err(FileSinkError::CreateLogDir)?;
     Ok(match &file_sink.mode {
         FileMode::Exact(name) => crate::writer::non_blocking(
             open_append(&paths.log_dir.join(name)).map_err(FileSinkError::CreateLogFile)?,
@@ -68,8 +68,8 @@ pub fn open_file_sink(
     })
 }
 
-fn open_append(path: &Path) -> std::io::Result<std::fs::File> {
-    std::fs::OpenOptions::new()
+fn open_append(path: &Path) -> std::io::Result<switchy_fs::sync::File> {
+    switchy_fs::sync::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
@@ -90,12 +90,12 @@ pub fn filter_directives(
     configured
         .or_else(|| {
             use_moosicbox_log_env
-                .then(|| std::env::var("MOOSICBOX_LOG").ok())
+                .then(|| switchy_env::var("MOOSICBOX_LOG").ok())
                 .flatten()
         })
         .or_else(|| {
             use_rust_log_env
-                .then(|| std::env::var("RUST_LOG").ok())
+                .then(|| switchy_env::var("RUST_LOG").ok())
                 .flatten()
         })
         .or(default)

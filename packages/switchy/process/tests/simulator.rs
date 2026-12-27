@@ -304,6 +304,10 @@ fn a_whole_program_reads_prints_and_exits() {
     use std::io::{Read as _, Write as _};
 
     fn main_of_a_program() -> i32 {
+        use switchy_process::IsTerminal as _;
+
+        assert!(!switchy_process::stdin().is_terminal());
+        assert!(!switchy_process::stdout().is_terminal());
         let mut line = String::new();
         switchy_process::stdin().read_to_string(&mut line).unwrap();
         switchy_process::println!("heard {line}");

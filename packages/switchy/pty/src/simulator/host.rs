@@ -475,6 +475,18 @@ pub fn write_output(fd: usize, bytes: &[u8]) -> Option<io::Result<()>> {
     Some(written.unwrap_or_else(|_| own.over()))
 }
 
+/// Whether standard stream `fd` of the whole program the current thread belongs to is a
+/// terminal, or `None` if it belongs to none.
+#[must_use]
+pub fn is_terminal(fd: usize) -> Option<bool> {
+    let own = Own::current()?;
+    let is_terminal = lock(&own.kernel.state)
+        .processes
+        .get(&own.pid)
+        .is_some_and(|process| matches!(process.streams[fd.min(2)], Stream::Terminal(_)));
+    Some(is_terminal)
+}
+
 /// End the whole program the current thread belongs to with exit code `code`, as
 /// `std::process::exit`. Returns if it belongs to none.
 pub fn exit(code: i32) {

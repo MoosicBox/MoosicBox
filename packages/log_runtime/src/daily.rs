@@ -1,9 +1,9 @@
 //! Daily files rotate on worker writes, using UTC rather than producer time.
 
-use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+use switchy_fs::sync::{File, OpenOptions};
 use switchy_time::calendar::{Date, UtcDateTime};
 
 /// The UTC calendar day `at` falls on.
@@ -29,7 +29,7 @@ pub struct DailyFile {
 
 impl DailyFile {
     pub(super) fn new(dir: &Path, prefix: &str) -> Self {
-        let day = utc_day(SystemTime::now());
+        let day = utc_day(switchy_time::now());
         Self {
             dir: dir.into(),
             prefix: prefix.into(),
@@ -47,30 +47,29 @@ impl DailyFile {
         match open(&self.dir, &self.prefix, day) {
             Ok(next) => {
                 if let Err(err) = self.file.flush() {
-                    eprintln!("Couldn't flush previous writer: {err}");
+                    switchy_process::eprintln!("Couldn't flush previous writer: {err}");
                 }
                 self.file = next;
             }
-            Err(err) => eprintln!("Couldn't create writer for logs: {err}"),
+            Err(err) => switchy_process::eprintln!("Couldn't create writer for logs: {err}"),
         }
     }
 }
 
 fn open(dir: &Path, prefix: &str, day: Date) -> io::Result<File> {
     let path = dir.join(file_name(prefix, day));
-    let mut options = OpenOptions::new();
-    options.create(true).append(true);
-    options.open(&path).or_else(|_| {
+    let options = || OpenOptions::new().create(true).append(true);
+    options().open(&path).or_else(|_| {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+            switchy_fs::sync::create_dir_all(parent)?;
         }
-        options.open(path)
+        options().open(path)
     })
 }
 
 impl Write for DailyFile {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.rotate(utc_day(SystemTime::now()));
+        self.rotate(utc_day(switchy_time::now()));
         self.file.write(buf)
     }
 

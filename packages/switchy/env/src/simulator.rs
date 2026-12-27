@@ -305,6 +305,13 @@ pub fn current_exe() -> std::io::Result<std::path::PathBuf> {
     })
 }
 
+/// The directory for temporary files (see [`std::env::temp_dir`]): what `TMPDIR` names in the
+/// run's environment, or `/tmp`.
+#[must_use]
+pub fn temp_dir() -> std::path::PathBuf {
+    var_os("TMPDIR").map_or_else(|| "/tmp".into(), Into::into)
+}
+
 /// Get an environment variable as an `OsString`, as [`std::env::var_os`] does
 #[must_use]
 pub fn var_os(name: &str) -> Option<std::ffi::OsString> {

@@ -4,12 +4,12 @@
 //! process the current thread belongs to, if it is one's.
 
 #[cfg(not(feature = "simulator"))]
-pub use std::io::{Stderr, Stdin, Stdout, stderr, stdin, stdout};
+pub use std::io::{IsTerminal, Stderr, Stdin, Stdout, stderr, stdin, stdout};
 #[cfg(not(feature = "simulator"))]
 pub use std::{eprint, eprintln, print, println};
 
 #[cfg(feature = "simulator")]
-pub use simulated::{Stderr, Stdin, Stdout, stderr, stdin, stdout};
+pub use simulated::{IsTerminal, Stderr, Stdin, Stdout, stderr, stdin, stdout};
 
 #[cfg(feature = "simulator")]
 mod simulated {
@@ -45,6 +45,30 @@ mod simulated {
     #[must_use]
     pub const fn stderr() -> Stderr {
         Stderr(())
+    }
+
+    /// Whether a standard stream is a terminal, as [`std::io::IsTerminal`].
+    pub trait IsTerminal {
+        /// Whether it is one.
+        fn is_terminal(&self) -> bool;
+    }
+
+    impl IsTerminal for Stdin {
+        fn is_terminal(&self) -> bool {
+            host::is_terminal(0).unwrap_or_else(|| io::IsTerminal::is_terminal(&io::stdin()))
+        }
+    }
+
+    impl IsTerminal for Stdout {
+        fn is_terminal(&self) -> bool {
+            host::is_terminal(1).unwrap_or_else(|| io::IsTerminal::is_terminal(&io::stdout()))
+        }
+    }
+
+    impl IsTerminal for Stderr {
+        fn is_terminal(&self) -> bool {
+            host::is_terminal(2).unwrap_or_else(|| io::IsTerminal::is_terminal(&io::stderr()))
+        }
     }
 
     impl Stdin {

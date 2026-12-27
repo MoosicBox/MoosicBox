@@ -110,7 +110,8 @@ impl fmt::Debug for Event<'_> {
     }
 }
 
-/// The installed subscriber.
+/// The installed subscriber. In a simulation, that of the program that hosts it: each simulated
+/// process installs one of its own (`Own`).
 static GLOBAL: OnceLock<Arc<dyn Subscriber>> = OnceLock::new();
 
 /// The most verbose level any subscriber could want. Without one, nothing (unless the `log`
@@ -132,6 +133,18 @@ static SCOPED: AtomicUsize = AtomicUsize::new(0);
 
 /// Serializes changes to `SCOPED` with the generation bump that goes with them.
 static SCOPED_CHANGE: Mutex<()> = Mutex::new(());
+
+/// The subscriber a simulated process installed, gone with the process.
+#[cfg(feature = "simulator")]
+#[derive(Default)]
+struct Own(OnceLock<Arc<dyn Subscriber>>);
+
+/// What the current simulated process installed, if this is one and it did.
+#[cfg(feature = "simulator")]
+fn own() -> Option<Arc<dyn Subscriber>> {
+    switchy_simulation::process::current()?;
+    switchy_simulation::process::state::<Own>().0.get().cloned()
+}
 
 thread_local! {
     static THREAD_DEFAULT: RefCell<Option<Arc<dyn Subscriber>>> = const { RefCell::new(None) };
@@ -158,6 +171,10 @@ pub fn level_enabled(level: Level) -> bool {
 /// The most verbose level any record could be wanted at now.
 #[must_use]
 pub fn max_level() -> LevelFilter {
+    #[cfg(feature = "simulator")]
+    if let Some(own) = own() {
+        return own.max_level();
+    }
     LevelFilter::from_verbosity(MAX_LEVEL.load(Ordering::Relaxed))
 }
 
@@ -169,6 +186,10 @@ pub(crate) fn with_current<R>(f: impl FnOnce(Option<&Arc<dyn Subscriber>>) -> R)
     {
         return f(Some(&scoped));
     }
+    #[cfg(feature = "simulator")]
+    if let Some(own) = own() {
+        return f(Some(&own));
+    }
     f(GLOBAL.get())
 }
 
@@ -179,10 +200,11 @@ pub fn current() -> Option<Arc<dyn Subscriber>> {
 }
 
 /// The interest the current subscriber has in a call site, and the generation to cache it
-/// under (none while scoped subscribers exist: then each thread may answer differently).
+/// under (none while scoped subscribers exist, or where simulated processes may have their own:
+/// then each thread may answer differently).
 pub(crate) fn interest(metadata: &Metadata<'_>) -> (Option<u32>, Interest) {
     let generation = generation();
-    let cacheable = SCOPED.load(Ordering::Relaxed) == 0;
+    let cacheable = !cfg!(feature = "simulator") && SCOPED.load(Ordering::Relaxed) == 0;
     let interest = with_current(|subscriber| match subscriber {
         Some(subscriber) => subscriber.interest(metadata),
         None if cfg!(feature = "log") => Interest::Sometimes,
@@ -252,12 +274,27 @@ impl std::error::Error for SetGlobalDefaultError {}
 pub fn set_global_default(subscriber: impl Subscriber) -> Result<(), SetGlobalDefaultError> {
     let subscriber: Arc<dyn Subscriber> = Arc::new(subscriber);
     let max_level = subscriber.max_level();
+    #[cfg(feature = "simulator")]
+    if switchy_simulation::process::current().is_some() {
+        switchy_simulation::process::state::<Own>()
+            .0
+            .set(subscriber)
+            .map_err(|_| SetGlobalDefaultError)?;
+        // Only a first check, which other processes share: it may let through what the
+        // subscriber then refuses.
+        MAX_LEVEL.fetch_max(max_level.verbosity(), Ordering::Relaxed);
+        return Ok(());
+    }
     GLOBAL.set(subscriber).map_err(|_| SetGlobalDefaultError)?;
     let _change = SCOPED_CHANGE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if SCOPED.load(Ordering::Relaxed) == 0 {
-        MAX_LEVEL.store(max_level.verbosity(), Ordering::Relaxed);
+        if cfg!(feature = "simulator") {
+            MAX_LEVEL.fetch_max(max_level.verbosity(), Ordering::Relaxed);
+        } else {
+            MAX_LEVEL.store(max_level.verbosity(), Ordering::Relaxed);
+        }
     }
     bump_generation();
     Ok(())
@@ -289,7 +326,8 @@ impl Drop for Restore {
         let _change = SCOPED_CHANGE
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if SCOPED.fetch_sub(1, Ordering::Relaxed) == 1 {
+        // A simulation's stays: its processes' subscribers are not known here.
+        if SCOPED.fetch_sub(1, Ordering::Relaxed) == 1 && !cfg!(feature = "simulator") {
             let max_level = GLOBAL
                 .get()
                 .map_or(NO_SUBSCRIBER_LEVEL, |global| global.max_level());

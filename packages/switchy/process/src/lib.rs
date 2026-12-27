@@ -13,7 +13,7 @@ mod streams;
 #[cfg(feature = "simulator")]
 #[doc(hidden)]
 pub use streams::print_to;
-pub use streams::{Stderr, Stdin, Stdout, stderr, stdin, stdout};
+pub use streams::{IsTerminal, Stderr, Stdin, Stdout, stderr, stdin, stdout};
 #[cfg(not(feature = "simulator"))]
 pub use streams::{eprint, eprintln, print, println};
 

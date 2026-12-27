@@ -66,13 +66,13 @@ pub fn resolve_paths(config: &LogRuntimePathsConfig<'_>) -> LogRuntimePaths {
 /// * Creating `paths.state_dir` fails.
 /// * Creating `paths.log_dir` fails.
 pub fn ensure_paths(paths: &LogRuntimePaths) -> std::io::Result<()> {
-    std::fs::create_dir_all(&paths.state_dir)?;
-    std::fs::create_dir_all(&paths.log_dir)?;
+    switchy_fs::sync::create_dir_all(&paths.state_dir)?;
+    switchy_fs::sync::create_dir_all(&paths.log_dir)?;
     Ok(())
 }
 
 fn resolve_state_dir(config: &LogRuntimePathsConfig<'_>) -> PathBuf {
-    if let Some(path) = std::env::var_os(config.state_dir_env) {
+    if let Some(path) = switchy_env::var_os(config.state_dir_env) {
         return PathBuf::from(path);
     }
 
@@ -99,7 +99,7 @@ fn resolve_state_dir(config: &LogRuntimePathsConfig<'_>) -> PathBuf {
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        std::env::var_os("XDG_STATE_HOME").map_or_else(
+        switchy_env::var_os("XDG_STATE_HOME").map_or_else(
             || {
                 directories::home_dir().map_or_else(
                     || PathBuf::from(".").join(config.app_name).join("state"),
@@ -115,7 +115,7 @@ fn resolve_log_dir(
     config: &LogRuntimePathsConfig<'_>,
     #[cfg(not(any(target_os = "macos", target_os = "windows")))] state_dir: &std::path::Path,
 ) -> PathBuf {
-    if let Some(path) = std::env::var_os(config.log_dir_env) {
+    if let Some(path) = switchy_env::var_os(config.log_dir_env) {
         return PathBuf::from(path);
     }
 
@@ -160,7 +160,7 @@ pub mod init {
     //! Logging initialization helpers.
 
     use super::{LogRuntimePaths, ensure_paths};
-    use std::io::IsTerminal;
+    use switchy_process::IsTerminal as _;
     use tracing_subscriber::fmt::writer::BoxMakeWriter;
     use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::util::SubscriberInitExt;
@@ -272,9 +272,9 @@ pub mod init {
 
         if config.sinks.stderr {
             let layer = tracing_subscriber::fmt::layer()
-                .with_ansi(std::io::stderr().is_terminal())
+                .with_ansi(switchy_process::stderr().is_terminal())
                 .with_target(config.with_target)
-                .with_writer(BoxMakeWriter::new(std::io::stderr));
+                .with_writer(BoxMakeWriter::new(switchy_process::stderr));
             layers.push(Box::new(layer));
         }
 

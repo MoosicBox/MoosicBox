@@ -1,11 +1,11 @@
 //! Bounded, lossy background writes for log file sinks.
 
 use std::io::{self, Write};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
-use std::sync::{Arc, Mutex};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use switchy_thread::sync::atomic::{AtomicUsize, Ordering};
+use switchy_thread::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
+use switchy_thread::sync::{Arc, Mutex};
+use switchy_thread::thread;
 
 #[derive(Debug)]
 enum Message {
@@ -83,7 +83,7 @@ pub struct WorkerGuard {
 
 impl Drop for WorkerGuard {
     fn drop(&mut self) {
-        let deadline = Instant::now() + Duration::from_millis(100);
+        let deadline = switchy_time::instant_now() + Duration::from_millis(100);
         loop {
             match self.sender.try_send(Message::Shutdown) {
                 Ok(()) => {
@@ -96,9 +96,9 @@ impl Drop for WorkerGuard {
                 }
                 Err(TrySendError::Disconnected(_)) => return,
                 Err(TrySendError::Full(_)) => {
-                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    let remaining = deadline.saturating_duration_since(switchy_time::instant_now());
                     if remaining.is_zero() {
-                        println!(
+                        switchy_process::println!(
                             "Failed to send shutdown signal to logging worker. Error: Shutdown"
                         );
                         return;
@@ -163,6 +163,6 @@ fn run(mut sink: impl Write, receiver: &Receiver<Message>, ack: &SyncSender<()>)
         }
     }
     if let Err(err) = sink.flush() {
-        eprintln!("Failed to flush. Error: {err}");
+        switchy_process::eprintln!("Failed to flush. Error: {err}");
     }
 }

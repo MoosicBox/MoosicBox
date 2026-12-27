@@ -4,11 +4,10 @@
 //! Records look the same as through `init`. With `log-bridge` and `tracing-bridge`, records
 //! of the `log` and `tracing` crates reach the same sinks.
 
-use std::io::IsTerminal as _;
-
 use switchy_log::filter::Filter;
-use switchy_log::fmt::{FmtLayer, Stderr};
+use switchy_log::fmt::FmtLayer;
 use switchy_log::registry::{Layer, Registry};
+use switchy_process::IsTerminal as _;
 
 use crate::sinks::{SinkConfig, filter_directives, open_file_sink};
 use crate::{LogRuntimePaths, ensure_paths};
@@ -124,8 +123,8 @@ pub fn init(config: InitConfig<'_>) -> Result<LoggingHandle, InitError> {
     let mut layers: Vec<Box<dyn Layer>> = Vec::new();
     if config.sinks.stderr {
         layers.push(Box::new(
-            FmtLayer::new(Stderr)
-                .with_ansi(std::io::stderr().is_terminal())
+            FmtLayer::new(switchy_process::stderr)
+                .with_ansi(switchy_process::stderr().is_terminal())
                 .with_target(config.with_target),
         ));
     }
