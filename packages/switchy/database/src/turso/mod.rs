@@ -1597,10 +1597,9 @@ impl crate::Database for TursoDatabase {
             let busy = row
                 .get::<i64>(0)
                 .map_err(|error| crate::DatabaseError::Turso(error.into()))?;
+            // The engine sets this for every error of the checkpoint, not only for a lock.
             if busy != 0 {
-                return Err(crate::DatabaseError::QueryFailed(
-                    "Turso WAL checkpoint remained busy during close".to_string(),
-                ));
+                return Err(crate::DatabaseError::CheckpointIncomplete);
             }
         }
         while rows
@@ -2929,6 +2928,51 @@ mod tests {
                 .map_or(0, |metadata| metadata.len()),
             0
         );
+
+        let _ = std::fs::remove_file(db_path);
+    }
+
+    #[cfg(feature = "raw-sql")]
+    #[switchy_async::test]
+    async fn close_reports_an_incomplete_checkpoint_as_its_own_error() {
+        let db_path = unique_test_database_path("busy-close");
+        let open = || async {
+            TursoDatabase::new(&db_path.to_string_lossy())
+                .await
+                .expect("file database opens")
+        };
+        let writer = open().await;
+        writer
+            .exec_raw("CREATE TABLE values_table (value INTEGER NOT NULL)")
+            .await
+            .expect("table creates");
+        let other = open().await;
+        let reader = other.begin_transaction().await.expect("reader begins");
+        reader
+            .query_raw("SELECT value FROM values_table")
+            .await
+            .expect("reader reads");
+        writer
+            .exec_raw("INSERT INTO values_table (value) VALUES (1)")
+            .await
+            .expect("row inserts");
+
+        let error = writer.close().await.expect_err("the reader keeps the log");
+        assert!(matches!(error, crate::DatabaseError::CheckpointIncomplete));
+        assert_eq!(error.classification(), None, "nothing invites a retry");
+        drop(writer);
+
+        // Every handle to the file has to go before the next open.
+        reader.rollback().await.expect("reader ends");
+        drop(other);
+        let next = open().await;
+        let rows = next
+            .query_raw("SELECT value FROM values_table")
+            .await
+            .expect("the commit is in the log");
+        assert_eq!(rows.len(), 1);
+        next.close().await.expect("the next close empties the log");
+        drop(next);
 
         let _ = std::fs::remove_file(db_path);
     }

@@ -1524,6 +1524,19 @@ pub enum DatabaseError {
     /// Database is busy acquiring a lock or an exclusive connection lease.
     #[error("Database is busy")]
     Busy,
+    /// The checkpoint that a close runs did not complete, and the cause is unknown (Turso only).
+    ///
+    /// A lock of another connection is the usual cause, but the engine reports I/O errors, failed
+    /// syncs and corruption in the same way. So this says nothing about the data: do not assume that
+    /// commits are durable, or that the write-ahead log or the database file holds all of them.
+    ///
+    /// The connection is still open. Do not close it again: after a failed sync, a second
+    /// checkpoint can truncate a log that holds the only durable copy of commits. For the same
+    /// reason, dropping this connection is not enough while the process has another handle to the
+    /// file. A new connection then shares the engine's state with that handle. Only after every
+    /// handle to the file is dropped does the next open read the log from disk again.
+    #[error("WAL checkpoint did not complete during close")]
+    CheckpointIncomplete,
     /// Database operation conflicts with a lock on the same connection/shared cache.
     #[error("Database is locked")]
     Locked,
@@ -1644,6 +1657,9 @@ pub enum DatabaseErrorKind {
 
 impl DatabaseError {
     /// Classify a database failure without exposing driver types.
+    ///
+    /// [`Self::CheckpointIncomplete`] has no classification: its cause is unknown, and a caller that
+    /// retries busy operations must not close the database again.
     #[allow(clippy::must_use_candidate)] // Option already carries must-use semantics.
     pub const fn classification(&self) -> Option<DatabaseErrorKind> {
         match self {
@@ -2442,13 +2458,16 @@ pub trait Database: Send + Sync + std::fmt::Debug {
 
     /// Completes graceful backend-specific connection shutdown.
     ///
-    /// Calling this method more than once must be safe. After it succeeds, later operations should
+    /// Calling this method more than once must be safe, with one exception: do not call it again
+    /// after [`DatabaseError::CheckpointIncomplete`]. After it succeeds, later operations should
     /// fail with a closed-connection error. Backends may flush or checkpoint as part of their
     /// normal close semantics.
     ///
     /// # Errors
     ///
     /// * If the close operation fails
+    /// * [`DatabaseError::CheckpointIncomplete`] if the final checkpoint did not complete (Turso
+    ///   only)
     async fn close(&self) -> Result<(), DatabaseError> {
         self.trigger_close()
     }
