@@ -44,6 +44,8 @@ use super::{
     Filesystem, Personality,
     fault::{CrashPolicy, DirectoryOpLoss, Fault, FaultPlan, FileDataLoss, OpClass},
 };
+use switchy_simulation::process::Held;
+
 use crate::{
     errno::Errno,
     types::{DirEntryInfo, FileId, FileKind, Metadata, OpenSpec},
@@ -1914,6 +1916,8 @@ pub struct Handle {
     pub write: bool,
     pub append: bool,
     pub position: u64,
+    /// The lock it has, if any, which its process holds.
+    locked: std::sync::Mutex<Option<Held>>,
 }
 
 impl std::fmt::Debug for Handle {
@@ -1956,6 +1960,7 @@ impl Handle {
             write: spec.writable(),
             append: spec.append,
             position: 0,
+            locked: std::sync::Mutex::default(),
         })
     }
 
@@ -1977,6 +1982,7 @@ impl Handle {
             write,
             append: false,
             position: 0,
+            locked: std::sync::Mutex::default(),
         })
     }
 
@@ -2073,15 +2079,30 @@ impl Handle {
         let id = self.id;
         self.with(OpClass::Metadata, |vfs, ino| {
             vfs.try_lock(ino, id, exclusive)
-        })
+        })?;
+        let (fs, ino, generation) = (Arc::clone(&self.fs), self.ino, self.generation);
+        self.locked().get_or_insert_with(|| {
+            Held::new(move || {
+                let mut vfs = fs.vfs();
+                if vfs.generation == generation {
+                    vfs.unlock(ino, id);
+                }
+            })
+        });
+        Ok(())
+    }
+
+    fn locked(&self) -> std::sync::MutexGuard<'_, Option<Held>> {
+        self.locked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub fn unlock(&self) -> std::io::Result<()> {
-        let id = self.id;
-        self.with(OpClass::Metadata, |vfs, ino| {
-            vfs.unlock(ino, id);
-            Ok(())
-        })
+        self.with(OpClass::Metadata, |_, _| Ok(()))?;
+        let held = self.locked().take();
+        drop(held);
+        Ok(())
     }
 }
 

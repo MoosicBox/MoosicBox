@@ -2446,7 +2446,7 @@ impl Process {
     ///
     /// The program needs to know nothing of [`Process`]. Its threads end when `main` returns, or
     /// where they are when a signal ends the process, as an operating system ends them; no
-    /// destructor is sure to run then. This does not return if a signal ended it.
+    /// destructor is sure to run then, but its sockets and file locks are closed. This does not return if a signal ended it.
     ///
     /// # Panics
     ///
@@ -2492,6 +2492,7 @@ impl Process {
                 .map_or(Wait::Again, |o| Wait::Done(Some(o)))
         });
         scheduler::scheduler().kill_process(serial);
+        program.close_all();
         self.check(&lock(&self.kernel.state));
         match outcome.flatten() {
             Some(Ok(code)) => code,

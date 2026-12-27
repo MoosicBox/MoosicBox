@@ -349,3 +349,42 @@ fn a_whole_program_reads_prints_and_exits() {
         }
     }
 }
+
+/// The system closes what a process had open as it ends, whatever still refers to it.
+#[test]
+fn a_killed_program_leaves_no_file_locked() {
+    fn main_of_a_program() -> i32 {
+        let file = switchy_fs::sync::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .open("/lock")
+            .unwrap();
+        if file.try_lock().is_err() {
+            return 7;
+        }
+        // Never dropped, as a value whose references go round in a circle.
+        std::mem::forget(file);
+        if switchy_env::args_os()
+            .nth(1)
+            .is_some_and(|what| what == "stay")
+        {
+            loop {
+                switchy_thread::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        }
+        0
+    }
+
+    run(1, config(Personality::Linux, quiet()), || {
+        register_program("locker", |process| process.run_program(main_of_a_program));
+        for _ in 0..3 {
+            let mut held = Command::new("locker").arg("stay").spawn().unwrap();
+            switchy_thread::thread::sleep(std::time::Duration::from_millis(100));
+            let refused = Command::new("locker").status().unwrap();
+            assert_eq!(refused.code(), Some(7));
+            held.kill().unwrap();
+            held.wait().unwrap();
+            assert!(Command::new("locker").status().unwrap().success());
+        }
+    });
+}

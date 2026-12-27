@@ -15,6 +15,7 @@ use std::{
 
 use switchy_async::io::{AsyncRead, AsyncWrite, ReadBuf};
 use switchy_fs::simulator::current_filesystem;
+use switchy_simulation::process::Held;
 
 use crate::Name;
 
@@ -196,6 +197,17 @@ impl Channel {
             state: Mutex::default(),
         })
     }
+
+    /// Its writer writes no more.
+    fn finish(&self, reset: bool) {
+        let reader = {
+            let mut flow = lock(&self.state);
+            flow.ended = true;
+            flow.reset |= reset;
+            flow.reader.take()
+        };
+        wake(reader);
+    }
 }
 
 /// Wakes who waits, once the lock it was kept under is released.
@@ -209,11 +221,13 @@ fn wake(waker: Option<Waker>) {
 pub struct Listener {
     kernel: Arc<Kernel>,
     queue: Arc<Queue>,
-    held: Held,
+    name: Bound,
+    _open: Held,
 }
 
-/// What a listener holds.
-enum Held {
+/// What a listener is bound to.
+#[derive(Clone)]
+enum Bound {
     Socket(u64),
     Pipe(String),
 }
@@ -221,9 +235,9 @@ enum Held {
 impl fmt::Debug for Listener {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut debug = f.debug_struct("Listener");
-        match &self.held {
-            Held::Socket(id) => debug.field("socket", id),
-            Held::Pipe(name) => debug.field("pipe", name),
+        match &self.name {
+            Bound::Socket(id) => debug.field("socket", id),
+            Bound::Pipe(name) => debug.field("pipe", name),
         };
         debug.finish_non_exhaustive()
     }
@@ -262,11 +276,7 @@ impl Listener {
                 let backlog = lock(&kernel.settings).backlog.unwrap_or(DEFAULT_BACKLOG);
                 let queue = Queue::new(backlog);
                 lock(&kernel.sockets).insert(id, Arc::clone(&queue));
-                Ok(Self {
-                    kernel,
-                    queue,
-                    held: Held::Socket(id),
-                })
+                Ok(Self::new(kernel, queue, Bound::Socket(id)))
             }
             Name::Pipe(name) => {
                 let key = pipe_key(name);
@@ -288,12 +298,34 @@ impl Listener {
                         },
                     );
                 }
-                Ok(Self {
-                    kernel,
-                    queue,
-                    held: Held::Pipe(key),
-                })
+                Ok(Self::new(kernel, queue, Bound::Pipe(key)))
             }
+        }
+    }
+
+    fn new(kernel: Arc<Kernel>, queue: Arc<Queue>, name: Bound) -> Self {
+        let open = {
+            let (kernel, queue, name) = (Arc::clone(&kernel), Arc::clone(&queue), name.clone());
+            Held::new(move || {
+                match &name {
+                    Bound::Socket(id) => {
+                        lock(&kernel.sockets).remove(id);
+                    }
+                    Bound::Pipe(key) => {
+                        if let Some(pipe) = lock(&kernel.pipes).get_mut(key) {
+                            pipe.queue = None;
+                        }
+                        close_instance(&kernel, key);
+                    }
+                }
+                queue.close();
+            })
+        };
+        Self {
+            kernel,
+            queue,
+            name,
+            _open: open,
         }
     }
 
@@ -331,36 +363,20 @@ impl Listener {
             // A pipe client that left before it was accepted never connected; a socket's is
             // accepted, with what it sent.
             if let Some(stream) = next
-                && (matches!(self.held, Held::Socket(_)) || !stream.peer_left())
+                && (matches!(self.name, Bound::Socket(_)) || !stream.peer_left())
             {
                 break stream;
             }
         };
-        if let Held::Pipe(key) = &self.held {
+        if let Bound::Pipe(key) = &self.name {
             // The accepted instance and the one that replaces it.
             if let Some(pipe) = lock(&self.kernel.pipes).get_mut(key) {
                 pipe.instances += 1;
             }
-            stream.instance = Some((Arc::clone(&self.kernel), key.clone()));
+            *lock(&stream.instance) = Some(key.clone());
         }
+        stream.open.pass_to_current();
         Poll::Ready(Ok(stream))
-    }
-}
-
-impl Drop for Listener {
-    fn drop(&mut self) {
-        match &self.held {
-            Held::Socket(id) => {
-                lock(&self.kernel.sockets).remove(id);
-            }
-            Held::Pipe(key) => {
-                if let Some(pipe) = lock(&self.kernel.pipes).get_mut(key) {
-                    pipe.queue = None;
-                }
-                close_instance(&self.kernel, key);
-            }
-        }
-        self.queue.close();
     }
 }
 
@@ -397,10 +413,9 @@ pub struct Stream {
     /// The peer's user, on a system with user ids.
     peer_uid: Option<u32>,
     /// The pipe instance this is the server's end of.
-    instance: Option<(Arc<Kernel>, String)>,
-    /// Whether a close with data unread resets the peer.
-    resets: bool,
+    instance: Arc<Mutex<Option<String>>>,
     server: bool,
+    open: Held,
 }
 
 impl fmt::Debug for Stream {
@@ -464,17 +479,40 @@ impl Stream {
         let to_server = Channel::new(buffer);
         let to_client = Channel::new(buffer);
         let id = switchy_simulation::next_id::<Connection>();
-        let end = |inbound: &Arc<Channel>, outbound: &Arc<Channel>, server| Self {
-            kernel: Arc::clone(&kernel),
-            id,
-            inbound: Arc::clone(inbound),
-            outbound: Arc::clone(outbound),
-            peer_uid: uid,
-            instance: None,
-            resets: is_path && personality == Personality::Linux,
-            server,
+        // Whether a close with data unread resets the peer.
+        let resets = is_path && personality == Personality::Linux;
+        let end = |inbound: &Arc<Channel>, outbound: &Arc<Channel>, server| {
+            let instance = Arc::<Mutex<Option<String>>>::default();
+            let close = {
+                let (kernel, instance) = (Arc::clone(&kernel), Arc::clone(&instance));
+                let (inbound, outbound) = (Arc::clone(inbound), Arc::clone(outbound));
+                move || {
+                    let (writer, unread) = {
+                        let mut flow = lock(&inbound.state);
+                        flow.unread = true;
+                        (flow.writer.take(), !flow.bytes.is_empty())
+                    };
+                    wake(writer);
+                    outbound.finish(unread && resets);
+                    let instance = lock(&instance).take();
+                    if let Some(key) = instance {
+                        close_instance(&kernel, &key);
+                    }
+                }
+            };
+            Self {
+                kernel: Arc::clone(&kernel),
+                id,
+                inbound: Arc::clone(inbound),
+                outbound: Arc::clone(outbound),
+                peer_uid: uid,
+                instance,
+                server,
+                open: Held::by_nobody(close),
+            }
         };
-        let client = end(&to_client, &to_server, false);
+        let mut client = end(&to_client, &to_server, false);
+        client.open.pass_to_current();
         let server = end(&to_server, &to_client, true);
 
         let acceptors = {
@@ -514,17 +552,6 @@ impl Stream {
     /// Whether the peer closed its end.
     fn peer_left(&self) -> bool {
         lock(&self.outbound.state).unread
-    }
-
-    /// Ends the outbound direction.
-    fn finish(&self, reset: bool) {
-        let reader = {
-            let mut flow = lock(&self.outbound.state);
-            flow.ended = true;
-            flow.reset |= reset;
-            flow.reader.take()
-        };
-        wake(reader);
     }
 }
 
@@ -603,23 +630,8 @@ impl AsyncWrite for Stream {
     fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         // A pipe has no half-close: its end is seen when it is dropped.
         if self.peer_uid.is_some() {
-            self.finish(false);
+            self.outbound.finish(false);
         }
         Poll::Ready(Ok(()))
-    }
-}
-
-impl Drop for Stream {
-    fn drop(&mut self) {
-        let (writer, unread) = {
-            let mut flow = lock(&self.inbound.state);
-            flow.unread = true;
-            (flow.writer.take(), !flow.bytes.is_empty())
-        };
-        wake(writer);
-        self.finish(unread && self.resets);
-        if let Some((kernel, key)) = self.instance.take() {
-            close_instance(&kernel, &key);
-        }
     }
 }

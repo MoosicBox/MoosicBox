@@ -55,6 +55,7 @@ use switchy_async::{
     time,
 };
 use switchy_network::Instant;
+use switchy_simulation::process::Held;
 
 use crate::{
     Error, GenericTcpListener, GenericTcpStream, GenericTcpStreamReadHalf,
@@ -344,6 +345,7 @@ fn parse_addr(mut addr: String, host: bool) -> Result<(SocketAddr, Option<String
 pub struct TcpListener {
     id: u64,
     addr: SocketAddr,
+    _open: Held,
 }
 
 impl TcpListener {
@@ -418,7 +420,21 @@ impl TcpListener {
         })?;
         drop(dead);
 
-        Ok(Self { id, addr })
+        let open = Held::new(move || {
+            log::debug!("Shutting down TCP listener at addr={addr}");
+
+            // The address may have been bound again since (after this listener's node crashed).
+            let entry = with_state(|state| {
+                let bound = state.listeners.get(&addr)?.id == id;
+                bound.then(|| state.listeners.remove(&addr)).flatten()
+            });
+            drop(entry);
+        });
+        Ok(Self {
+            id,
+            addr,
+            _open: open,
+        })
     }
 
     /// The address the listener is bound to (with the port chosen when port 0 was asked for).
@@ -473,24 +489,18 @@ impl TcpListener {
             }
             Poll::Pending
         });
-        if polled.is_pending() {
-            // Its node may crash.
-            switchy_network::wake_on_change(cx.waker());
+        match polled {
+            Poll::Ready(Ok((mut stream, address))) => {
+                stream.pass_to_current();
+                Poll::Ready(Ok((stream, address)))
+            }
+            Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
+            Poll::Pending => {
+                // Its node may crash.
+                switchy_network::wake_on_change(cx.waker());
+                Poll::Pending
+            }
         }
-        polled
-    }
-}
-
-impl Drop for TcpListener {
-    fn drop(&mut self) {
-        log::debug!("Shutting down TCP listener at addr={}", self.addr);
-
-        // The address may have been bound again since (after this listener's node crashed).
-        let entry = with_state(|state| {
-            let bound = state.listeners.get(&self.addr)?.id == self.id;
-            bound.then(|| state.listeners.remove(&self.addr)).flatten()
-        });
-        drop(entry);
     }
 }
 
@@ -623,6 +633,10 @@ struct Direction {
     held: usize,
     capacity: usize,
     end: End,
+    /// Closing the writer's end resets the connection.
+    resets: bool,
+    /// When the last segment sent arrives: later ones never overtake it.
+    last_arrival: Option<Instant>,
     /// Nobody reads any more.
     abandoned: bool,
     reader: Option<Waker>,
@@ -639,6 +653,8 @@ impl Pipe {
             held: 0,
             capacity,
             end: End::Open,
+            resets: false,
+            last_arrival: None,
             abandoned: false,
             reader: None,
             writer: None,
@@ -647,6 +663,29 @@ impl Pipe {
 
     fn lock(&self) -> MutexGuard<'_, Direction> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// When what its writer sends over `link` now arrives.
+    fn arrival(&self, link: &Link) -> Option<Instant> {
+        let at = link.arrival()?;
+        let mut direction = self.lock();
+        let at = direction.last_arrival.map_or(at, |last| at.max(last));
+        direction.last_arrival = Some(at);
+        drop(direction);
+        Some(at)
+    }
+
+    /// Its writer writes no more over `link`.
+    fn end(&self, link: &Link) {
+        if self.lock().end != End::Open {
+            return;
+        }
+        let at = self.arrival(link);
+        let mut direction = self.lock();
+        direction.end = End::Ended(at);
+        let reader = direction.reader.take();
+        drop(direction);
+        wake(reader);
     }
 }
 
@@ -757,6 +796,12 @@ pub struct TcpStream {
 }
 
 impl TcpStream {
+    /// The current process holds it from now on.
+    fn pass_to_current(&mut self) {
+        self.read_half.open.pass_to_current();
+        self.write_half.open.pass_to_current();
+    }
+
     /// Sets `TCP_NODELAY` (a no-op in the simulator, which never delays writes).
     ///
     /// # Errors
@@ -783,8 +828,8 @@ impl TcpStream {
     /// # Errors
     ///
     /// * Never (the `Result` matches the tokio stream's)
-    pub const fn reset_on_close(&mut self) -> io::Result<()> {
-        self.write_half.resets = true;
+    pub fn reset_on_close(&mut self) -> io::Result<()> {
+        self.write_half.pipe.lock().resets = true;
         Ok(())
     }
 
@@ -836,12 +881,14 @@ impl TcpStream {
         let client_link = Link::new(client_node.clone(), server_node.clone());
         let server_link = Link::new(server_node, client_node);
 
-        let stream_for_client = Self {
+        let mut stream_for_client = Self {
             local_addr: client_addr,
             peer_addr,
             read_half: TcpStreamReadHalf::new(to_client.clone(), client_link.clone()),
             write_half: TcpStreamWriteHalf::new(to_server.clone(), client_link),
         };
+
+        stream_for_client.pass_to_current();
 
         let stream_for_server = Self {
             local_addr: peer_addr,
@@ -896,28 +943,30 @@ pub struct TcpStreamReadHalf {
     /// What is left of a segment a read took part of.
     rest: Bytes,
     link: Link,
+    open: Held,
 }
 impl GenericTcpStreamReadHalf for TcpStreamReadHalf {}
 
 impl TcpStreamReadHalf {
-    const fn new(pipe: Pipe, link: Link) -> Self {
+    fn new(pipe: Pipe, link: Link) -> Self {
+        let open = {
+            let pipe = pipe.clone();
+            Held::by_nobody(move || {
+                let mut direction = pipe.lock();
+                direction.abandoned = true;
+                direction.segments.clear();
+                direction.held = 0;
+                let writer = direction.writer.take();
+                drop(direction);
+                wake(writer);
+            })
+        };
         Self {
             pipe,
             rest: Bytes::new(),
             link,
+            open,
         }
-    }
-}
-
-impl Drop for TcpStreamReadHalf {
-    fn drop(&mut self) {
-        let mut direction = self.pipe.lock();
-        direction.abandoned = true;
-        direction.segments.clear();
-        direction.held = 0;
-        let writer = direction.writer.take();
-        drop(direction);
-        wake(writer);
     }
 }
 
@@ -927,61 +976,30 @@ impl Drop for TcpStreamReadHalf {
 pub struct TcpStreamWriteHalf {
     pipe: Pipe,
     link: Link,
-    /// When the last segment sent arrives: later ones never overtake it.
-    last_arrival: Option<Instant>,
-    /// Dropping it resets the connection.
-    resets: bool,
+    open: Held,
 }
 impl GenericTcpStreamWriteHalf for TcpStreamWriteHalf {}
 
 impl TcpStreamWriteHalf {
-    const fn new(pipe: Pipe, link: Link) -> Self {
-        Self {
-            pipe,
-            link,
-            last_arrival: None,
-            resets: false,
-        }
-    }
-
-    /// When what is sent now arrives.
-    fn arrival(&mut self) -> Option<Instant> {
-        let at = self
-            .link
-            .arrival()
-            .map(|at| self.last_arrival.map_or(at, |last| at.max(last)));
-        if at.is_some() {
-            self.last_arrival = at;
-        }
-        at
-    }
-
-    fn end(&mut self) {
-        if self.pipe.lock().end != End::Open {
-            return;
-        }
-        let at = self.arrival();
-        let mut direction = self.pipe.lock();
-        direction.end = End::Ended(at);
-        let reader = direction.reader.take();
-        drop(direction);
-        wake(reader);
-    }
-}
-
-impl Drop for TcpStreamWriteHalf {
-    fn drop(&mut self) {
-        if !self.resets {
-            self.end();
-            return;
-        }
-        let mut direction = self.pipe.lock();
-        direction.segments.clear();
-        direction.held = 0;
-        direction.end = End::Reset;
-        let reader = direction.reader.take();
-        drop(direction);
-        wake(reader);
+    fn new(pipe: Pipe, link: Link) -> Self {
+        let open = {
+            let (pipe, link) = (pipe.clone(), link.clone());
+            Held::by_nobody(move || {
+                let mut direction = pipe.lock();
+                if !direction.resets {
+                    drop(direction);
+                    pipe.end(&link);
+                    return;
+                }
+                direction.segments.clear();
+                direction.held = 0;
+                direction.end = End::Reset;
+                let reader = direction.reader.take();
+                drop(direction);
+                wake(reader);
+            })
+        };
+        Self { pipe, link, open }
     }
 }
 
@@ -1101,7 +1119,7 @@ impl AsyncWrite for TcpStreamWriteHalf {
 
         let bytes = Bytes::copy_from_slice(&data[..data.len().min(room)]);
         let count = bytes.len();
-        let at = this.arrival();
+        let at = this.pipe.arrival(&this.link);
         let mut direction = this.pipe.lock();
         direction.held += count;
         direction.segments.push_back(Segment { at, bytes });
@@ -1117,7 +1135,7 @@ impl AsyncWrite for TcpStreamWriteHalf {
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), io::Error>> {
-        self.get_mut().end();
+        self.pipe.end(&self.link);
         Poll::Ready(Ok(()))
     }
 }

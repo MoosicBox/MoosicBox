@@ -5,12 +5,16 @@
 //! operating system gives it an address space; simulated, they share one, so whatever is a
 //! program's own is kept in its [`Process`]. Code finds the one it runs in with [`current`],
 //! on every thread the program starts too.
+//!
+//! The operating system also closes what a process has open when it ends, however it does and
+//! whatever its memory still refers to. A simulator does so with [`Held`].
 
 use std::{
     any::Any,
+    collections::BTreeMap,
     ffi::OsString,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
 };
 
 use crate::{Slots, inherit};
@@ -22,6 +26,8 @@ pub struct Process {
     args: Vec<OsString>,
     executable: PathBuf,
     slots: Slots,
+    /// What it holds open, in the order it opened it.
+    open: Mutex<BTreeMap<u64, Arc<Closer>>>,
 }
 
 impl std::fmt::Debug for Process {
@@ -47,6 +53,7 @@ impl Process {
             args,
             executable,
             slots: Slots::default(),
+            open: Mutex::default(),
         })
     }
 
@@ -72,6 +79,18 @@ impl Process {
     #[must_use]
     pub fn executable(&self) -> &Path {
         &self.executable
+    }
+
+    /// Close whatever it still holds open ([`Held`]), in the order it opened it: it ended.
+    pub fn close_all(&self) {
+        // One at a time and unlocked: closing one may close another.
+        while let Some(closer) = self.first_open() {
+            closer.close();
+        }
+    }
+
+    fn first_open(&self) -> Option<Arc<Closer>> {
+        lock(&self.open).pop_first().map(|(_, closer)| closer)
     }
 
     /// Run `work` in this process, with the threads it starts.
@@ -108,9 +127,89 @@ pub fn state<T: Any + Send + Sync + Default>() -> Arc<T> {
     state_with(T::default)
 }
 
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// How to close something, once.
+struct Closer(Mutex<Option<Box<dyn FnOnce() + Send>>>);
+
+impl Closer {
+    fn close(&self) {
+        let close = lock(&self.0).take();
+        if let Some(close) = close {
+            close();
+        }
+    }
+}
+
+/// Something open: a socket, a lock. It is closed when this is dropped, or when the process
+/// that holds it ends ([`Process::close_all`]), whichever is first.
+pub struct Held {
+    closer: Arc<Closer>,
+    /// The process that holds it, and what it is there.
+    by: Option<(Weak<Process>, u64)>,
+}
+
+struct HeldIds;
+
+impl std::fmt::Debug for Held {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Held")
+            .field("by", &self.by.as_ref().map(|(_, id)| id))
+            .finish_non_exhaustive()
+    }
+}
+
+impl Held {
+    /// What the current process, if any, opened. `close` closes it, and must not keep alive what
+    /// keeps this.
+    #[must_use]
+    pub fn new(close: impl FnOnce() + Send + 'static) -> Self {
+        let mut held = Self::by_nobody(close);
+        held.pass_to_current();
+        held
+    }
+
+    /// What no process holds yet, such as a connection not accepted.
+    #[must_use]
+    pub fn by_nobody(close: impl FnOnce() + Send + 'static) -> Self {
+        Self {
+            closer: Arc::new(Closer(Mutex::new(Some(Box::new(close))))),
+            by: None,
+        }
+    }
+
+    /// The current process, if any, holds it from now on, and no other does.
+    pub fn pass_to_current(&mut self) {
+        self.release();
+        self.by = current().map(|process| {
+            let id = crate::next_id::<HeldIds>();
+            lock(&process.open).insert(id, Arc::clone(&self.closer));
+            (Arc::downgrade(&process), id)
+        });
+    }
+
+    fn release(&mut self) {
+        let by = self.by.take();
+        if let Some((process, id)) = by
+            && let Some(process) = process.upgrade()
+        {
+            lock(&process.open).remove(&id);
+        }
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.release();
+        self.closer.close();
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     use super::*;
 
@@ -122,6 +221,31 @@ mod tests {
         let mut count = state.0.lock().unwrap();
         *count += 1;
         *count
+    }
+
+    #[test]
+    fn what_a_process_holds_is_closed_once_when_dropped_or_when_it_ends() {
+        let process = |serial| Process::new(serial, 7, vec!["bmux".into()], "/bin/bmux".into());
+        let (one, other) = (process(1), process(2));
+        let closed = Arc::new(AtomicU32::new(0));
+        let close = |value: u32| {
+            let closed = Arc::clone(&closed);
+            move || {
+                closed.fetch_add(value, Ordering::SeqCst);
+            }
+        };
+        let kept = one.enter(|| Held::new(close(1)));
+        drop(one.enter(|| Held::new(close(10))));
+        let mut passed = one.enter(|| Held::new(close(100)));
+        other.enter(|| passed.pass_to_current());
+        assert_eq!(closed.load(Ordering::SeqCst), 10);
+        one.close_all();
+        assert_eq!(closed.load(Ordering::SeqCst), 11);
+        drop(kept);
+        assert_eq!(closed.load(Ordering::SeqCst), 11);
+        other.close_all();
+        drop(passed);
+        assert_eq!(closed.load(Ordering::SeqCst), 111);
     }
 
     #[test]
