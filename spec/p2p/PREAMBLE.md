@@ -24,4 +24,5 @@ The implementation will run alongside the existing tunnel system during migratio
 - Living documents that evolve during implementation
 - After having completed a checkbox, 'check' it and add details under it regarding the file/location updated as PROOF
 
-See `p2p/plan.md` for the current status of the P2P integration and what's next to be done.
+See `p2p/app-to-server.md` for the current status of the P2P integration and what's next to be done.
+`p2p/plan.md` and `p2p/architecture.md` are the original plan, which is out of date.
