@@ -157,9 +157,11 @@ impl utoipa::Modify for SegmentedStreamingPaths {
 impl From<MediaSourceError> for actix_web::Error {
     fn from(e: MediaSourceError) -> Self {
         match e {
-            MediaSourceError::NotFound(_) => ErrorNotFound(e.to_string()),
+            _ if e.is_unavailable() => ErrorNotFound(e.to_string()),
             _ if e.is_invalid_source() => ErrorBadRequest(e.to_string()),
-            MediaSourceError::MediaApi(_) => ErrorInternalServerError(e.to_string()),
+            MediaSourceError::NotFound(_) | MediaSourceError::MediaApi(_) => {
+                ErrorInternalServerError(e.to_string())
+            }
         }
     }
 }

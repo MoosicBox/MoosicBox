@@ -171,6 +171,10 @@ pub enum Error {
         /// The source's own error.
         source: Box<dyn std::error::Error + Send + Sync>,
     },
+    /// The item can't be played, whoever asks again: it is private, blocked in this country,
+    /// or gone. Nothing is wrong with the source.
+    #[error(transparent)]
+    Unavailable(Box<dyn std::error::Error + Send + Sync>),
     /// Other error occurred.
     #[error(transparent)]
     Other(#[from] Box<dyn std::error::Error + Send + Sync>),

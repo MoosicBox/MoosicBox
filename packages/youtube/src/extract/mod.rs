@@ -219,6 +219,20 @@ pub enum ExtractError {
 }
 
 impl ExtractError {
+    /// Whether it is the video that can't be played, so that asking again doesn't help and
+    /// other videos may play.
+    #[must_use]
+    pub const fn is_about_video(&self) -> bool {
+        matches!(
+            self,
+            Self::InvalidVideoId(_)
+                | Self::NotFound { .. }
+                | Self::AgeRestricted { .. }
+                | Self::Unavailable { .. }
+                | Self::NoPlayableFormat { .. }
+        )
+    }
+
     /// Whether signing in (cookies) could make the video playable.
     #[must_use]
     pub const fn needs_auth(&self) -> bool {
@@ -305,6 +319,47 @@ mod tests {
             ExtractContext::from_config(&anonymous),
             ExtractContext::default()
         );
+    }
+
+    #[test]
+    fn errors_say_whether_they_are_about_the_video() {
+        let message = String::from("reason");
+        for (error, is_about_video) in [
+            (
+                ExtractError::Unavailable {
+                    reason: UnavailableReason::Private,
+                    message: message.clone(),
+                },
+                true,
+            ),
+            (
+                ExtractError::AgeRestricted {
+                    message: message.clone(),
+                },
+                true,
+            ),
+            (
+                ExtractError::NoPlayableFormat {
+                    video_id: "SkVqJ1SGeL0".into(),
+                },
+                true,
+            ),
+            (
+                ExtractError::RateLimited {
+                    message: message.clone(),
+                },
+                false,
+            ),
+            (ExtractError::BotCheck { message }, false),
+            (
+                ExtractError::Timeout {
+                    after: Duration::from_secs(60),
+                },
+                false,
+            ),
+        ] {
+            assert_eq!(error.is_about_video(), is_about_video, "{error}");
+        }
     }
 
     #[test]

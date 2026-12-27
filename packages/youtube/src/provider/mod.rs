@@ -52,7 +52,7 @@ use self::{
 use crate::{
     API_SOURCE,
     auth::{YoutubeAuth, YoutubeAuthError},
-    extract::{ExtractContext, StreamCache, is_video_id, select_format},
+    extract::{ExtractContext, ExtractError, StreamCache, is_video_id, select_format},
     innertube::{
         ClientContext, InnerTubeClient, InnerTubeError, convert,
         pacing::Sleeper,
@@ -388,6 +388,16 @@ pub(crate) fn innertube_error(error: InnerTubeError) -> Error {
     match error {
         InnerTubeError::NotSignedIn => Error::Unauthorized,
         error => Error::Other(Box::new(error)),
+    }
+}
+
+/// A `video_api` error for a failed extraction: a video that can't be played is
+/// [`Error::Unavailable`].
+fn extract_error(error: ExtractError) -> Error {
+    if error.is_about_video() {
+        Error::Unavailable(Box::new(error))
+    } else {
+        Error::Other(Box::new(error))
     }
 }
 
@@ -1206,7 +1216,7 @@ impl VideoApi for YoutubeVideoApi {
             .streams
             .resolve(&video_id, &context)
             .await
-            .map_err(|e| Error::Other(Box::new(e)))?;
+            .map_err(extract_error)?;
         Ok(selected_source(&video_id, &extracted, &config, quality).await)
     }
 
@@ -1238,7 +1248,7 @@ impl VideoApi for YoutubeVideoApi {
             .streams
             .report_forbidden_url(&video_id, url, &context)
             .await
-            .map_err(|e| Error::Other(Box::new(e)))?;
+            .map_err(extract_error)?;
         Ok(selected_source(&video_id, &extracted, &config, quality).await)
     }
 

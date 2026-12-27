@@ -93,15 +93,13 @@ impl SegmentedError {
         match self {
             Self::Source(error) if error.is_invalid_source() => 400,
             Self::BadRequest(_) => 400,
-            Self::NotFound | Self::Source(MediaSourceError::NotFound(_)) => 404,
+            Self::NotFound => 404,
+            Self::Source(error) if error.is_unavailable() => 404,
             Self::Pipeline(error) => match error.kind {
                 moosicbox_audio_pipeline::ErrorKind::Unsupported => 400,
                 _ => 500,
             },
-            Self::Source(MediaSourceError::MediaApi(_))
-            | Self::Io(_)
-            | Self::Adts(_)
-            | Self::Encode(_) => 500,
+            Self::Source(_) | Self::Io(_) | Self::Adts(_) | Self::Encode(_) => 500,
         }
     }
 }

@@ -19,7 +19,7 @@ use std::{pin::Pin, time::Duration};
 
 use bytes::Bytes;
 use futures::{Stream, StreamExt as _};
-use moosicbox_audio_pipeline::models::TranscodeTier;
+use moosicbox_audio_pipeline::{ErrorKind, PipelineError, models::TranscodeTier};
 use moosicbox_media_api::MediaApis;
 use moosicbox_media_models::Playable as _;
 use moosicbox_music_api::models::{MediaQualityRequest, MediaRef, MediaStreamSource};
@@ -30,7 +30,7 @@ use crate::{
     dlna,
     files::{
         filename_from_path_str,
-        remote::SourceRefresher,
+        remote::{SourceRefresher, UnexpectedStatus},
         shared_run::{DEFAULT_WAIT, SharedRuns},
         track::{
             GetTrackBytesError, MediaSourceError, TrackBytes, get_media_source,
@@ -154,23 +154,37 @@ pub enum MediaRequestError {
 impl MediaRequestError {
     /// The HTTP status for this error.
     #[must_use]
-    pub const fn status(&self) -> u16 {
+    pub fn status(&self) -> u16 {
         match self {
             Self::Source(error) if error.is_invalid_source() => 400,
             Self::BadRequest(_) | Self::Bytes(GetTrackBytesError::UnsupportedFormat) => 400,
-            Self::NotFound
-            | Self::Source(MediaSourceError::NotFound(_))
-            | Self::Bytes(GetTrackBytesError::NotFound) => 404,
+            Self::NotFound | Self::Bytes(GetTrackBytesError::NotFound) => 404,
+            // Its source doesn't have it to play: other items may play
+            Self::Source(error) if error.is_unavailable() => 404,
+            Self::Bytes(GetTrackBytesError::IO(error)) if is_unavailable(error) => 404,
             Self::Bytes(GetTrackBytesError::RangeNotSatisfiable(_)) => 416,
             Self::Bytes(GetTrackBytesError::Pipeline(error)) => match error.kind {
-                moosicbox_audio_pipeline::ErrorKind::Unsupported => 400,
+                ErrorKind::Unsupported => 400,
                 // A start position past the end of the track.
-                moosicbox_audio_pipeline::ErrorKind::Seek => 416,
+                ErrorKind::Seek => 416,
+                // The item's file is corrupt: nothing is wrong with the server.
+                ErrorKind::Decode => 422,
                 _ => 500,
             },
             Self::Source(_) | Self::Bytes(_) => 500,
         }
     }
+}
+
+/// Whether reading a remote source failed because the item isn't there (any more).
+fn is_unavailable(error: &std::io::Error) -> bool {
+    let Some(error) = error.get_ref() else {
+        return false;
+    };
+    let source = error.downcast_ref::<MediaSourceError>();
+    let answer = error.downcast_ref::<UnexpectedStatus>();
+    source.is_some_and(MediaSourceError::is_unavailable)
+        || answer.is_some_and(|answer| matches!(answer.status, 404 | 410 | 451))
 }
 
 /// A media request: what was asked for, and its request headers.
@@ -386,6 +400,7 @@ fn served_format(
 ///
 /// * If the source cannot be read or transcoded, or `seek` is past its end
 /// * If the encoder rejects the bitrate or compression level
+/// * [`GetTrackBytesError::NotFound`] if the source is a file that isn't there
 pub async fn serve_track(
     source: &MediaStreamSource,
     format: impl Into<PlaybackQuality>,
@@ -407,7 +422,15 @@ async fn serve(
     refresh: Option<SourceRefresher>,
 ) -> Result<TrackHttp, GetTrackBytesError> {
     let filename = match source {
-        MediaStreamSource::LocalFilePath { path, .. } => filename_from_path_str(path),
+        MediaStreamSource::LocalFilePath { path, .. } => {
+            // A shared run would fail only once the response has started
+            if let Err(error) = tokio::fs::metadata(path).await
+                && error.kind() == std::io::ErrorKind::NotFound
+            {
+                return Err(GetTrackBytesError::NotFound);
+            }
+            filename_from_path_str(path)
+        }
         MediaStreamSource::RemoteUrl { .. } | MediaStreamSource::Segmented { .. } => None,
     };
     let mut quality = format;
@@ -571,7 +594,13 @@ async fn shared_run(
         }
     }
     if let Some(Err(error)) = &progress.outcome {
-        return Err(GetTrackBytesError::IO(std::io::Error::other(error.clone())));
+        return Err(match source {
+            // Its file can't be decoded
+            MediaStreamSource::LocalFilePath { .. } => {
+                PipelineError::new(ErrorKind::Decode, error.clone()).into()
+            }
+            _ => std::io::Error::other(error.clone()).into(),
+        });
     }
     let tier = tier_name(TranscodeTier::SharedRun);
 
@@ -657,7 +686,11 @@ fn limit(
 
 #[cfg(test)]
 mod tests {
-    use moosicbox_music_api::models::{MediaOrigin, MediaRef, StreamFormat};
+    use moosicbox_music_api::{
+        Error as MusicError,
+        models::{MediaOrigin, MediaRef, StreamFormat},
+    };
+    use moosicbox_video_api::Error as VideoError;
 
     use super::*;
 
@@ -698,6 +731,88 @@ mod tests {
             .await
             .expect("the stall was not detected");
         assert!(matches!(stalled, Some(Err(_))), "{stalled:?}");
+    }
+
+    /// An item its source won't play is the client's to skip; a source that fails isn't.
+    #[test_log::test]
+    fn an_unavailable_item_is_not_the_servers_failure() {
+        let video = |error: VideoError| MediaSourceError::MediaApi(error.into());
+        let answered = |status| {
+            let source = "no".into();
+            MediaSourceError::MediaApi(MusicError::HttpStatus { status, source }.into())
+        };
+        for (error, status) in [
+            (video(VideoError::Unavailable("private".into())), 404),
+            (video(VideoError::Other("rate limited".into())), 500),
+            (video(VideoError::Unauthorized), 500),
+            (answered(403), 404),
+            (answered(404), 404),
+            (answered(401), 500),
+            (answered(429), 500),
+            (answered(503), 500),
+        ] {
+            let message = error.to_string();
+            // Also when its URL is resolved again
+            let is_same = is_unavailable(&std::io::Error::other(error));
+            assert_eq!(is_same, status == 404, "{message}");
+        }
+        for (error, status) in [(answered(404), 404), (answered(503), 500)] {
+            assert_eq!(MediaRequestError::from(error).status(), status);
+        }
+        for (answer, status) in [(404, 404), (403, 500), (503, 500)] {
+            let error = std::io::Error::other(UnexpectedStatus {
+                url: "http://upstream/track".into(),
+                start: 0,
+                status: answer,
+            });
+            let error = MediaRequestError::from(GetTrackBytesError::from(error));
+            assert_eq!(error.status(), status, "{answer}");
+        }
+    }
+
+    /// A file that is gone or damaged is the client's to skip, not the server's failure.
+    #[test_log::test(switchy_async::test(real_fs, real_time))]
+    async fn a_missing_or_damaged_file_is_not_the_servers_failure() {
+        let damaged = std::env::temp_dir().join(format!("damaged_{}.flac", std::process::id()));
+        std::fs::write(&damaged, vec![0x5a; 10_000]).unwrap();
+        let later = Some(ByteRange::From { first: 1_000 });
+        for (path, format, range, size, status) in [
+            ("/nowhere/gone.flac", AudioFormat::Source, None, None, 404),
+            (
+                "/nowhere/gone.flac",
+                AudioFormat::Source,
+                None,
+                Some(1),
+                404,
+            ),
+            #[cfg(feature = "format-mp3")]
+            ("/nowhere/gone.flac", AudioFormat::Mp3, None, None, 404),
+            #[cfg(feature = "format-mp3")]
+            (
+                damaged.to_str().unwrap(),
+                AudioFormat::Mp3,
+                later,
+                None,
+                422,
+            ),
+        ] {
+            let source = MediaStreamSource::LocalFilePath {
+                path: path.to_string(),
+                format: StreamFormat::from_audio_format(AudioFormat::Flac).unwrap(),
+                media: MediaRef::track(1, ApiSource::library()),
+            };
+            let error = serve_track(&source, format, None, range, size)
+                .await
+                .err()
+                .unwrap();
+            let error = MediaRequestError::from(error);
+            assert_eq!(
+                error.status(),
+                status,
+                "{path} {format:?} {size:?}: {error}"
+            );
+        }
+        std::fs::remove_file(damaged).unwrap();
     }
 
     /// K23: an error from the source mid stream reaches the body.

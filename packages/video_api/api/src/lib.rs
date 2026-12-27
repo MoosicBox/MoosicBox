@@ -142,6 +142,7 @@ fn error(error: moosicbox_video_api::Error) -> actix_web::Error {
         moosicbox_video_api::Error::VideoApiNotFound(source) => {
             ErrorNotFound(format!("No video API for source '{source}'"))
         }
+        moosicbox_video_api::Error::Unavailable(e) => ErrorNotFound(e.to_string()),
         e @ (moosicbox_video_api::Error::Auth(_) | moosicbox_video_api::Error::Other(_)) => {
             log::error!("Video API request failed: {e:?}");
             ErrorInternalServerError(e.to_string())

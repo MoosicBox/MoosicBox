@@ -35,7 +35,7 @@ use moosicbox_video_api::VideoApi;
 use moosicbox_youtube::{
     YoutubeVideoApi,
     auth::{AuthOptions, YoutubeAuths, oauth::OAuthClient},
-    extract::StreamCache,
+    extract::{ExtractError, StreamCache, UnavailableReason},
 };
 use pretty_assertions::assert_eq;
 use symphonia::core::formats::probe::Hint;
@@ -396,6 +396,32 @@ async fn a_403_mid_stream_extracts_again_and_resumes_at_the_byte_offset() {
         "bytes=0-99"
     );
     assert_eq!(profile.extractor.calls(REFUSED), 2);
+}
+
+/// A player skips what gets a 4xx, and waits for a server that answers 5xx.
+#[test_log::test(actix_web::test)]
+async fn an_unavailable_video_is_not_the_servers_failure() {
+    let profile = profile("youtube_playback_unavailable").await;
+    let message = "Private video".to_string();
+    let reason = UnavailableReason::Private;
+    for (id, error, status) in [
+        (
+            "private0001",
+            ExtractError::Unavailable { reason, message },
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "ratelimit01",
+            ExtractError::RateLimited {
+                message: "Too many requests".into(),
+            },
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+    ] {
+        profile.extractor.fail(id, error);
+        let app = app!();
+        assert_eq!(get!(app, profile, uri(id, "")).status, status, "{id}");
+    }
 }
 
 #[test_log::test(actix_web::test)]

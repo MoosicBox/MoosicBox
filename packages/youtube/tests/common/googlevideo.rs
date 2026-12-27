@@ -232,6 +232,7 @@ impl Transport for PlayerOnly {
 #[derive(Default)]
 pub struct ScriptedExtractor {
     extractions: Mutex<BTreeMap<String, VecDeque<ExtractedVideo>>>,
+    failures: Mutex<BTreeMap<String, ExtractError>>,
     calls: Mutex<Vec<String>>,
 }
 
@@ -241,6 +242,11 @@ impl ScriptedExtractor {
             .lock()
             .unwrap()
             .insert(id.to_string(), extractions.into());
+    }
+
+    /// Makes every extraction of `id` fail with `error`.
+    pub fn fail(&self, id: &str, error: ExtractError) {
+        self.failures.lock().unwrap().insert(id.to_string(), error);
     }
 
     pub fn calls(&self, id: &str) -> usize {
@@ -273,6 +279,9 @@ impl StreamExtractor for ScriptedExtractor {
         _context: &ExtractContext,
     ) -> Result<ExtractedVideo, ExtractError> {
         self.calls.lock().unwrap().push(video_id.to_string());
+        if let Some(error) = self.failures.lock().unwrap().get(video_id) {
+            return Err(error.clone());
+        }
         let mut extractions = self.extractions.lock().unwrap();
         let queue = extractions
             .get_mut(video_id)

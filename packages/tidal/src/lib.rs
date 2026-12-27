@@ -2756,6 +2756,10 @@ impl TryFrom<AlbumType> for TidalAlbumType {
 impl From<Error> for moosicbox_music_api::Error {
     fn from(err: Error) -> Self {
         match err {
+            // About the track asked for, not the sign-in
+            Error::HttpRequestFailed(401, ref reason) if !is_token_problem(reason) => {
+                Self::Unavailable(Box::new(err))
+            }
             Error::HttpRequestFailed(status, _) => Self::HttpStatus {
                 status,
                 source: Box::new(err),
@@ -3963,6 +3967,11 @@ mod tests {
         assert!(matches!(
             error,
             moosicbox_music_api::Error::HttpStatus { status: 429, .. }
+        ));
+        let not_ready = r#"{"status":401,"subStatus":4005}"#;
+        assert!(matches!(
+            Error::HttpRequestFailed(401, not_ready.into()).into(),
+            moosicbox_music_api::Error::Unavailable(_)
         ));
         assert!(matches!(
             moosicbox_music_api::Error::from(Error::Unauthorized),

@@ -47,6 +47,10 @@ pub enum Error {
     /// Authentication failed.
     #[error(transparent)]
     Auth(#[from] moosicbox_api_auth::Error),
+    /// The item can't be played, whoever asks again: it is private, blocked in this country,
+    /// or gone. Nothing is wrong with the source.
+    #[error(transparent)]
+    Unavailable(Box<dyn std::error::Error + Send + Sync>),
     /// Other error occurred.
     #[error(transparent)]
     Other(#[from] Box<dyn std::error::Error + Send + Sync>),

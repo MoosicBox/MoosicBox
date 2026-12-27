@@ -76,6 +76,28 @@ impl MediaSourceError {
             )
         )
     }
+
+    /// Whether the item itself can't be played, though its source works: it isn't there,
+    /// or the source says that it is unavailable.
+    #[must_use]
+    pub const fn is_unavailable(&self) -> bool {
+        use moosicbox_media_api::Error::{MusicApi, VideoApi};
+
+        matches!(
+            self,
+            Self::NotFound(_)
+                | Self::MediaApi(
+                    VideoApi(moosicbox_video_api::Error::Unavailable(_))
+                        | MusicApi(
+                            moosicbox_music_api::Error::Unavailable(_)
+                                | moosicbox_music_api::Error::HttpStatus {
+                                    status: 403 | 404 | 410 | 451,
+                                    ..
+                                }
+                        )
+                )
+        )
+    }
 }
 
 const TRACK_SOURCE_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(300);
@@ -355,7 +377,7 @@ pub fn media_source_refresher(
                     refresh_refused_media_source(&media_apis, &media, &source, quality).await
                 }
             }
-            .map_err(|error| std::io::Error::other(error.to_string()))
+            .map_err(std::io::Error::other)
         })
     })
 }
