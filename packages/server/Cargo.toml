@@ -32,6 +32,7 @@ moosicbox_audio_zone = { workspace = true, features = ["api", "events"] }
 moosicbox_auth = { workspace = true, optional = true }
 moosicbox_backup = { workspace = true }
 moosicbox_config = { workspace = true, features = ["api", "db", "file"] }
+moosicbox_direct_connection = { workspace = true, optional = true }
 moosicbox_files = { workspace = true, features = [
     "files",
     "image",
@@ -65,11 +66,13 @@ switchy_async = { workspace = true, features = [
     "tokio",
     "util",
 ] }
+switchy_connect             = { workspace = true, optional = true }
 switchy_database            = { workspace = true, features = ["api"] }
 switchy_database_connection = { workspace = true, features = [] }
 switchy_env                 = { workspace = true, features = ["std"] }
 switchy_fs                  = { workspace = true, features = ["std"] }
 switchy_mdns                = { workspace = true }
+switchy_p2p                 = { workspace = true, optional = true }
 switchy_random              = { workspace = true, features = ["rand"] }
 switchy_tcp                 = { workspace = true, optional = true }
 switchy_telemetry           = { workspace = true, features = ["actix"], optional = true }
@@ -126,6 +129,7 @@ actix-ws         = { workspace = true }
 async-trait      = { workspace = true }
 flume            = { workspace = true }
 futures-util     = { workspace = true }
+hex              = { workspace = true, optional = true }
 httparse         = { workspace = true, optional = true, features = ["std"] }
 local-ip-address = { workspace = true }
 log              = { workspace = true }
@@ -207,6 +211,7 @@ fail-on-warnings = [
     "moosicbox_auth?/fail-on-warnings",
     "moosicbox_backup/fail-on-warnings",
     "moosicbox_config/fail-on-warnings",
+    "moosicbox_direct_connection?/fail-on-warnings",
     "moosicbox_downloader?/fail-on-warnings",
     "moosicbox_files/fail-on-warnings",
     "moosicbox_json_utils/fail-on-warnings",
@@ -238,11 +243,13 @@ fail-on-warnings = [
     "moosicbox_ws/fail-on-warnings",
     "moosicbox_youtube?/fail-on-warnings",
     "switchy_async/fail-on-warnings",
+    "switchy_connect?/fail-on-warnings",
     "switchy_database/fail-on-warnings",
     "switchy_database_connection/fail-on-warnings",
     "switchy_env/fail-on-warnings",
     "switchy_fs/fail-on-warnings",
     "switchy_mdns/fail-on-warnings",
+    "switchy_p2p?/fail-on-warnings",
     "switchy_random/fail-on-warnings",
     "switchy_tcp?/fail-on-warnings",
     "switchy_telemetry?/fail-on-warnings",
@@ -647,18 +654,25 @@ profiling-tracy = [
 
 simulator = [
     "dep:actix-http",
+    "dep:hex",
     "dep:httparse",
+    "dep:moosicbox_direct_connection",
+    "dep:switchy_connect",
+    "dep:switchy_p2p",
     "moosicbox_audio_pipeline?/simulator",
+    "moosicbox_direct_connection/simulator",
     "moosicbox_library_music_api?/simulator",
     "moosicbox_log_runtime/simulator",
     "moosicbox_search?/simulator",
     "moosicbox_upnp?/simulator",
     "switchy_async/simulator",
+    "switchy_connect/simulator",
     "switchy_database/simulator",
     "switchy_database_connection/simulator",
     "switchy_env/simulator",
     "switchy_fs/simulator",
     "switchy_mdns/simulator",
+    "switchy_p2p/simulator",
     "switchy_random/simulator",
     "switchy_tcp/simulator",
     "switchy_telemetry?/simulator",
