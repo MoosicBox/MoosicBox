@@ -151,14 +151,52 @@ pub fn get_own_profile_library_db_path(
     if !dir.path.starts_with(std::fs::canonicalize(profiles_dir)?) {
         return Ok(None);
     }
-    for other in others {
-        if let Some(other) = get_profile_db_dir_path(app_type, other)
-            && resolve_dir(&other)?.is_some_and(|x| x.is(&dir))
-        {
-            return Ok(None);
-        }
+    if find_dir_owner(app_type, &dir, others)?.is_some() {
+        return Ok(None);
     }
     Ok(Some(path))
+}
+
+/// Returns which of the `others` has the folder of `profile`, compared as they are on disk.
+///
+/// # Returns
+///
+/// * `Some(&str)` - The first of the `others` with the same folder
+/// * `None` - If `profile`'s folder doesn't exist, or none of the `others` uses it
+///
+/// # Errors
+///
+/// * If a folder can't be looked up, so it isn't known whose it is
+#[cfg(all(feature = "sqlite", not(feature = "postgres")))]
+pub fn get_profile_sharing_library<'a>(
+    app_type: AppType,
+    profile: &str,
+    others: &'a [String],
+) -> std::io::Result<Option<&'a str>> {
+    let Some(dir) = get_profile_db_dir_path(app_type, profile) else {
+        return Ok(None);
+    };
+    let Some(dir) = resolve_dir(&dir)? else {
+        return Ok(None);
+    };
+    find_dir_owner(app_type, &dir, others)
+}
+
+/// Finds the first of `profiles` whose database folder is `dir`.
+#[cfg(all(feature = "sqlite", not(feature = "postgres")))]
+fn find_dir_owner<'a>(
+    app_type: AppType,
+    dir: &ResolvedDir,
+    profiles: &'a [String],
+) -> std::io::Result<Option<&'a str>> {
+    for profile in profiles {
+        if let Some(other) = get_profile_db_dir_path(app_type, profile)
+            && resolve_dir(&other)?.is_some_and(|x| x.is(dir))
+        {
+            return Ok(Some(profile));
+        }
+    }
+    Ok(None)
 }
 
 /// A folder as it is on disk.

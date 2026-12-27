@@ -10,7 +10,7 @@ use std::{path::PathBuf, sync::Arc};
 use moosicbox_backup::{
     BackupSettings, Backups, DatabaseSource, LiveDatabase, SourceError, models::BackupDatabase,
 };
-use moosicbox_config::AppType;
+use moosicbox_config::{AppType, profile_name::check_profile_name};
 use switchy_database::profiles::PROFILES;
 
 /// The server's databases, for its backups.
@@ -118,19 +118,10 @@ async fn set_up_restored_profiles(
 
     if !missing.is_empty() {
         log::warn!(
-            "The restored config database doesn't have the profiles {missing:?}. They stay until the server restarts, and their libraries stay on disk: create them again to keep using them."
+            "The restored config database doesn't have the profiles {missing:?}. They stay until the server restarts, and their libraries stay on disk."
         );
-        // Names from before new ones were checked. The other profiles don't matter here: a
-        // similar name may be the same folder, which has to stay then.
-        for name in &missing {
-            if let Err(e) = moosicbox_config::profile_name::check_profile_name(name, []) {
-                log::warn!(
-                    "'{name}' can't be created again: {e}. To keep using its library, stop the server, give the profile's folder '{}' a name that's allowed directly in the profiles folder, and create a profile with that name.",
-                    moosicbox_config::get_profile_dir_path(app_type, name)
-                        .unwrap_or_default()
-                        .display()
-                );
-            }
+        for advice in keep_library_advice(app_type, &missing, &restored) {
+            log::warn!("{advice}");
         }
     }
 
@@ -151,6 +142,60 @@ async fn set_up_restored_profiles(
     }
 
     Ok(())
+}
+
+/// How to keep using the library of each of the `missing` profiles, which the
+/// server has and the `restored` config database doesn't.
+pub fn keep_library_advice(
+    #[allow(unused)] app_type: AppType,
+    missing: &[String],
+    restored: &[String],
+) -> Vec<String> {
+    // The profiles there are once those that can be created again are
+    let mut kept = restored.to_vec();
+    let mut refused = vec![];
+    let mut advice = vec![];
+
+    for name in missing {
+        match check_profile_name(name, kept.iter().map(String::as_str)) {
+            Ok(()) => {
+                advice.push(format!(
+                    "To keep using the library of '{name}', create the profile again."
+                ));
+                kept.push(name.clone());
+            }
+            Err(e) => refused.push((name, e)),
+        }
+    }
+
+    for (name, e) in refused {
+        // Another name for a profile's folder, like `./master`: renaming it
+        // would take the library from that profile
+        #[cfg(all(feature = "sqlite", not(feature = "postgres")))]
+        match crate::db::get_profile_sharing_library(app_type, name, &kept) {
+            Ok(Some(other)) => {
+                advice.push(format!(
+                    "'{name}' can't be created again: {e}. Its library is still used by the profile '{other}', which has the same folder: leave the folder as it is."
+                ));
+                continue;
+            }
+            Ok(None) => {}
+            Err(io) => {
+                advice.push(format!(
+                    "'{name}' can't be created again: {e}. Whether another profile uses its library can't be told: {io}"
+                ));
+                continue;
+            }
+        }
+        advice.push(format!(
+            "'{name}' can't be created again: {e}. To keep using its library, stop the server, give the profile's folder '{}' a name that's allowed directly in the profiles folder, and create a profile with that name.",
+            moosicbox_config::get_profile_dir_path(app_type, name)
+                .unwrap_or_default()
+                .display()
+        ));
+    }
+
+    advice
 }
 
 /// The folder backups go in unless `MOOSICBOX_BACKUP_DIR` says otherwise:

@@ -538,6 +538,33 @@ mod tests {
             "not a database, but whole"
         );
 
+        // After a restore without them, only a folder that's no other profile's is to be renamed
+        let names = |x: &[&str]| x.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let advice = |missing: &[&str], restored: &[&str]| {
+            crate::backup::keep_library_advice(AppType::Server, &names(missing), &names(restored))
+        };
+        let shared = advice(&["./master"], &["master"]);
+        assert_eq!(shared.len(), 1);
+        assert!(shared[0].contains("still used by the profile 'master'"));
+        assert!(!shared[0].contains("give the profile's folder"));
+        // `master` is missing too, but can be created again
+        let both = advice(&["./master", "master"], &[]);
+        assert_eq!(both.len(), 2);
+        assert!(both[0].contains("'master', create the profile again"));
+        assert!(both[1].contains("still used by the profile 'master'"));
+        // Similar names have folders of their own where case matters
+        std::fs::create_dir_all(library(&profiles, "Master").parent().unwrap()).unwrap();
+        let case_matters = std::fs::read_dir(&profiles)
+            .unwrap()
+            .any(|x| x.unwrap().file_name() == "Master");
+        let similar = advice(&["Master"], &["master"]);
+        assert_eq!(similar.len(), 1);
+        assert!(similar[0].contains("There is a profile named 'master' already"));
+        assert_eq!(
+            similar[0].contains("give the profile's folder"),
+            case_matters
+        );
+
         // Another name for the folder of a profile leaves that profile's library
         moosicbox_config::delete_other_profile(&db, "./master", "master")
             .await
