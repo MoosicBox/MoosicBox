@@ -14,6 +14,10 @@
 //! asks, and so does one anywhere else that gives the one-time setup code the
 //! server logs.
 //!
+//! A magic link, made by a device that's already signed in or on the
+//! server's own machine, signs a new device in without a code
+//! ([`DeviceAuth::sign_in`]).
+//!
 //! # Tokens
 //!
 //! Access tokens are PASETO `v4.public` tokens: Ed25519 signatures over a
@@ -99,6 +103,9 @@ pub const MAX_SETUP_CODE_ATTEMPTS: u32 = 5;
 /// How long the server stops taking setup codes after too many wrong ones,
 /// so they can't be guessed quickly.
 pub const SETUP_CODE_LOCKOUT: Duration = Duration::from_mins(1);
+
+/// How many characters a device's name can have.
+const MAX_NAME_LENGTH: usize = 64;
 
 /// The letters user codes and setup codes are made of: consonants only, so
 /// they can't spell words, without vowels or look-alikes. Eight of them give
@@ -190,7 +197,8 @@ pub enum Principal {
     Device(String),
     /// Someone with the server's static token.
     StaticToken,
-    /// Someone with the access token a magic link hands out.
+    /// Someone with the server's own access token for the tunnel, which magic
+    /// links used to hand out, and still do through the tunnel.
     LegacyToken,
     /// This server itself, such as its tunnel passing on a request the tunnel
     /// server already checked.
@@ -446,7 +454,7 @@ impl DeviceAuth {
         origin: PairingOrigin,
     ) -> Result<DeviceAuthorizationResponse, PairingError> {
         let name = name.trim();
-        if name.is_empty() || name.chars().count() > 64 {
+        if name.is_empty() || name.chars().count() > MAX_NAME_LENGTH {
             return Err(PairingError::InvalidName);
         }
 
@@ -811,6 +819,29 @@ impl DeviceAuth {
         Ok(())
     }
 
+    /// The database that sign-in is kept in.
+    #[cfg(feature = "api")]
+    pub(crate) fn db(&self) -> &ConfigDatabase {
+        &self.inner.db
+    }
+
+    /// Signs in a new device called `name`, which the caller checked may do
+    /// so. An empty name becomes "Magic link", and a long one is cut off.
+    ///
+    /// # Errors
+    ///
+    /// * If the device or its tokens can't be saved
+    /// * If its access token can't be signed
+    pub async fn sign_in(&self, name: &str) -> Result<TokenResponse, DeviceAuthError> {
+        let name = match name.trim() {
+            "" => "Magic link".to_string(),
+            name => name.chars().take(MAX_NAME_LENGTH).collect(),
+        };
+        let device_id = self.create_device(&name, false).await?;
+        log::info!("'{name}' signed in with a magic link");
+        self.issue_tokens(&device_id).await
+    }
+
     async fn create_device(&self, name: &str, owner: bool) -> Result<String, DeviceAuthError> {
         let db = &self.inner.db;
         let id = switchy_uuid::new_v4_string();
@@ -907,11 +938,11 @@ impl DeviceAuth {
     /// neither is one the server takes.
     ///
     /// The bearer token can be a device's access token, the static token, or
-    /// the access token magic links hand out.
+    /// the server's access token for the tunnel.
     ///
     /// # Errors
     ///
-    /// * [`DeviceAuthError::DatabaseFetch`] if the magic link tokens can't be
+    /// * [`DeviceAuthError::DatabaseFetch`] if the tunnel's tokens can't be
     ///   read
     pub async fn authenticate(
         &self,

@@ -83,8 +83,9 @@ impl From<PairingProgress> for SignIn {
     }
 }
 
-/// The name this app pairs as, which the server's list of devices shows.
-fn device_name() -> String {
+/// The name this app signs in as, which the server's list of devices shows.
+#[must_use]
+pub fn device_name() -> String {
     let os = match std::env::consts::OS {
         "linux" => "Linux",
         "macos" => "macOS",
@@ -228,7 +229,12 @@ pub fn cancel_pairing(api_url: &str) {
 
 /// Saves (or forgets) the app's sign-in to the server at `api_url`, and
 /// reconnects when it's the active server so the change takes effect.
-async fn signed_in(
+///
+/// # Errors
+///
+/// * [`RouteError::AppState`] if the sign-in can't be saved, or reconnecting
+///   fails
+pub async fn signed_in(
     api_url: &str,
     credentials: Option<&DeviceCredentials>,
 ) -> Result<(), RouteError> {

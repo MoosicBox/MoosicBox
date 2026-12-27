@@ -1,13 +1,13 @@
 //! HTTP API endpoints for authentication operations.
 //!
-//! This module provides Actix-web endpoints for creating and retrieving magic tokens,
-//! which enable temporary credential exchange for authentication. These endpoints are
-//! only available when the `api` feature is enabled.
+//! This module provides Actix-web endpoints for signing devices in, by pairing or with a
+//! magic token, and for managing them. These endpoints are only available when the `api`
+//! feature is enabled.
 //!
 //! # Endpoints
 //!
 //! * `POST /magic-token` - Create a new magic token
-//! * `GET /magic-token` - Retrieve credentials from a magic token
+//! * `GET /magic-token` - Sign a device in with a magic token
 //!
 //! # Example
 //!
@@ -23,7 +23,7 @@
 use actix_web::{
     Either, HttpRequest, HttpResponse, Result, Scope,
     dev::{ServiceFactory, ServiceRequest},
-    error::{ErrorInternalServerError, ErrorNotFound, ErrorUnauthorized},
+    error::{ErrorBadRequest, ErrorInternalServerError, ErrorNotFound, ErrorUnauthorized},
     route,
     web::{self, Json},
 };
@@ -34,20 +34,20 @@ use moosicbox_auth_models::{
 use moosicbox_middleware::tunnel_info::TunnelInfo;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use switchy_database::config::ConfigDatabase;
 use url::form_urlencoded;
 
 use crate::{
-    DeviceAuth, NonTunnelRequestAuthorized, PairingError, PairingOrigin, SignedIn, SignedInOrLocal,
-    TokenError, create_magic_token, get_credentials_from_magic_token, middleware::came_directly,
+    DeviceAuth, NonTunnelRequestAuthorized, PairingError, PairingOrigin, Principal, SignedIn,
+    SignedInOrLocal, TokenError, create_magic_token,
+    db::{get_client_access_token, take_magic_token},
+    middleware::came_directly,
 };
 
 /// Binds authentication API endpoints to an Actix-web scope.
 ///
-/// This function registers the magic token endpoints for creating and retrieving
-/// authentication credentials, and the device sign-in endpoints: pairing,
-/// tokens, and managing signed-in devices. Those need a [`DeviceAuth`] in the
-/// app's data (`web::Data<DeviceAuth>`).
+/// This function registers the magic token endpoints, and the device sign-in
+/// endpoints: pairing, tokens, and managing signed-in devices. They need a
+/// [`DeviceAuth`] in the app's data (`web::Data<DeviceAuth>`).
 #[must_use]
 pub fn bind_services<
     T: ServiceFactory<ServiceRequest, Config = (), Error = actix_web::Error, InitError = ()>,
@@ -101,16 +101,16 @@ pub fn bind_services<
 )]
 pub struct Api;
 
-/// Query parameters for retrieving credentials from a magic token.
-///
-/// Used with the `GET /magic-token` endpoint to exchange a magic token
-/// for client credentials.
+/// Query parameters for signing in with a magic token.
 #[derive(Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct MagicTokenQuery {
-    /// The magic token to exchange for credentials.
+    /// The magic token to sign in with.
     magic_token: String,
+    /// The name the device goes by in the list of signed-in devices.
+    /// Only a request through the tunnel can leave it out.
+    name: Option<String>,
 }
 
 #[cfg_attr(
@@ -118,52 +118,76 @@ pub struct MagicTokenQuery {
         tags = ["Auth"],
         get,
         path = "/magic-token",
-        description = "Get the credentials associated with a magic token",
+        description = "Sign a new device in with a magic token, which works once. Through the tunnel, this answers with the clientId and accessToken to use the tunnel with instead.",
         params(
-            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
-            ("magicToken" = String, Query,
-                description = "The magic token to fetch the credentials for"),
+            ("magicToken" = String, Query, description = "The magic token to sign in with"),
+            ("name" = Option<String>, Query,
+                description = "The name the device goes by in the list of signed-in devices. Only a request through the tunnel can leave it out"),
         ),
         responses(
-            (status = 200, description = "The credentials for the magic token", body = Value)
+            (status = 200, description = "The device's tokens", body = moosicbox_auth_models::TokenResponse),
+            (status = 400, description = "The name is missing. The magic token still works"),
+            (status = 401, description = "The magic token isn't valid (anymore)"),
         )
     )
 )]
 #[route("/magic-token", method = "GET")]
-/// Endpoint to retrieve client credentials from a magic token.
+/// Endpoint to sign a new device in with a magic token, which works once.
 ///
-/// Returns the client ID and access token associated with the provided magic token.
-/// The magic token is consumed after successful retrieval.
+/// The device gets its own tokens, like one that paired. The tunnel server
+/// doesn't take those, so a request through the tunnel gets the credentials
+/// this server has for the tunnel.
 ///
 /// # Errors
 ///
+/// * If the name is missing, as from an app that's too old to read the
+///   device's tokens. The magic token isn't used up then.
 /// * If the magic token is invalid or expired
 /// * If database operations fail
 pub async fn get_magic_token_endpoint(
     query: web::Query<MagicTokenQuery>,
-    db: ConfigDatabase,
-) -> Result<Json<Value>> {
-    if let Some((client_id, access_token)) =
-        get_credentials_from_magic_token(&db, &query.magic_token)
-            .await
-            .map_err(|e| {
-                log::error!("Failed to get magic token: {e:?}");
-                ErrorInternalServerError("Failed to get magic token")
-            })?
-    {
-        Ok(Json(
-            json!({"clientId": client_id, "accessToken": access_token}),
-        ))
-    } else {
-        log::warn!("Unauthorized get magic-token request");
-        Err(ErrorUnauthorized("Unauthorized"))
+    principal: Principal,
+    tunnel_info: Option<TunnelInfo>,
+    auth: web::Data<DeviceAuth>,
+) -> Result<HttpResponse> {
+    let failed = |e: &dyn std::fmt::Debug| {
+        log::error!("Failed to sign in with a magic token: {e:?}");
+        ErrorInternalServerError("Failed to sign in with the magic token")
+    };
+
+    let through_tunnel = principal == Principal::Internal;
+    if query.name.is_none() && !through_tunnel {
+        return Err(ErrorBadRequest(
+            "Update the app to sign in with a link, or pair it instead",
+        ));
     }
+
+    let taken = take_magic_token(auth.db(), &query.magic_token)
+        .await
+        .map_err(|e| failed(&e))?;
+    if !taken {
+        log::warn!("Unauthorized get magic-token request");
+        return Err(ErrorUnauthorized("Unauthorized"));
+    }
+
+    if through_tunnel {
+        let host = tunnel_info.and_then(|info| info.host());
+        let (client_id, access_token) = get_client_access_token(auth.db(), host.as_deref())
+            .await
+            .map_err(|e| failed(&e))?
+            .ok_or_else(|| ErrorUnauthorized("Unauthorized"))?;
+        return Ok(no_store(HttpResponse::Ok())
+            .json(json!({"clientId": client_id, "accessToken": access_token})));
+    }
+
+    let name = query.name.as_deref().unwrap_or_default();
+    let tokens = auth.sign_in(name).await.map_err(|e| failed(&e))?;
+    Ok(no_store(HttpResponse::Ok()).json(tokens))
 }
 
 /// Query parameters for creating a magic token.
 ///
-/// Used with the `POST /magic-token` endpoint to create a new magic token
-/// for temporary credential exchange.
+/// Used with the `POST /magic-token` endpoint to create a new magic token.
 #[derive(Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct CreateMagicTokenQuery {
@@ -192,9 +216,8 @@ pub struct CreateMagicTokenQuery {
     )
 )]
 #[route("/magic-token", method = "POST")]
-/// Endpoint to create a new magic token for authentication.
+/// Endpoint to create a new magic token, which signs one device in.
 ///
-/// Creates a magic token that can be exchanged for client credentials.
 /// If a host is provided, returns a complete URL with the token embedded.
 /// Only signed-in requests and programs on the server's own machine can create
 /// one, whether or not the server requires sign-in.
@@ -208,10 +231,11 @@ pub async fn create_magic_token_endpoint(
     _: NonTunnelRequestAuthorized,
     _: SignedInOrLocal,
     query: web::Query<CreateMagicTokenQuery>,
-    tunnel_info: TunnelInfo,
-    db: ConfigDatabase,
+    tunnel_info: Option<TunnelInfo>,
+    auth: web::Data<DeviceAuth>,
 ) -> Result<Json<Value>> {
-    let token = create_magic_token(&db, tunnel_info.host())
+    let tunnel_host = tunnel_info.and_then(|info| info.host());
+    let token = create_magic_token(auth.db(), tunnel_host.as_deref())
         .await
         .map_err(|e| {
             log::error!("Failed to create magic token: {e:?}");
@@ -222,8 +246,8 @@ pub async fn create_magic_token_endpoint(
 
     query_string.append_pair("magicToken", &token);
 
-    if let Some(tunnel_host) = tunnel_info.host() {
-        query_string.append_pair("apiUrl", &tunnel_host);
+    if let Some(tunnel_host) = &tunnel_host {
+        query_string.append_pair("apiUrl", tunnel_host);
     }
 
     let query_string = query_string.finish();
@@ -563,6 +587,7 @@ mod tests {
     use moosicbox_auth_models::{DeviceAuthorizationResponse, TokenResponse};
     use moosicbox_schema::get_sqlite_config_migrations;
     use pretty_assertions::assert_eq;
+    use switchy_database::config::ConfigDatabase;
     use switchy_schema_test_utils::MigrationTestBuilder;
 
     use super::*;
@@ -584,24 +609,14 @@ mod tests {
         DeviceAuth::init(db, None).await.unwrap()
     }
 
-    /// A server with the device endpoints, the middleware, and a private
-    /// `/library` route.
+    /// A server with the endpoints, the middleware, and a private `/library`
+    /// route.
     macro_rules! server {
         ($auth:expr) => {
             test::init_service(
                 App::new()
                     .app_data(web::Data::new($auth.clone()))
-                    .service(
-                        web::scope("/auth")
-                            .service(device_authorization_endpoint)
-                            .service(token_endpoint)
-                            .service(devices_endpoint)
-                            .service(approve_device_endpoint)
-                            .service(deny_device_endpoint)
-                            .service(revoke_device_endpoint)
-                            .service(auth_settings_endpoint)
-                            .service(update_auth_settings_endpoint),
-                    )
+                    .service(bind_services(web::scope("/auth")))
                     .route("/library", web::get().to(HttpResponse::Ok))
                     .wrap(DeviceAuthMiddleware::new($auth.clone())),
             )
@@ -614,6 +629,7 @@ mod tests {
         let auth = device_auth().await;
         let app = test::init_service(
             App::new()
+                .app_data(web::Data::new(auth.clone()))
                 .service(create_magic_token_endpoint)
                 .wrap(DeviceAuthMiddleware::new(auth.clone())),
         )
@@ -644,8 +660,120 @@ mod tests {
             let status = test::call_service(&app, request.to_request())
                 .await
                 .status();
-            assert_ne!(status, StatusCode::UNAUTHORIZED);
+            assert_eq!(status, StatusCode::OK);
         }
+
+        // Turned away in the tunnel's name, even with its secret
+        let request = create("127.0.0.1:5000")
+            .insert_header((crate::INTERNAL_AUTH_HEADER, secret))
+            .insert_header(("user-agent", "MOOSICBOX_TUNNEL"));
+        let status = test::call_service(&app, request.to_request())
+            .await
+            .status();
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    /// Makes a magic token on the server's own machine.
+    async fn magic_token(auth: &DeviceAuth) -> String {
+        create_magic_token(auth.db(), None).await.unwrap()
+    }
+
+    #[test_log::test(actix_web::test)]
+    async fn a_magic_token_signs_one_device_in() {
+        let auth = device_auth().await;
+        let app = server!(auth);
+        let uri = format!("/auth/magic-token?magicToken={}", magic_token(&auth).await);
+
+        // An app from before devices had names here can't read the answer, so
+        // the link isn't used up
+        let request = from("203.0.113.9:4000").uri(&uri).to_request();
+        let status = test::call_service(&app, request).await.status();
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(!auth.has_devices());
+
+        let uri = format!("{uri}&name=Kitchen%20tablet");
+        let exchange = || from("203.0.113.9:4000").uri(&uri).to_request();
+
+        let response = test::call_service(&app, exchange()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers().get("cache-control").unwrap(), "no-store");
+        let tokens: TokenResponse = test::read_body_json(response).await;
+
+        // It's a device like one that paired
+        assert_eq!(
+            auth.verify_access_token(&tokens.access_token),
+            Some(tokens.device_id.clone())
+        );
+        let devices = auth.devices(None).await.unwrap().devices;
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].name, "Kitchen tablet");
+        let tokens = auth.refresh(&tokens.refresh_token).await.unwrap();
+        assert!(auth.revoke_device(&tokens.device_id).await.unwrap());
+        assert_eq!(auth.verify_access_token(&tokens.access_token), None);
+
+        // The link works once
+        let status = test::call_service(&app, exchange()).await.status();
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[test_log::test(actix_web::test)]
+    async fn an_expired_magic_token_signs_nobody_in() {
+        let auth = device_auth().await;
+        let app = server!(auth);
+        auth.db()
+            .insert("magic_tokens")
+            .value("magic_token", "old")
+            .value(
+                "expires",
+                switchy_database::DatabaseValue::now().minus_days(1),
+            )
+            .execute(&**auth.db())
+            .await
+            .unwrap();
+
+        let request = TestRequest::get()
+            .uri("/auth/magic-token?magicToken=old&name=Phone")
+            .to_request();
+        let status = test::call_service(&app, request).await.status();
+
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!(!auth.has_devices());
+    }
+
+    #[test_log::test(actix_web::test)]
+    async fn only_through_the_tunnel_a_magic_token_gives_the_tunnel_s_credentials() {
+        let auth = device_auth().await;
+        crate::db::create_client_access_token(
+            auth.db(),
+            "https://tunnel.example.com",
+            "client",
+            "tunnel-token",
+        )
+        .await
+        .unwrap();
+        let app = server!(auth);
+        let exchange = |token: &str| {
+            from("127.0.0.1:4000").uri(&format!("/auth/magic-token?magicToken={token}"))
+        };
+
+        let request = exchange(&magic_token(&auth).await).insert_header((
+            crate::INTERNAL_AUTH_HEADER,
+            crate::internal_auth_secret().unwrap(),
+        ));
+        let body: Value = test::call_and_read_body_json(&app, request.to_request()).await;
+        assert_eq!(
+            body,
+            json!({"clientId": "client", "accessToken": "tunnel-token"})
+        );
+        assert!(!auth.has_devices());
+
+        // Saying it's the tunnel isn't enough
+        let named = format!("{}&name=Phone", magic_token(&auth).await);
+        let request = exchange(&named)
+            .insert_header((crate::INTERNAL_AUTH_HEADER, "guess"))
+            .insert_header(("user-agent", "MOOSICBOX_TUNNEL"));
+        let tokens: TokenResponse = test::call_and_read_body_json(&app, request.to_request()).await;
+        assert!(auth.verify_access_token(&tokens.access_token).is_some());
     }
 
     fn from(address: &str) -> TestRequest {

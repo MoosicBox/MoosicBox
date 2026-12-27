@@ -133,30 +133,6 @@ pub enum AuthError {
     MissingTunnelAccessToken,
 }
 
-/// Retrieves credentials from a magic token (public crate wrapper).
-///
-/// This is a thin wrapper around the database function for retrieving
-/// credentials from a magic token.
-///
-/// # Errors
-///
-/// * Database query fails
-/// * Token deletion fails
-/// * Credential data cannot be parsed
-#[cfg(feature = "api")]
-pub(crate) async fn get_credentials_from_magic_token(
-    db: &ConfigDatabase,
-    magic_token: &str,
-) -> Result<Option<(String, String)>, DatabaseFetchError> {
-    if let Some((client_id, access_token)) =
-        crate::db::get_credentials_from_magic_token(db, magic_token).await?
-    {
-        Ok(Some((client_id, access_token)))
-    } else {
-        Ok(None)
-    }
-}
-
 /// How long the tunnel server gets to answer.
 const TUNNEL_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -218,32 +194,29 @@ async fn tunnel_magic_token(
         .is_some_and(|success| success.as_bool().unwrap_or(false)))
 }
 
-/// Creates a new magic token for temporary authentication.
+/// Creates a new magic token, which signs one device in.
 ///
-/// Generates a UUID-based magic token and optionally synchronizes it with
-/// a tunnel server. The token is stored in the database with the client
-/// credentials for that tunnel server, or the current ones without one.
+/// With a tunnel server, the token is registered there too, so it can also be
+/// used through the tunnel.
 ///
 /// # Errors
 ///
 /// * Database operations fail
 /// * Tunnel synchronization fails
-/// * Client credentials are not available
 #[cfg(feature = "api")]
 pub(crate) async fn create_magic_token(
     db: &ConfigDatabase,
-    tunnel_host: Option<String>,
+    tunnel_host: Option<&str>,
 ) -> Result<String, AuthError> {
     let magic_token = new_v4_string();
 
-    if let Some((client_id, access_token)) =
-        { get_client_access_token(db, tunnel_host.as_deref()).await? }
+    if let Some(tunnel_host) = tunnel_host
+        && let Some((client_id, access_token)) =
+            get_client_access_token(db, Some(tunnel_host)).await?
     {
-        if let Some(tunnel_host) = tunnel_host {
-            tunnel_magic_token(&tunnel_host, &client_id, &access_token, &magic_token).await?;
-        }
-        crate::db::save_magic_token(db, &magic_token, &client_id, &access_token).await?;
+        tunnel_magic_token(tunnel_host, &client_id, &access_token, &magic_token).await?;
     }
+    crate::db::save_magic_token(db, &magic_token).await?;
 
     Ok(magic_token)
 }

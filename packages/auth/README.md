@@ -93,7 +93,8 @@ images and WebSockets. The token can be:
 
 * a device's access token
 * the server's static token (the `static-token-auth` server feature)
-* the access token magic links hand out (`client_access_tokens`)
+* the server's access token for the tunnel (`client_access_tokens`), which magic
+  links hand out through the tunnel, and used to hand out everywhere
 
 The server's own requests to itself, such as the tunnel passing on a request
 the tunnel server already checked, carry the `moosicbox-internal-auth` header
@@ -128,14 +129,15 @@ To move to device sign-in:
    that's signed in.
 3. Turn on "Require sign-in" in Settings, under Devices.
 
-Apps that reach the server through the tunnel still sign in with magic links:
-the tunnel server checks those itself and doesn't pass `Authorization`
+A magic link signs one device in with tokens of its own, like pairing does.
+Through the tunnel it hands out the server's access token for the tunnel
+instead: the tunnel server checks that itself and doesn't pass `Authorization`
 headers on.
 
 ### Security notes
 
 * Secrets are compared in constant time: the setup code, user codes, the
-  static token, magic link tokens and the internal secret. Device codes and
+  static token, the tunnel's access tokens and the internal secret. Device codes and
   refresh tokens are looked up by their SHA-256 hash, so their value is never
   compared directly.
 * Tokens, device codes and setup codes come from the operating system's
@@ -178,9 +180,9 @@ headers on.
 
 ### API Endpoints (requires `api` feature, enabled by default)
 
-- **GET /magic-token**: Retrieve credentials associated with a magic token
-- **POST /magic-token**: Create a new magic token for authentication flows
-- Magic tokens expire after 1 day and are single-use (deleted after retrieval)
+- **GET /magic-token**: Sign a device in with a magic token
+- **POST /magic-token**: Create a new magic token
+- Magic tokens expire after 1 day and are single-use (deleted when used)
 
 ## Installation
 
@@ -249,7 +251,7 @@ async fn main() -> std::io::Result<()> {
 
 This enables:
 
-- `GET /auth/magic-token?magicToken=<token>` - Retrieve credentials for a magic token
+- `GET /auth/magic-token?magicToken=<token>&name=<name>` - Sign a device in with a magic token
 - `POST /auth/magic-token?host=<host>` - Create a new magic token (signed in, or from the server's own machine)
 
 ### Signature Token Retrieval
@@ -314,8 +316,6 @@ The package uses the following database tables:
 ### `magic_tokens` (requires `api` feature)
 
 - `magic_token`: String - The magic token UUID
-- `client_id`: String - Associated client identifier
-- `access_token`: String - Associated access token
 - `expires`: Timestamp - Expiration time (1 day from creation)
 
 ## HTTP Integration
@@ -342,7 +342,7 @@ The package provides comprehensive error handling through the `AuthError` enum:
 
 - Client IDs are generated as UUIDs for uniqueness
 - Magic tokens are UUIDs for temporary authentication (when using API endpoints)
-- Magic tokens expire after 1 day and are single-use (deleted upon retrieval)
+- Magic tokens expire after 1 day and are single-use (deleted when used)
 - Access tokens are managed securely in the database
 - Request filtering prevents tunnel service abuse via User-Agent checking
 - The `NonTunnelRequestAuthorized` extractor blocks requests with User-Agent "MOOSICBOX_TUNNEL"
