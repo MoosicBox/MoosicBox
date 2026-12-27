@@ -397,6 +397,9 @@ pub enum SqlxDatabaseError {
     /// The request was malformed or invalid
     #[error("Invalid request")]
     InvalidRequest,
+    /// Updated and inserted rows can't be found again
+    #[error("Table {0} has neither a primary key nor an `id` column to read its rows back by")]
+    NoRowKey(String),
     /// UPSERT operation missing required unique constraint specification
     #[error("Missing unique")]
     MissingUnique,
@@ -611,14 +614,16 @@ impl Database for MySqlSqlxDatabase {
         let pool = self.connection.lock().await;
         let mut connection = pool.acquire().await.map_err(SqlxDatabaseError::Sqlx)?;
 
-        Ok(update_and_get_row(
+        Ok(update_and_get_rows(
             &mut connection,
             statement.table_name,
             &statement.values,
             statement.filters.as_deref(),
             statement.limit,
         )
-        .await?)
+        .await?
+        .into_iter()
+        .next())
     }
 
     async fn exec_upsert(
@@ -1163,14 +1168,16 @@ impl Database for MysqlSqlxTransaction {
             .as_mut()
             .ok_or(DatabaseError::TransactionCommitted)?;
 
-        Ok(update_and_get_row(
+        Ok(update_and_get_rows(
             &mut *tx,
             statement.table_name,
             &statement.values,
             statement.filters.as_deref(),
             statement.limit,
         )
-        .await?)
+        .await?
+        .into_iter()
+        .next())
     }
 
     #[allow(clippy::significant_drop_tightening)]
@@ -1909,129 +1916,7 @@ async fn mysql_sqlx_exec_create_table(
 
         if let Some(default) = &column.default {
             query.push_str(" DEFAULT ");
-
-            match default {
-                DatabaseValue::Null
-                | DatabaseValue::StringOpt(None)
-                | DatabaseValue::BoolOpt(None)
-                | DatabaseValue::Int8Opt(None)
-                | DatabaseValue::Int16Opt(None)
-                | DatabaseValue::Int32Opt(None)
-                | DatabaseValue::Int64Opt(None)
-                | DatabaseValue::UInt8Opt(None)
-                | DatabaseValue::UInt16Opt(None)
-                | DatabaseValue::UInt32Opt(None)
-                | DatabaseValue::UInt64Opt(None)
-                | DatabaseValue::Real64Opt(None)
-                | DatabaseValue::Real32Opt(None) => {
-                    query.push_str("NULL");
-                }
-                #[cfg(feature = "decimal")]
-                DatabaseValue::DecimalOpt(None) => {
-                    query.push_str("NULL");
-                }
-                #[cfg(feature = "uuid")]
-                DatabaseValue::UuidOpt(None) => {
-                    query.push_str("NULL");
-                }
-                DatabaseValue::StringOpt(Some(x)) | DatabaseValue::String(x) => {
-                    query.push('\'');
-                    query.push_str(x);
-                    query.push('\'');
-                }
-                DatabaseValue::BoolOpt(Some(x)) | DatabaseValue::Bool(x) => {
-                    query.push_str(if *x { "1" } else { "0" });
-                }
-                DatabaseValue::Int8Opt(Some(x)) | DatabaseValue::Int8(x) => {
-                    query.push_str(&x.to_string());
-                }
-                DatabaseValue::Int16Opt(Some(x)) | DatabaseValue::Int16(x) => {
-                    query.push_str(&x.to_string());
-                }
-                DatabaseValue::Int32Opt(Some(x)) | DatabaseValue::Int32(x) => {
-                    query.push_str(&x.to_string());
-                }
-                DatabaseValue::Int64Opt(Some(x)) | DatabaseValue::Int64(x) => {
-                    query.push_str(&x.to_string());
-                }
-                DatabaseValue::UInt8Opt(Some(x)) | DatabaseValue::UInt8(x) => {
-                    query.push_str(&x.to_string());
-                }
-                DatabaseValue::UInt16Opt(Some(x)) | DatabaseValue::UInt16(x) => {
-                    query.push_str(&x.to_string());
-                }
-                DatabaseValue::UInt32Opt(Some(x)) | DatabaseValue::UInt32(x) => {
-                    query.push_str(&x.to_string());
-                }
-                DatabaseValue::UInt64Opt(Some(x)) | DatabaseValue::UInt64(x) => {
-                    query.push_str(&x.to_string());
-                }
-                DatabaseValue::Real64Opt(Some(x)) | DatabaseValue::Real64(x) => {
-                    query.push_str(&x.to_string());
-                }
-                DatabaseValue::Real32Opt(Some(x)) | DatabaseValue::Real32(x) => {
-                    query.push_str(&x.to_string());
-                }
-                #[cfg(feature = "decimal")]
-                DatabaseValue::DecimalOpt(Some(x)) | DatabaseValue::Decimal(x) => {
-                    query.push_str(&x.to_string());
-                }
-                #[cfg(feature = "uuid")]
-                DatabaseValue::Uuid(u) | DatabaseValue::UuidOpt(Some(u)) => {
-                    query.push('\'');
-                    query.push_str(&u.to_string());
-                    query.push('\'');
-                }
-                DatabaseValue::NowPlus(interval) => {
-                    query.push_str(&format_mysql_now_plus(interval));
-                }
-                DatabaseValue::Now => {
-                    query.push_str("NOW()");
-                }
-                DatabaseValue::DateTime(x) => {
-                    query.push('\'');
-                    query.push_str(&x.and_utc().to_rfc3339());
-                    query.push('\'');
-                }
-                DatabaseValue::BytesOpt(None)
-                | DatabaseValue::DateOpt(None)
-                | DatabaseValue::TimeOpt(None)
-                | DatabaseValue::DateTimeTzOpt(None) => {
-                    query.push_str("NULL");
-                }
-                #[cfg(feature = "json")]
-                DatabaseValue::JsonOpt(None) => {
-                    query.push_str("NULL");
-                }
-                DatabaseValue::Bytes(_)
-                | DatabaseValue::BytesOpt(Some(_))
-                | DatabaseValue::Date(_)
-                | DatabaseValue::DateOpt(Some(_))
-                | DatabaseValue::Time(_)
-                | DatabaseValue::TimeOpt(Some(_))
-                | DatabaseValue::DateTimeTz(_)
-                | DatabaseValue::DateTimeTzOpt(Some(_))
-                | DatabaseValue::Other { .. } => {
-                    query.push_str(&mysql_value_literal(default).unwrap_or_default());
-                }
-                #[cfg(feature = "json")]
-                DatabaseValue::Json(_) | DatabaseValue::JsonOpt(Some(_)) => {
-                    // MySQL only accepts JSON defaults as parenthesized expressions
-                    query.push('(');
-                    query.push_str(&mysql_value_literal(default).unwrap_or_default());
-                    query.push(')');
-                }
-                DatabaseValue::ArrayOpt(None) => {
-                    query.push_str("NULL");
-                }
-                // Arrays are stored as JSON, whose defaults must be
-                // parenthesized expressions
-                DatabaseValue::Array(_) | DatabaseValue::ArrayOpt(Some(_)) => {
-                    query.push('(');
-                    query.push_str(&mysql_value_literal(default).unwrap_or_default());
-                    query.push(')');
-                }
-            }
+            query.push_str(&default_expression(&column.data_type, default));
         }
     }
 
@@ -2135,6 +2020,7 @@ async fn mysql_sqlx_exec_drop_table_cascade(
         .await
         .map_err(|e| DatabaseError::MysqlSqlx(SqlxDatabaseError::Sqlx(e)))?;
 
+    let mut result = Ok(());
     for table in to_drop {
         let sql = format!(
             "DROP TABLE {}{}",
@@ -2145,18 +2031,22 @@ async fn mysql_sqlx_exec_drop_table_cascade(
             },
             table
         );
-        connection
-            .execute(sqlx::AssertSqlSafe((sql.as_str()).to_string()))
+        result = connection
+            .execute(sqlx::AssertSqlSafe(sql))
             .await
-            .map_err(|e| DatabaseError::MysqlSqlx(SqlxDatabaseError::Sqlx(e)))?;
+            .map(|_| ());
+        if result.is_err() {
+            break;
+        }
     }
 
+    // Also after a failure, as the connection goes back to the pool
     connection
         .execute("SET FOREIGN_KEY_CHECKS=1")
         .await
         .map_err(|e| DatabaseError::MysqlSqlx(SqlxDatabaseError::Sqlx(e)))?;
 
-    Ok(())
+    result.map_err(|e| DatabaseError::MysqlSqlx(SqlxDatabaseError::Sqlx(e)))
 }
 
 #[cfg(feature = "cascade")]
@@ -2398,42 +2288,9 @@ pub(crate) async fn mysql_sqlx_exec_alter_table(
                 };
 
                 let nullable_str = if *nullable { "" } else { " NOT NULL" };
-                let default_str = match default {
-                    Some(val) => {
-                        let val_str = match val {
-                            crate::DatabaseValue::String(s) => format!("'{s}'"),
-                            crate::DatabaseValue::Int64(n) => n.to_string(),
-                            crate::DatabaseValue::UInt8(n) => n.to_string(),
-                            crate::DatabaseValue::UInt16(n) => n.to_string(),
-                            crate::DatabaseValue::UInt32(n) => n.to_string(),
-                            crate::DatabaseValue::UInt64(n) => n.to_string(),
-                            crate::DatabaseValue::Bool(b) => if *b { "1" } else { "0" }.to_string(),
-                            crate::DatabaseValue::Real64(r) => r.to_string(),
-                            crate::DatabaseValue::Real32(r) => r.to_string(),
-                            crate::DatabaseValue::Null => "NULL".to_string(),
-                            crate::DatabaseValue::Now => "CURRENT_TIMESTAMP".to_string(),
-                            #[cfg(feature = "decimal")]
-                            crate::DatabaseValue::Decimal(d)
-                            | crate::DatabaseValue::DecimalOpt(Some(d)) => {
-                                format!("'{d}'")
-                            }
-                            #[cfg(feature = "uuid")]
-                            crate::DatabaseValue::Uuid(u)
-                            | crate::DatabaseValue::UuidOpt(Some(u)) => {
-                                format!("'{u}'")
-                            }
-                            _ => {
-                                return Err(SqlxDatabaseError::Sqlx(sqlx::Error::TypeNotFound {
-                                    type_name:
-                                        "Unsupported default value type for ALTER TABLE ADD COLUMN"
-                                            .to_string(),
-                                }));
-                            }
-                        };
-                        format!(" DEFAULT {val_str}")
-                    }
-                    None => String::new(),
-                };
+                let default_str = default.as_ref().map_or_else(String::new, |default| {
+                    format!(" DEFAULT {}", default_expression(data_type, default))
+                });
 
                 let sql = format!(
                     "ALTER TABLE {} ADD COLUMN `{}` {}{}{}",
@@ -2598,56 +2455,20 @@ pub(crate) async fn mysql_sqlx_exec_alter_table(
                     crate::schema::DataType::Custom(type_name) => type_name.clone(),
                 };
 
-                let nullable_str = match new_nullable {
-                    Some(false) => " NOT NULL",
-                    Some(true) | None => "", // Keep existing nullable setting
-                };
-
-                let default_str = match new_default {
-                    Some(val) => {
-                        let val_str = match val {
-                            crate::DatabaseValue::String(s) => format!("'{s}'"),
-                            crate::DatabaseValue::Int64(n) => n.to_string(),
-                            crate::DatabaseValue::UInt8(n) => n.to_string(),
-                            crate::DatabaseValue::UInt16(n) => n.to_string(),
-                            crate::DatabaseValue::UInt32(n) => n.to_string(),
-                            crate::DatabaseValue::UInt64(n) => n.to_string(),
-                            crate::DatabaseValue::Bool(b) => if *b { "1" } else { "0" }.to_string(),
-                            crate::DatabaseValue::Real64(r) => r.to_string(),
-                            crate::DatabaseValue::Real32(r) => r.to_string(),
-                            crate::DatabaseValue::Null => "NULL".to_string(),
-                            crate::DatabaseValue::Now => "CURRENT_TIMESTAMP".to_string(),
-                            #[cfg(feature = "decimal")]
-                            crate::DatabaseValue::Decimal(d)
-                            | crate::DatabaseValue::DecimalOpt(Some(d)) => {
-                                format!("'{d}'")
-                            }
-                            #[cfg(feature = "uuid")]
-                            crate::DatabaseValue::Uuid(u)
-                            | crate::DatabaseValue::UuidOpt(Some(u)) => {
-                                format!("'{u}'")
-                            }
-                            other => match mysql_value_literal(other) {
-                                Some(literal) => literal,
-                                None => {
-                                    return Err(SqlxDatabaseError::Sqlx(
-                                        sqlx::Error::TypeNotFound {
-                                            type_name:
-                                                "Unsupported default value type for MODIFY COLUMN"
-                                                    .to_string(),
-                                        },
-                                    ));
-                                }
-                            },
-                        };
-                        format!(" DEFAULT {val_str}")
-                    }
-                    None => String::new(),
-                };
+                // `MODIFY COLUMN` drops everything about the column that it doesn't repeat
+                let attributes = existing_column_attributes(
+                    connection,
+                    statement.table_name,
+                    name,
+                    new_data_type,
+                    *new_nullable,
+                    new_default.as_ref(),
+                )
+                .await?;
 
                 let sql = format!(
-                    "ALTER TABLE {} MODIFY COLUMN `{}` {}{}{}",
-                    statement.table_name, name, type_str, nullable_str, default_str
+                    "ALTER TABLE {} MODIFY COLUMN `{name}` {type_str}{attributes}",
+                    statement.table_name
                 );
 
                 log::trace!("exec_alter_table MODIFY COLUMN: query:\n{sql}");
@@ -2661,6 +2482,188 @@ pub(crate) async fn mysql_sqlx_exec_alter_table(
     }
 
     Ok(())
+}
+
+/// Whether `MySQL` only takes an expression in parentheses as the default of a column.
+#[cfg(feature = "schema")]
+const fn needs_default_expression(data_type: &crate::schema::DataType) -> bool {
+    use crate::schema::DataType;
+
+    matches!(
+        data_type,
+        DataType::Text
+            | DataType::Xml
+            | DataType::Blob
+            | DataType::Json
+            | DataType::Jsonb
+            | DataType::Array(_)
+    )
+}
+
+/// Render the default of a column, for `CREATE TABLE` and `ALTER TABLE`.
+#[cfg(feature = "schema")]
+fn default_expression(data_type: &crate::schema::DataType, value: &DatabaseValue) -> String {
+    let literal = match value {
+        value if value.is_null() => return "NULL".to_string(),
+        DatabaseValue::String(x) | DatabaseValue::StringOpt(Some(x)) => {
+            format!("'{}'", escape_mysql_string(x))
+        }
+        DatabaseValue::Bool(x) | DatabaseValue::BoolOpt(Some(x)) => u8::from(*x).to_string(),
+        DatabaseValue::Int8(x) | DatabaseValue::Int8Opt(Some(x)) => x.to_string(),
+        DatabaseValue::Int16(x) | DatabaseValue::Int16Opt(Some(x)) => x.to_string(),
+        DatabaseValue::Int32(x) | DatabaseValue::Int32Opt(Some(x)) => x.to_string(),
+        DatabaseValue::Int64(x) | DatabaseValue::Int64Opt(Some(x)) => x.to_string(),
+        DatabaseValue::UInt8(x) | DatabaseValue::UInt8Opt(Some(x)) => x.to_string(),
+        DatabaseValue::UInt16(x) | DatabaseValue::UInt16Opt(Some(x)) => x.to_string(),
+        DatabaseValue::UInt32(x) | DatabaseValue::UInt32Opt(Some(x)) => x.to_string(),
+        DatabaseValue::UInt64(x) | DatabaseValue::UInt64Opt(Some(x)) => x.to_string(),
+        // The short form, as a number may have no more than 65 digits otherwise
+        DatabaseValue::Real64(x) | DatabaseValue::Real64Opt(Some(x)) => format!("{x:e}"),
+        DatabaseValue::Real32(x) | DatabaseValue::Real32Opt(Some(x)) => format!("{x:e}"),
+        #[cfg(feature = "decimal")]
+        DatabaseValue::Decimal(x) | DatabaseValue::DecimalOpt(Some(x)) => x.to_string(),
+        #[cfg(feature = "uuid")]
+        DatabaseValue::Uuid(x) | DatabaseValue::UuidOpt(Some(x)) => format!("'{x}'"),
+        DatabaseValue::Now => return "CURRENT_TIMESTAMP".to_string(),
+        DatabaseValue::NowPlus(interval) => {
+            return format!("({})", format_mysql_now_plus(interval));
+        }
+        other => mysql_value_literal(other).unwrap_or_else(|| "NULL".to_string()),
+    };
+    if needs_default_expression(data_type) {
+        format!("({literal})")
+    } else {
+        literal
+    }
+}
+
+/// The attributes for a `MODIFY COLUMN`: what the change asks for, and what the column has now
+/// for the rest (its collation, `NOT NULL`, default, `ON UPDATE`, `AUTO_INCREMENT` and comment).
+#[cfg(feature = "schema")]
+async fn existing_column_attributes(
+    connection: &mut MySqlConnection,
+    table_name: &str,
+    column_name: &str,
+    new_data_type: &crate::schema::DataType,
+    new_nullable: Option<bool>,
+    new_default: Option<&DatabaseValue>,
+) -> Result<String, SqlxDatabaseError> {
+    use crate::schema::DataType;
+
+    type Attributes = (
+        String,
+        Option<String>,
+        String,
+        String,
+        Option<String>,
+        String,
+        String,
+    );
+
+    let (schema, name) = split_table_name(table_name);
+    let query = r"
+        SELECT CAST(IS_NULLABLE AS CHAR), CAST(COLUMN_DEFAULT AS CHAR), CAST(EXTRA AS CHAR),
+            CAST(COLUMN_COMMENT AS CHAR), CAST(COLLATION_NAME AS CHAR), CAST(DATA_TYPE AS CHAR),
+            CAST(VERSION() AS CHAR)
+        FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = COALESCE(?, DATABASE())
+            AND TABLE_NAME = ?
+            AND COLUMN_NAME = ?
+    ";
+    let column: Option<Attributes> = sqlx::query_as(sqlx::AssertSqlSafe(query.to_string()))
+        .bind(schema)
+        .bind(name)
+        .bind(column_name)
+        .fetch_optional(&mut *connection)
+        .await?;
+    let Some((nullable, default, extra, comment, collation, old_type, version)) = column else {
+        // The columns of a temporary table aren't listed, so it only gets what is asked for
+        let mut attributes = String::new();
+        if let Some(nullable) = new_nullable {
+            attributes.push_str(if nullable { " NULL" } else { " NOT NULL" });
+        }
+        if let Some(default) = new_default {
+            attributes.push_str(" DEFAULT ");
+            attributes.push_str(&default_expression(new_data_type, default));
+        }
+        return Ok(attributes);
+    };
+    let extra = extra.to_ascii_lowercase();
+
+    let mut attributes = String::new();
+    if let Some(collation) = collation
+        && matches!(
+            new_data_type,
+            DataType::VarChar(_) | DataType::Char(_) | DataType::Text
+        )
+    {
+        attributes.push_str(" COLLATE ");
+        attributes.push_str(&collation);
+    }
+    // Said either way, as a `TIMESTAMP` is `NOT NULL` by itself on some servers
+    attributes.push_str(if new_nullable.unwrap_or(nullable == "YES") {
+        " NULL"
+    } else {
+        " NOT NULL"
+    });
+    let default = new_default
+        .map(|default| default_expression(new_data_type, default))
+        .or_else(|| {
+            let default = default?;
+            Some(if version.contains("MariaDB") {
+                default // Reported as it is written
+            } else if extra.contains("default_generated") {
+                if default.starts_with("CURRENT_TIMESTAMP") {
+                    default
+                } else {
+                    format!("({})", unescape_mysql_string(&default))
+                }
+            } else if old_type == "bit"
+                || (old_type.ends_with("binary") && default.starts_with("0x"))
+            {
+                default
+            } else {
+                default_expression(new_data_type, &DatabaseValue::String(default))
+            })
+        });
+    if let Some(default) = default {
+        attributes.push_str(" DEFAULT ");
+        attributes.push_str(&default);
+    }
+    if let Some((_, on_update)) = extra.split_once("on update ") {
+        attributes.push_str(" ON UPDATE ");
+        attributes.push_str(on_update);
+    }
+    if extra.contains("auto_increment") {
+        attributes.push_str(" AUTO_INCREMENT");
+    }
+    if !comment.is_empty() {
+        attributes.push_str(" COMMENT '");
+        attributes.push_str(&escape_mysql_string(&comment));
+        attributes.push('\'');
+    }
+    Ok(attributes)
+}
+
+/// Undo the escapes in the expressions `information_schema` reports.
+#[cfg(feature = "schema")]
+fn unescape_mysql_string(value: &str) -> String {
+    let mut unescaped = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(ch) = chars.next() {
+        unescaped.push(match ch {
+            '\\' => match chars.next() {
+                Some('n') => '\n',
+                Some('r') => '\r',
+                Some('0') => '\0',
+                Some('Z') => '\x1a',
+                Some(other) => other,
+                None => '\\',
+            },
+            ch => ch,
+        });
+    }
+    unescaped
 }
 
 /// Render raw bytes as a `0x`-prefixed hex string.
@@ -2940,58 +2943,6 @@ fn from_row(column_names: &[String], row: &MySqlRow) -> Result<crate::Row, SqlxD
     Ok(crate::Row { columns })
 }
 
-async fn update_and_get_row(
-    connection: &mut MySqlConnection,
-    table_name: &str,
-    values: &[(&str, Box<dyn Expression>)],
-    filters: Option<&[Box<dyn BooleanExpression>]>,
-    limit: Option<usize>,
-) -> Result<Option<crate::Row>, SqlxDatabaseError> {
-    let select_query = limit.map(|_| {
-        format!(
-            "SELECT rowid FROM {table_name} {}",
-            build_where_clause(filters),
-        )
-    });
-
-    let query = format!(
-        "UPDATE {table_name} {} {} ",
-        build_set_clause(values),
-        build_update_where_clause(filters, limit, select_query.as_deref()),
-    );
-
-    let all_values = values
-        .iter()
-        .flat_map(|(_, value)| value.params().unwrap_or(vec![]).into_iter().cloned())
-        .map(std::convert::Into::into)
-        .collect::<Vec<MySqlDatabaseValue>>();
-    let mut all_filter_values = filters.map_or_default(|filters| {
-        filters
-            .iter()
-            .flat_map(|value| value.params().unwrap_or_default().into_iter().cloned())
-            .map(std::convert::Into::into)
-            .collect::<Vec<MySqlDatabaseValue>>()
-    });
-
-    if limit.is_some() {
-        all_filter_values.extend(all_filter_values.clone());
-    }
-
-    let all_values = [all_values, all_filter_values].concat();
-
-    log::trace!("Running update query: {query} with params: {all_values:?}");
-
-    let query = bind_values(
-        sqlx::query(sqlx::AssertSqlSafe(query.clone())),
-        Some(&all_values),
-    )?;
-    query.execute(connection).await?;
-
-    // MySQL doesn't support RETURNING, so we return None for now
-    // TODO: Implement SELECT after UPDATE for MySQL 8+ support
-    Ok(None)
-}
-
 async fn update_and_get_rows(
     connection: &mut MySqlConnection,
     table_name: &str,
@@ -3177,33 +3128,6 @@ fn build_sort_props(sorts: &[Sort]) -> Vec<String> {
     sorts.iter().map(Sort::to_sql).collect()
 }
 
-fn build_update_where_clause(
-    filters: Option<&[Box<dyn BooleanExpression>]>,
-    limit: Option<usize>,
-    query: Option<&str>,
-) -> String {
-    let clause = build_where_clause(filters);
-    let limit_clause = build_update_limit_clause(limit, query);
-
-    let clause = if limit_clause.is_empty() {
-        clause
-    } else if clause.is_empty() {
-        "WHERE".into()
-    } else {
-        clause + " AND"
-    };
-
-    format!("{clause} {limit_clause}").trim().to_string()
-}
-
-fn build_update_limit_clause(limit: Option<usize>, query: Option<&str>) -> String {
-    limit.map_or_else(String::new, |limit| {
-        query.map_or_else(String::new, |query| {
-            format!("rowid IN ({query} LIMIT {limit})")
-        })
-    })
-}
-
 fn build_set_clause(values: &[(&str, Box<dyn Expression>)]) -> String {
     if values.is_empty() {
         String::new()
@@ -3281,9 +3205,7 @@ where
                     query = query.bind(*value);
                 }
                 DatabaseValue::UInt64(value) | DatabaseValue::UInt64Opt(Some(value)) => {
-                    query = query.bind(
-                        i64::try_from(*value).map_err(|_| SqlxDatabaseError::InvalidRequest)?,
-                    );
+                    query = query.bind(*value);
                 }
                 DatabaseValue::Real64(value) | DatabaseValue::Real64Opt(Some(value)) => {
                     query = query.bind(*value);
@@ -3586,46 +3508,61 @@ struct KeyColumn {
     auto_increment: bool,
 }
 
+/// The schema, if there is one, and the name in `table_name`, without quotes.
+fn split_table_name(table_name: &str) -> (Option<String>, String) {
+    let unquoted = table_name.replace('`', "");
+    match unquoted.split_once('.') {
+        Some((schema, name)) => (Some(schema.to_string()), name.to_string()),
+        None => (None, unquoted),
+    }
+}
+
 /// The primary key columns of `table_name` (optionally `schema.table`), in
 /// key order. Tables without a primary key fall back to an auto-increment
-/// `id` column, the historical convention of the `RETURNING` emulation.
+/// `id` column, the historical convention of the `RETURNING` emulation, and so
+/// do temporary tables, whose columns aren't listed.
 async fn primary_key_columns(
     connection: &mut MySqlConnection,
     table_name: &str,
 ) -> Result<Vec<KeyColumn>, SqlxDatabaseError> {
-    let unquoted = table_name.replace('`', "");
-    let (schema, name) = match unquoted.split_once('.') {
-        Some((schema, name)) => (Some(schema.to_string()), name.to_string()),
-        None => (None, unquoted),
-    };
+    let (schema, name) = split_table_name(table_name);
     let query = r"
-        SELECT CAST(COLUMN_NAME AS CHAR) AS COLUMN_NAME, CAST(EXTRA AS CHAR) AS EXTRA
+        SELECT CAST(COLUMN_NAME AS CHAR), CAST(EXTRA AS CHAR), CAST(COLUMN_KEY AS CHAR)
         FROM information_schema.COLUMNS
         WHERE TABLE_SCHEMA = COALESCE(?, DATABASE())
             AND TABLE_NAME = ?
-            AND COLUMN_KEY = 'PRI'
         ORDER BY ORDINAL_POSITION
     ";
 
-    let rows: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(query.to_string()))
-        .bind(schema)
-        .bind(name)
-        .fetch_all(&mut *connection)
-        .await?;
+    let columns: Vec<(String, String, String)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(query.to_string()))
+            .bind(schema)
+            .bind(name)
+            .fetch_all(&mut *connection)
+            .await?;
 
-    Ok(if rows.is_empty() {
-        vec![KeyColumn {
-            name: "id".to_string(),
-            auto_increment: true,
-        }]
-    } else {
-        rows.into_iter()
-            .map(|(name, extra)| KeyColumn {
-                name,
-                auto_increment: extra.to_ascii_lowercase().contains("auto_increment"),
-            })
-            .collect()
-    })
+    let keys = columns
+        .iter()
+        .filter(|(_, _, key)| key == "PRI")
+        .map(|(name, extra, _)| KeyColumn {
+            name: name.clone(),
+            auto_increment: extra.to_ascii_lowercase().contains("auto_increment"),
+        })
+        .collect::<Vec<_>>();
+    if !keys.is_empty() {
+        return Ok(keys);
+    }
+    if !columns.is_empty()
+        && !columns
+            .iter()
+            .any(|(name, ..)| name.eq_ignore_ascii_case("id"))
+    {
+        return Err(SqlxDatabaseError::NoRowKey(table_name.to_string()));
+    }
+    Ok(vec![KeyColumn {
+        name: "id".to_string(),
+        auto_increment: true,
+    }])
 }
 
 async fn primary_key_names(
@@ -3819,6 +3756,8 @@ async fn upsert_chunk(
     unique: &[Box<dyn Expression>],
     values: &[Vec<(&str, Box<dyn Expression>)>],
 ) -> Result<Vec<crate::Row>, SqlxDatabaseError> {
+    use sqlx::Connection;
+
     #[cfg(not(feature = "raw-sql"))]
     let table_name = crate::query::render_identifier(table_name, '`');
     let format_identifier = |name: &str| {
@@ -3841,34 +3780,39 @@ async fn upsert_chunk(
         return Err(SqlxDatabaseError::InvalidRequest);
     }
 
-    let set_clause = values[0]
+    // The columns that identify a row, which the rows are read back by
+    let keys = unique
+        .iter()
+        .map(|key| {
+            let key = key.to_sql();
+            first
+                .iter()
+                .position(|(name, _)| key == *name || key == format_identifier(name))
+                .ok_or(SqlxDatabaseError::MissingUnique)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if keys.is_empty() {
+        return Err(SqlxDatabaseError::MissingUnique);
+    }
+
+    let set_clause = first
         .iter()
         .map(|(name, _value)| {
-            format!(
-                "{} = EXCLUDED.{}",
-                format_identifier(name),
-                format_identifier(name)
-            )
+            let name = format_identifier(name);
+            format!("{name} = VALUES({name})")
         })
         .collect::<Vec<_>>()
         .join(", ");
 
-    let column_names = values[0]
+    let column_names = first
         .iter()
         .map(|(key, _v)| format_identifier(key))
         .collect::<Vec<_>>()
         .join(", ");
 
-    let values_str_list = values
+    let values_str = values
         .iter()
         .map(|v| format!("({})", build_values_props(v).join(", ")))
-        .collect::<Vec<_>>();
-
-    let values_str = values_str_list.join(", ");
-
-    let unique_conflict = unique
-        .iter()
-        .map(|x| x.to_sql())
         .collect::<Vec<_>>()
         .join(", ");
 
@@ -3876,34 +3820,53 @@ async fn upsert_chunk(
         "
         INSERT INTO {table_name} ({column_names})
         VALUES {values_str}
-        ON CONFLICT({unique_conflict}) DO UPDATE
-            SET {set_clause}
+        ON DUPLICATE KEY UPDATE {set_clause}
         "
     );
 
-    let all_values = &values
+    let all_values = values
         .iter()
-        .flat_map(std::iter::IntoIterator::into_iter)
-        .flat_map(|(_, value)| value.params().unwrap_or(vec![]).into_iter().cloned())
-        .map(std::convert::Into::into)
-        .collect::<Vec<MySqlDatabaseValue>>();
+        .flat_map(|row| exprs_to_values(row))
+        .collect::<Vec<_>>();
 
     log::trace!("Running upsert chunk query: {query} with params: {all_values:?}");
 
-    let statement = connection
-        .prepare(sqlx::SqlSafeStr::into_sql_str(sqlx::AssertSqlSafe(
-            query.clone(),
-        )))
+    // MySQL doesn't support RETURNING, so the rows are read back in the same transaction
+    let mut tx = connection.begin().await?;
+
+    bind_values(sqlx::query(sqlx::AssertSqlSafe(query)), Some(&all_values))?
+        .execute(&mut *tx)
         .await?;
-    let column_names = statement
-        .columns()
-        .iter()
-        .map(|x| x.name().to_string())
-        .collect::<Vec<_>>();
 
-    let query = bind_values(statement.query(), Some(all_values))?;
+    let mut rows = Vec::with_capacity(values.len());
+    for row in values {
+        let filter = keys
+            .iter()
+            .map(|&key| {
+                let (name, value) = &row[key];
+                format!("{} <=> {}", format_identifier(name), value.to_param())
+            })
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        let params = keys
+            .iter()
+            .flat_map(|&key| exprs_to_values(std::slice::from_ref(&row[key])))
+            .collect::<Vec<_>>();
+        let select = format!("SELECT * FROM {table_name} WHERE {filter} LIMIT 1");
+        let row = bind_values(sqlx::query(sqlx::AssertSqlSafe(select)), Some(&params))?
+            .fetch_one(&mut *tx)
+            .await?;
+        let column_names = row
+            .columns()
+            .iter()
+            .map(|column| column.name().to_string())
+            .collect::<Vec<_>>();
+        rows.push(from_row(&column_names, &row)?);
+    }
 
-    to_rows(&column_names, query.fetch(connection)).await
+    tx.commit().await?;
+
+    Ok(rows)
 }
 
 async fn upsert(
