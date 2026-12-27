@@ -342,8 +342,16 @@ pub const fn valid_close_code(code: u16) -> bool {
     matches!(code, 1000..=1003 | 1007..=1011 | 3000..=4999)
 }
 
-/// One parsed frame: fin, opcode, unmasked payload, and the bytes it took.
-type RawFrame = (bool, Opcode, Vec<u8>, usize);
+/// What a frame says before its payload.
+struct FrameHeader {
+    fin: bool,
+    opcode: Opcode,
+    mask: Option<[u8; 4]>,
+    /// The bytes before the payload.
+    size: usize,
+    /// The payload's bytes.
+    length: usize,
+}
 
 /// Incremental frame decoder that reassembles fragmented messages.
 #[derive(Debug, Clone)]
@@ -367,56 +375,52 @@ impl Decoder {
         }
     }
 
-    /// Decode the next complete message from the start of `buf`, returning it and how many
-    /// bytes it took (`Ok(None)`: more bytes are needed). Control frames may arrive between
-    /// the fragments of a message and are returned as they come.
+    /// Decode the next complete message from the start of `buf`, returning it (`None`: more
+    /// bytes are needed) and how many bytes were taken. Control frames may arrive between the
+    /// fragments of a message and are returned as they come.
+    ///
+    /// Drop the taken bytes in either case: the decoder keeps the fragments of a message that
+    /// is not complete, so bytes can be taken without one.
     ///
     /// # Errors
     ///
     /// * A [`WsError`]; close the connection with its [`WsError::close_code`]
-    pub fn decode(&mut self, buf: &[u8]) -> Result<Option<(Message, usize)>, WsError> {
-        let mut offset = 0;
+    pub fn decode(&mut self, buf: &[u8]) -> Result<(Option<Message>, usize), WsError> {
+        let mut taken = 0;
         loop {
-            let Some((fin, opcode, payload, used)) = self.frame(&buf[offset..])? else {
-                return Ok(None);
+            let rest = &buf[taken..];
+            let Some(header) = self.header(rest)? else {
+                return Ok((None, taken));
             };
-            offset += used;
-            if opcode.is_control() {
-                return Ok(Some((control(opcode, payload)?, offset)));
-            }
-            let mut message = match (opcode, self.partial.take()) {
-                (Opcode::Continuation, Some((first, mut data))) => {
-                    data.extend_from_slice(&payload);
-                    (first, data)
-                }
-                (Opcode::Continuation, None) => {
-                    return Err(WsError::Protocol("continuation without a message"));
-                }
-                (_, Some(_)) => {
-                    return Err(WsError::Protocol("new message inside a fragmented one"));
-                }
-                (first, None) => (first, payload),
+            let Some(payload) = rest[header.size..].get(..header.length) else {
+                return Ok((None, taken));
             };
-            if message.1.len() > self.max_message {
-                return Err(WsError::TooLarge);
+            taken += header.size + header.length;
+            if header.opcode.is_control() {
+                let mut payload = payload.to_vec();
+                apply_mask(&mut payload, header.mask);
+                return Ok((Some(control(header.opcode, payload)?), taken));
             }
-            if !fin {
-                self.partial = Some(message);
+            let (first, mut data) = (self.partial.take()).unwrap_or((header.opcode, Vec::new()));
+            let start = data.len();
+            data.extend_from_slice(payload);
+            apply_mask(&mut data[start..], header.mask);
+            if !header.fin {
+                self.partial = Some((first, data));
                 continue;
             }
-            let message = match message.0 {
-                Opcode::Text => Message::Text(
-                    String::from_utf8(std::mem::take(&mut message.1))
-                        .map_err(|_| WsError::InvalidUtf8)?,
-                ),
-                _ => Message::Binary(message.1),
+            let message = if first == Opcode::Text {
+                Message::Text(String::from_utf8(data).map_err(|_| WsError::InvalidUtf8)?)
+            } else {
+                Message::Binary(data)
             };
-            return Ok(Some((message, offset)));
+            return Ok((Some(message), taken));
         }
     }
 
-    /// Parse one frame; returns fin, opcode, unmasked payload, bytes used.
-    fn frame(&self, buf: &[u8]) -> Result<Option<RawFrame>, WsError> {
+    /// The header of the frame at the start of `buf`, once it is complete. What it announces is
+    /// checked before the payload comes.
+    fn header(&self, buf: &[u8]) -> Result<Option<FrameHeader>, WsError> {
         let [first, second, ..] = *buf else {
             return Ok(None);
         };
@@ -425,6 +429,15 @@ impl Decoder {
         }
         let fin = first & 0x80 != 0;
         let opcode = Opcode::from_bits(first & 0x0F).ok_or(WsError::Protocol("unknown opcode"))?;
+        match (opcode, &self.partial) {
+            (Opcode::Continuation, None) => {
+                return Err(WsError::Protocol("continuation without a message"));
+            }
+            (Opcode::Text | Opcode::Binary, Some(_)) => {
+                return Err(WsError::Protocol("new message inside a fragmented one"));
+            }
+            _ => {}
+        }
         let masked = second & 0x80 != 0;
         if masked != (self.role == Role::Server) {
             return Err(WsError::Protocol(if masked {
@@ -433,7 +446,7 @@ impl Decoder {
                 "unmasked frame from client"
             }));
         }
-        let (length, mut offset) = match second & 0x7F {
+        let (length, size) = match second & 0x7F {
             126 => {
                 let Some(bytes) = buf.get(2..4) else {
                     return Ok(None);
@@ -463,26 +476,26 @@ impl Decoder {
             return Err(WsError::Protocol("fragmented or oversized control frame"));
         }
         let length = usize::try_from(length).map_err(|_| WsError::TooLarge)?;
-        if length > self.max_frame {
+        let before = self.partial.as_ref().map_or(0, |(_, data)| data.len());
+        // (`before` is at most `max_message`.)
+        if length > self.max_frame || !opcode.is_control() && length > self.max_message - before {
             return Err(WsError::TooLarge);
         }
         let mask = if masked {
-            let Some(mask) = buf.get(offset..offset + 4) else {
+            let Some(mask) = buf.get(size..size + 4) else {
                 return Ok(None);
             };
-            offset += 4;
             Some([mask[0], mask[1], mask[2], mask[3]])
         } else {
             None
         };
-        let Some(payload) = buf.get(offset..offset + length) else {
-            return Ok(None);
-        };
-        let mut payload = payload.to_vec();
-        if let Some(mask) = mask {
-            apply_mask(&mut payload, mask);
-        }
-        Ok(Some((fin, opcode, payload, offset + length)))
+        Ok(Some(FrameHeader {
+            fin,
+            opcode,
+            mask,
+            size: if masked { size + 4 } else { size },
+            length,
+        }))
     }
 }
 
@@ -508,7 +521,10 @@ fn control(opcode: Opcode, payload: Vec<u8>) -> Result<Message, WsError> {
     })
 }
 
-fn apply_mask(payload: &mut [u8], mask: [u8; 4]) {
+fn apply_mask(payload: &mut [u8], mask: Option<[u8; 4]>) {
+    let Some(mask) = mask else {
+        return;
+    };
     for (index, byte) in payload.iter_mut().enumerate() {
         *byte ^= mask[index % 4];
     }
@@ -562,10 +578,8 @@ fn encode_frame(opcode: Opcode, payload: &[u8], mask: Option<[u8; 4]>, out: &mut
     }
     if let Some(mask) = mask {
         out.extend_from_slice(&mask);
-        let start = out.len();
-        out.extend_from_slice(payload);
-        apply_mask(&mut out[start..], mask);
-    } else {
-        out.extend_from_slice(payload);
     }
+    let start = out.len();
+    out.extend_from_slice(payload);
+    apply_mask(&mut out[start..], mask);
 }

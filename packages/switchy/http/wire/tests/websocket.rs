@@ -151,9 +151,9 @@ fn round_trip(message: &Message, from: Role) -> Message {
         Role::Client
     };
     let mut decoder = Decoder::new(to, 1 << 20, 1 << 20);
-    let (decoded, used) = decoder.decode(&bytes).unwrap().unwrap();
-    assert_eq!(used, bytes.len());
-    decoded
+    let (decoded, taken) = decoder.decode(&bytes).unwrap();
+    assert_eq!(taken, bytes.len());
+    decoded.unwrap()
 }
 
 #[test]
@@ -185,21 +185,21 @@ fn rfc_examples_decode() {
     let mut client = Decoder::new(Role::Client, 1024, 1024);
     assert_eq!(
         client.decode(&[0x81, 0x05, 0x48, 0x65, 0x6c, 0x6c, 0x6f]),
-        Ok(Some((Message::Text("Hello".to_owned()), 7)))
+        Ok((Some(Message::Text("Hello".to_owned())), 7))
     );
     let mut server = Decoder::new(Role::Server, 1024, 1024);
     assert_eq!(
         server.decode(&[
             0x81, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58
         ]),
-        Ok(Some((Message::Text("Hello".to_owned()), 11)))
+        Ok((Some(Message::Text("Hello".to_owned())), 11))
     );
     // Fragmented: "Hel" then "lo".
     let mut client = Decoder::new(Role::Client, 1024, 1024);
     let bytes = [0x01, 0x03, 0x48, 0x65, 0x6c, 0x80, 0x02, 0x6c, 0x6f];
     assert_eq!(
         client.decode(&bytes),
-        Ok(Some((Message::Text("Hello".to_owned()), 9)))
+        Ok((Some(Message::Text("Hello".to_owned())), 9))
     );
     // Encoding the unmasked example gives the same bytes.
     let mut out = Vec::new();
@@ -215,14 +215,143 @@ fn partial_frames_wait_and_control_frames_interleave() {
     bytes.extend_from_slice(&[0x80, 0x02, b'l', b'o']);
     let mut decoder = Decoder::new(Role::Client, 1024, 1024);
     for end in 0..5 {
-        assert_eq!(decoder.decode(&bytes[..end]), Ok(None), "{end}");
+        assert_eq!(decoder.decode(&bytes[..end]), Ok((None, 0)), "{end}");
     }
-    let (message, used) = decoder.decode(&bytes).unwrap().unwrap();
-    assert_eq!(message, Message::Ping(b"!".to_vec()));
-    assert_eq!(used, 8);
-    let (message, used) = decoder.decode(&bytes[8..]).unwrap().unwrap();
-    assert_eq!(message, Message::Text("Hello".to_owned()));
-    assert_eq!(used, 4);
+    // A fragment is taken without a message.
+    assert_eq!(decoder.clone().decode(&bytes[..7]), Ok((None, 5)));
+    let ping = Message::Ping(b"!".to_vec());
+    assert_eq!(decoder.decode(&bytes), Ok((Some(ping), 8)));
+    let hello = Message::Text("Hello".to_owned());
+    assert_eq!(decoder.decode(&bytes[8..]), Ok((Some(hello), 4)));
+    assert_eq!(decoder.decode(&[]), Ok((None, 0)));
+}
+
+/// A frame to `to`, whose payload is masked if that is a server.
+fn frame(to: Role, first: u8, payload: &[u8]) -> Vec<u8> {
+    let mut out = vec![first];
+    let bit = if to == Role::Server { 0x80 } else { 0 };
+    match payload.len() {
+        length @ 0..126 => out.push(bit | u8::try_from(length).unwrap()),
+        length @ 126..65_536 => {
+            out.push(bit | 126);
+            out.extend(u16::try_from(length).unwrap().to_be_bytes());
+        }
+        length => {
+            out.push(bit | 127);
+            out.extend((length as u64).to_be_bytes());
+        }
+    }
+    let mask = if to == Role::Server {
+        [0x37, 0xfa, 0x21, first]
+    } else {
+        [0; 4]
+    };
+    if to == Role::Server {
+        out.extend(mask);
+    }
+    out.extend(payload.iter().zip(mask.iter().cycle()).map(|(a, b)| a ^ b));
+    out
+}
+
+/// The messages of a stream that arrives in `pieces`, read as a connection reads them.
+fn read(role: Role, pieces: &[&[u8]]) -> Result<Vec<Message>, WsError> {
+    let mut decoder = Decoder::new(role, 1000, 1000);
+    let mut buffer = Vec::new();
+    let mut messages = Vec::new();
+    for piece in pieces {
+        buffer.extend_from_slice(piece);
+        loop {
+            let (message, taken) = decoder.decode(&buffer)?;
+            buffer.drain(..taken);
+            let Some(message) = message else {
+                break;
+            };
+            messages.push(message);
+        }
+    }
+    assert!(buffer.is_empty(), "{buffer:?} was not taken");
+    Ok(messages)
+}
+
+#[test]
+fn messages_are_the_same_however_they_arrive() {
+    let long = vec![7; 300];
+    let close = [&1000_u16.to_be_bytes()[..], b"bye"].concat();
+    let sequence: &[(u8, &[u8])] = &[
+        (0x81, b"whole"),
+        // Fragments, of which some are empty and one ends inside a character.
+        (0x01, b"\xc3"),
+        (0x00, b""),
+        (0x00, b"\xa9 a"),
+        (0x80, b"b"),
+        // Control frames between fragments.
+        (0x89, b"alone"),
+        (0x02, b""),
+        (0x89, b"one"),
+        (0x8a, b""),
+        (0x00, &long),
+        (0x89, b"two"),
+        (0x00, b"xy"),
+        (0x80, b""),
+        (0x82, &long),
+        (0x01, b""),
+        (0x80, b""),
+        (0x01, b"never whole"),
+        (0x88, &close),
+    ];
+    let expected = [
+        Message::Text("whole".to_owned()),
+        Message::Text("\u{e9} ab".to_owned()),
+        Message::Ping(b"alone".to_vec()),
+        Message::Ping(b"one".to_vec()),
+        Message::Pong(Vec::new()),
+        Message::Ping(b"two".to_vec()),
+        Message::Binary([&long[..], b"xy"].concat()),
+        Message::Binary(long.clone()),
+        Message::Text(String::new()),
+        Message::Close(Some(CloseFrame {
+            code: 1000,
+            reason: "bye".to_owned(),
+        })),
+    ];
+    for role in [Role::Client, Role::Server] {
+        let bytes: Vec<u8> = (sequence.iter())
+            .flat_map(|(first, payload)| frame(role, *first, payload))
+            .collect();
+        assert_eq!(read(role, &[&bytes]).unwrap(), expected);
+        for at in 0..=bytes.len() {
+            let pieces = [&bytes[..at], &bytes[at..]];
+            assert_eq!(read(role, &pieces).unwrap(), expected, "{role:?} {at}");
+        }
+        for size in 1..20 {
+            let pieces: Vec<&[u8]> = bytes.chunks(size).collect();
+            assert_eq!(read(role, &pieces).unwrap(), expected, "{role:?} {size}");
+        }
+    }
+}
+
+#[test]
+fn a_message_is_refused_by_what_its_frames_announce() {
+    for role in [Role::Client, Role::Server] {
+        let mut decoder = Decoder::new(role, 64, 100);
+        // Many small fragments are fine up to the limit, which their payloads share.
+        let mut bytes = frame(role, 0x02, &[1; 50]);
+        bytes.extend(frame(role, 0x00, &[2; 49]));
+        assert_eq!(decoder.decode(&bytes), Ok((None, bytes.len())));
+        assert_eq!(decoder.clone().decode(&frame(role, 0x80, &[3])), {
+            let taken = frame(role, 0x80, &[3]).len();
+            let data = [&[1; 50][..], &[2; 49], &[3]].concat();
+            Ok((Some(Message::Binary(data)), taken))
+        });
+        // One byte more, and none of its payload came. A ping does not count.
+        assert!(decoder.decode(&frame(role, 0x89, &[0; 60])).is_ok());
+        let next = frame(role, 0x00, &[3; 2]);
+        assert_eq!(decoder.decode(&next[..2]), Err(WsError::TooLarge));
+        // A single frame over the limit for messages.
+        let mut decoder = Decoder::new(role, 100, 20);
+        let next = frame(role, 0x82, &[3; 21]);
+        assert_eq!(decoder.decode(&next[..2]), Err(WsError::TooLarge));
+    }
 }
 
 fn decode_error(role: Role, bytes: &[u8]) -> WsError {
@@ -315,6 +444,6 @@ fn text_split_inside_a_character_is_valid_once_complete() {
     let mut decoder = Decoder::new(Role::Client, 64, 64);
     assert_eq!(
         decoder.decode(&bytes),
-        Ok(Some((Message::Text("\u{e9}".to_owned()), 6)))
+        Ok((Some(Message::Text("\u{e9}".to_owned())), 6))
     );
 }

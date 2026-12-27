@@ -431,8 +431,9 @@ fn websocket_round_trip_with_subprotocol_and_close() {
             let mut buffer = Vec::new();
             let mut received = Vec::new();
             loop {
-                if let Some((message, used)) = decoder.decode(&buffer).unwrap() {
-                    buffer.drain(..used);
+                let (message, taken) = decoder.decode(&buffer).unwrap();
+                buffer.drain(..taken);
+                if let Some(message) = message {
                     let close = matches!(message, Message::Close(_));
                     let mut out = Vec::new();
                     match &message {
@@ -495,6 +496,50 @@ fn websocket_round_trip_with_subprotocol_and_close() {
         assert!(socket.next().await.is_none());
         let received = server.join().unwrap();
         assert_eq!(received.len(), 3);
+    });
+}
+
+#[test]
+fn websocket_fragments_may_arrive_apart() {
+    common::block_on(async {
+        use switchy_http::ws::Message;
+        use switchy_http_wire::ws::Upgrade;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_nodelay(true).unwrap();
+            let (request, _) = read_request(&mut stream).unwrap();
+            let upgrade = Upgrade::from_request(&request).unwrap();
+            let mut bytes = Vec::new();
+            upgrade.accept(None).encode(&mut bytes);
+            stream.write_all(&bytes).unwrap();
+            // Each fragment comes with a ping before it, whose pong says that the client goes on
+            // to read the fragment. The next comes only then.
+            for fragment in [&b"\x89\x00\x01\x03one"[..], b"\x89\x00\x00\x03two"] {
+                stream.write_all(fragment).unwrap();
+                let mut pong = [0; 6];
+                stream.read_exact(&mut pong).unwrap();
+                assert_eq!(pong[..2], [0x8a, 0x80]);
+            }
+            stream.write_all(b"\x80\x05three\x88\x00").unwrap();
+        });
+        let url = switchy_http_wire::Url::parse(&format!("ws://{address}/")).unwrap();
+        let (mut socket, _) = client()
+            .websocket(&url, &[], &switchy_http_wire::Headers::new(), 1024, 1024)
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            let ping = socket.next().await.unwrap().unwrap();
+            assert_eq!(ping, Message::Ping(Vec::new()));
+            socket.send(Message::Pong(Vec::new())).await.unwrap();
+        }
+        let message = socket.next().await.unwrap().unwrap();
+        assert_eq!(message, Message::Text("onetwothree".into()));
+        let close = socket.next().await.unwrap().unwrap();
+        assert_eq!(close, Message::Close(None));
+        server.join().unwrap();
     });
 }
 

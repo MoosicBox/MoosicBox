@@ -143,9 +143,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WebSocket<S> {
             return None;
         }
         loop {
-            match self.decoder.decode(&self.buffer) {
-                Ok(Some((message, used))) => {
-                    self.buffer.drain(..used);
+            let decoded = self.decoder.decode(&self.buffer).map(|(message, taken)| {
+                self.buffer.drain(..taken);
+                message
+            });
+            match decoded {
+                Ok(Some(message)) => {
                     if let Message::Close(frame) = &message {
                         self.received_close = true;
                         if !self.sent_close {

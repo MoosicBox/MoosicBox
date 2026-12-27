@@ -192,14 +192,24 @@ fn websocket_upgrade_selects_a_protocol_and_echoes() {
             assert_eq!(head.headers.get("sec-websocket-protocol"), Some("v1"));
             let mut frames = Vec::new();
             encode(&Message::Text("echo me".into()), Some([1, 2, 3, 4]), &mut frames);
+            // A fragment, whose rest comes when the server has answered what is before it.
+            frames.extend_from_slice(b"\x01\x82\0\0\0\0in");
+            stream.write_all(&frames).unwrap();
+            let mut echo = [0; 9];
+            stream.read_exact(&mut echo).unwrap();
+            assert_eq!(&echo, b"\x81\x07echo me");
+            buffer.extend_from_slice(&echo);
+            frames.clear();
+            frames.extend_from_slice(b"\x80\x87\0\0\0\0 pieces");
             // An oversized frame ends the session with close code 1009.
             encode(&Message::Binary(vec![0; 100]), Some([1, 2, 3, 4]), &mut frames);
             stream.write_all(&frames).unwrap();
             let mut decoder = Decoder::new(Role::Client, 1024, 1024);
             let mut messages = Vec::new();
             loop {
-                if let Some((message, used)) = decoder.decode(&buffer).unwrap() {
-                    buffer.drain(..used);
+                let (message, taken) = decoder.decode(&buffer).unwrap();
+                buffer.drain(..taken);
+                if let Some(message) = message {
                     let close = matches!(message, Message::Close(_));
                     messages.push(message);
                     if close {
@@ -217,6 +227,7 @@ fn websocket_upgrade_selects_a_protocol_and_echoes() {
         .await;
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains("Text(\"echo me\")"), "{text}");
+        assert!(text.contains("Text(\"in pieces\")"), "{text}");
         assert!(text.contains("code: 1009"), "{text}");
     });
 }
