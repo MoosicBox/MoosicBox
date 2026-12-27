@@ -37,6 +37,9 @@ tokio-util = { workspace = true, optional = true }
 # Channels
 flume = { workspace = true, optional = true }
 
+# Options of sockets that `std` and Tokio have no way to set.
+socket2 = { workspace = true, optional = true, features = ["all"] }
+
 # The native backend's poller (kqueue, epoll) and processes.
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true, optional = true, features = ["std"] }
@@ -153,7 +156,7 @@ thread-simulator = [
 fs     = ["io", "tokio?/fs"]
 io     = ["tokio?/io-std", "tokio?/io-util"]
 macros = ["dep:switchy_async_macros", "tokio?/macros"]
-net    = ["io", "tokio?/net"]
+net    = ["dep:socket2", "io", "tokio?/net"]
 signal = ["tokio?/signal"]
 # Child processes. `switchy_process` only matters in simulation, where they are its; it is enabled
 # here so that `process` is there whatever else enables `simulator`.
@@ -162,7 +165,7 @@ rt-multi-thread = ["tokio?/rt-multi-thread"]
 sync            = ["tokio?/sync"]
 # A paused clock (`start_paused`, `time::advance`) on the Tokio backend (the native backend
 # always has it).
-test-util       = ["tokio?/test-util"]
-time            = ["dep:switchy_time", "switchy_time?/std", "tokio?/time"]
+test-util = ["tokio?/test-util"]
+time      = ["dep:switchy_time", "switchy_time?/std", "tokio?/time"]
 # The simulator's `util` is its own; the Tokio backend's wraps tokio-util (see `tokio`).
 util = []

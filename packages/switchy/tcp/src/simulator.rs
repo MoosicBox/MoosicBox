@@ -52,6 +52,7 @@ use bytes::Bytes;
 use scoped_tls::scoped_thread_local;
 use switchy_async::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
+    socket::Keepalive,
     time,
 };
 use switchy_network::Instant;
@@ -773,8 +774,8 @@ impl TcpStream {
     /// # Errors
     ///
     /// * Never (the `Result` matches the tokio stream's)
-    pub const fn set_keepalive(&self, idle: Option<Duration>) -> io::Result<()> {
-        let _ = idle;
+    pub const fn set_keepalive(&self, keepalive: Option<Keepalive>) -> io::Result<()> {
+        let _ = keepalive;
         Ok(())
     }
 

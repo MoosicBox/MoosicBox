@@ -31,10 +31,13 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
-use std::{marker::PhantomData, net::SocketAddr, time::Duration};
+use std::{marker::PhantomData, net::SocketAddr};
 
 use async_trait::async_trait;
-use switchy_async::io::{AsyncRead, AsyncWrite};
+use switchy_async::{
+    io::{AsyncRead, AsyncWrite},
+    socket::Keepalive,
+};
 use thiserror::Error;
 
 /// Real TCP networking implementation using tokio.
@@ -269,16 +272,16 @@ macro_rules! impl_http {
                     self.0.set_nodelay(nodelay)
                 }
 
-                /// Has the operating system ask a silent peer whether it is still there, after
-                /// `idle` without anything from it. `None` stops that.
+                /// Has the operating system ask a silent peer whether it is still there. `None`
+                /// stops that.
                 ///
                 /// # Errors
                 ///
                 /// * If the operating system refuses the option
                 // Const only for the simulator's (this macro expands for each backend).
                 #[allow(clippy::missing_const_for_fn)]
-                pub fn set_keepalive(&self, idle: Option<Duration>) -> std::io::Result<()> {
-                    self.0.set_keepalive(idle)
+                pub fn set_keepalive(&self, keepalive: Option<Keepalive>) -> std::io::Result<()> {
+                    self.0.set_keepalive(keepalive)
                 }
 
                 /// From now on, closing the stream (dropping it) resets the connection: what was

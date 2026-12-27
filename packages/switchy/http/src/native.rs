@@ -47,6 +47,7 @@ use std::{
 
 use crate::net::{SIMULATED, rt::time::Instant};
 use switchy_async::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadBuf};
+use switchy_async::socket::Keepalive;
 use switchy_http_wire::{
     BodyDecoder, BodyKind, HeadReader, Headers, Limits, Parsed, Request, Response as Head, Scheme,
     Url, redirect,
@@ -110,6 +111,7 @@ struct Http2Options {
 pub struct ClientBuilder {
     timeout: Option<Duration>,
     connect_timeout: Option<Duration>,
+    tcp_keepalive: Option<Keepalive>,
     redirect_limit: usize,
     https_only: bool,
     user_agent: Option<String>,
@@ -130,6 +132,7 @@ impl Default for ClientBuilder {
         Self {
             timeout: None,
             connect_timeout: None,
+            tcp_keepalive: None,
             redirect_limit: 10,
             https_only: false,
             user_agent: None,
@@ -162,6 +165,14 @@ impl ClientBuilder {
     #[must_use]
     pub const fn connect_timeout(mut self, timeout: Duration) -> Self {
         self.connect_timeout = Some(timeout);
+        self
+    }
+
+    /// Has the operating system ask a silent server whether it is still there, so that a response without a [`Self::timeout`] fails when its server is gone.
+    /// Without it such a response waits for as long as it is read.
+    #[must_use]
+    pub const fn tcp_keepalive(mut self, keepalive: Keepalive) -> Self {
+        self.tcp_keepalive = Some(keepalive);
         self
     }
 
@@ -327,6 +338,7 @@ impl ClientBuilder {
             inner: Arc::new(Inner {
                 timeout: self.timeout,
                 connect_timeout: self.connect_timeout,
+                tcp_keepalive: self.tcp_keepalive,
                 redirect_limit: self.redirect_limit,
                 https_only: self.https_only,
                 user_agent: self.user_agent,
@@ -465,6 +477,7 @@ impl Tls {
 struct Inner {
     timeout: Option<Duration>,
     connect_timeout: Option<Duration>,
+    tcp_keepalive: Option<Keepalive>,
     redirect_limit: usize,
     https_only: bool,
     user_agent: Option<String>,
@@ -1149,6 +1162,10 @@ impl Client {
             let tcp = crate::net::connect(&host, port)
                 .await
                 .map_err(Error::Connect)?;
+            if let Some(keepalive) = inner.tcp_keepalive {
+                // (Only an aid: the connection works without it.)
+                let _ = crate::net::set_keepalive(&tcp, keepalive);
+            }
             let mut tcp = Transport::Plain(tcp);
             if let Some(proxy) = proxy
                 && url.scheme().is_secure()

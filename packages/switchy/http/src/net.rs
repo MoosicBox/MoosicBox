@@ -16,6 +16,8 @@ compile_error!(
 
 use std::{io, net::SocketAddr};
 
+use switchy_async::socket::Keepalive;
+
 pub(crate) use backend::rt;
 pub use backend::{TcpListener, TcpStream};
 
@@ -97,6 +99,22 @@ pub async fn connect(host: &str, port: u16) -> io::Result<TcpStream> {
             format!("{host}:{port}")
         };
         TcpStream::connect(&address).await
+    }
+}
+
+/// Have the operating system ask a silent peer whether it is still there.
+///
+/// # Errors
+///
+/// * If the operating system refuses the option
+pub fn set_keepalive(stream: &TcpStream, keepalive: Keepalive) -> io::Result<()> {
+    #[cfg(all(feature = "net-switchy", not(feature = "simulator")))]
+    {
+        switchy_async::socket::set_keepalive(stream, Some(keepalive))
+    }
+    #[cfg(any(feature = "simulator", not(feature = "net-switchy")))]
+    {
+        stream.set_keepalive(Some(keepalive))
     }
 }
 

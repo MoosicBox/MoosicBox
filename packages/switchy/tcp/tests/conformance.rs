@@ -17,6 +17,7 @@ use pretty_assertions::assert_eq;
 use switchy_async::{
     Builder,
     io::{AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _},
+    socket::Keepalive,
     task,
     time::timeout,
 };
@@ -95,7 +96,12 @@ fn listeners_with_options_behave_like_others() {
         let (mut server, _) = listener.accept().await.unwrap();
         for stream in [&client, &server] {
             stream.set_nodelay(true).unwrap();
-            stream.set_keepalive(Some(LIMIT)).unwrap();
+            let keepalive = Keepalive {
+                idle: LIMIT,
+                interval: LIMIT,
+                count: 4,
+            };
+            stream.set_keepalive(Some(keepalive)).unwrap();
             stream.set_keepalive(None).unwrap();
         }
         client.write_all(b"hello").await.unwrap();
