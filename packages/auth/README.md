@@ -50,13 +50,13 @@ A pairing request is approved at once, without a signed-in device, when:
 The first device becomes the server's owner, and only one does, even if two ask
 at once. That applies again if every device is signed out.
 
-A device counts as signed in until it's signed out on the server, even if its
-app forgot its tokens or they expired. So when all of them are lost, nobody can
-approve a new one. The setup code still works then, as does a link from
-`moosicbox-server sign-in-link`: whoever reads the server's log or files can't
-be locked out. The server logs the code whenever it requires sign-in. When wrong
-codes of others keep the setup code blocked, `moosicbox-server sign-in-link`
-still works.
+The server doesn't take a new device for its owner until every other one is
+signed out on the server, even if their apps forgot their tokens or these
+expired. So when all of them are lost, nobody can approve a new one. The setup
+code still works then, as does a link from `moosicbox-server sign-in-link`:
+whoever reads the server's log or files can't be locked out. The server logs the
+code whenever it requires sign-in. When wrong codes of others keep the setup
+code blocked, `moosicbox-server sign-in-link` still works.
 
 ### Tokens
 
@@ -76,7 +76,8 @@ only as SHA-256 hashes. Each works once: `POST /auth/token` with
 `grant_type=refresh_token` marks it used and hands out a new access token and
 refresh token. A used refresh token coming back means someone has a copy, so
 the server signs that device out and both copies stop working (reuse
-detection). Refresh tokens expire after 90 days without use.
+detection). Refresh tokens expire after 90 days without use, which ends the
+device's sign-in. The device stays in the list until it's signed out.
 
 A device whose connection dropped before the answer to a refresh arrived
 would otherwise be signed out when it tries again. So for 2 minutes after a
@@ -109,7 +110,9 @@ A device has one of three levels, which whoever approves it chooses
   change nothing.
 
 A device with full rights changes the level with `PATCH /auth/devices/{id}`. The
-last one with full rights can't be reduced or signed out (`409`).
+last one with full rights can't be reduced or signed out (`409`). Its sign-in
+can still expire. Then the other devices keep their level, and only the setup
+code or a link from `moosicbox-server sign-in-link` gives full rights again.
 `GET /auth/rights` tells a device its own level. Everyone who uses the server's
 access token for the tunnel shares that token's level.
 

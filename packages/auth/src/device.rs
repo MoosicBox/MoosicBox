@@ -56,7 +56,7 @@
 //! signs in without one approving it, with a setup code or a magic link, has
 //! full rights, and so has every device from before there were rights. The
 //! server always keeps a device with full rights, which the others are managed
-//! from.
+//! from, unless its sign-in expires.
 //!
 //! The rights only count while the server requires sign-in, except for what
 //! needs a signed-in device even then: otherwise, a device could do more by
@@ -69,6 +69,11 @@
 //! every access token against them. What's still open, such as a `WebSocket`,
 //! is checked with [`DeviceAuth::still_allows`]. It outlives the access token
 //! that it was opened with, which only says who it's from.
+//!
+//! A sign-in expires once its device asked for no new tokens for
+//! [`REFRESH_TOKEN_TTL`] ([`DeviceAuth::end_expired_sign_ins`]), also that of
+//! the last device with full rights. The others keep the rights they have, so
+//! only the setup code or a link from `sign-in-link` gives full rights again.
 //!
 //! Magic tokens that nobody used are deleted when a device with full rights is
 //! signed out or loses them, since it may have made them.
@@ -400,6 +405,8 @@ struct Inner {
     changing_devices: switchy_async::sync::Mutex<()>,
     /// What the shared tokens that were given other rights may do, by ID.
     shared_token_rights: RwLock<BTreeMap<String, DeviceRights>>,
+    /// The devices whose sign-in expired, and that nobody signed out.
+    expired_devices: RwLock<BTreeSet<String>>,
     /// The IDs of the shared tokens revoked since the server started.
     revoked_shared_tokens: RwLock<BTreeSet<String>>,
     pairings: Mutex<BTreeMap<String, Pairing>>,
@@ -454,7 +461,7 @@ impl DeviceAuth {
         let keys = load_signing_keys(&db).await?;
         let require_sign_in =
             static_token.is_some() || load_require_sign_in(&db).await?.unwrap_or(!built_in);
-        let active_devices = load_active_devices(&db).await?;
+        let (active_devices, expired_devices) = load_devices(&db).await?;
         let shared_token_rights = crate::db::get_client_access_tokens(&db)
             .await?
             .iter()
@@ -471,6 +478,7 @@ impl DeviceAuth {
                 active_devices: watch::Sender::new(active_devices),
                 changing_devices: switchy_async::sync::Mutex::new(()),
                 shared_token_rights: RwLock::new(shared_token_rights),
+                expired_devices: RwLock::new(expired_devices),
                 revoked_shared_tokens: RwLock::new(BTreeSet::new()),
                 pairings: Mutex::new(BTreeMap::new()),
                 setup_code: Mutex::new(SetupCode {
@@ -518,10 +526,34 @@ impl DeviceAuth {
         Ok(())
     }
 
-    /// Whether any device is signed in.
+    /// Whether any device is signed in. One whose sign-in expired counts too, until it's signed
+    /// out: a server that wasn't used for long mustn't become anyone's.
     #[must_use]
     pub fn has_devices(&self) -> bool {
         !self.inner.active_devices.borrow().is_empty()
+            || !read(&self.inner.expired_devices).is_empty()
+    }
+
+    /// Ends the sign-in of devices that didn't ask for new tokens for [`REFRESH_TOKEN_TTL`], so
+    /// that their refresh tokens expired. They have to sign in again. Until they're signed out,
+    /// they stay in the list of devices.
+    ///
+    /// # Errors
+    ///
+    /// * [`DeviceAuthError::Database`] or [`DeviceAuthError::Parse`] if the devices can't be read
+    pub async fn end_expired_sign_ins(&self) -> Result<(), DeviceAuthError> {
+        let (_, expired) = load_devices(&self.inner.db).await?;
+        for id in expired.iter().filter(|id| self.is_active(id)) {
+            log::info!("The sign-in of device {id} expired");
+        }
+        // Expired first, so that `has_devices` stays true
+        write(&self.inner.expired_devices).extend(expired.iter().cloned());
+        self.inner.active_devices.send_if_modified(|devices| {
+            let count = devices.len();
+            devices.retain(|id, _| !expired.contains(id));
+            devices.len() != count
+        });
+        Ok(())
     }
 
     /// The IDs of the signed-in devices and what each may do, now and whenever
@@ -1461,6 +1493,7 @@ impl DeviceAuth {
             before.is_some()
         });
         let was_active = before.is_some();
+        write(&self.inner.expired_devices).remove(device_id);
 
         if let Some(before) = before {
             log::info!("Device {device_id} was signed out");
@@ -1573,17 +1606,28 @@ async fn load_require_sign_in(db: &ConfigDatabase) -> Result<Option<bool>, Devic
         .transpose()?)
 }
 
-async fn load_active_devices(
+/// The devices that weren't signed out: the ones whose sign-in is good, with what each may do, and
+/// the ones whose sign-in expired.
+async fn load_devices(
     db: &ConfigDatabase,
-) -> Result<BTreeMap<String, DeviceRights>, DeviceAuthError> {
-    Ok(db
+) -> Result<(BTreeMap<String, DeviceRights>, BTreeSet<String>), DeviceAuthError> {
+    let expired = to_i64(now().saturating_sub(REFRESH_TOKEN_TTL).as_secs());
+    let mut devices = (BTreeMap::new(), BTreeSet::new());
+    for row in &db
         .select("auth_devices")
         .where_eq("revoked", DatabaseValue::Null)
         .execute(&**db)
         .await?
-        .iter()
-        .map(|row| Ok((row.to_value("id")?, crate::db::rights(row)?)))
-        .collect::<Result<_, ParseError>>()?)
+    {
+        let id: String = row.to_value("id")?;
+        let last_used: i64 = row.to_value("last_used")?;
+        if last_used > expired {
+            devices.0.insert(id, crate::db::rights(row)?);
+        } else {
+            devices.1.insert(id);
+        }
+    }
+    Ok(devices)
 }
 
 /// SHA-256 of a token, in hex. Tokens are 256 random bits, so a fast hash is
@@ -2309,7 +2353,7 @@ mod tests {
                         .value("id", "old")
                         .value("name", "Old")
                         .value("created", 1)
-                        .value("last_used", 1)
+                        .value("last_used", to_i64(now().as_secs()))
                         .execute(db)
                         .await?;
                     db.insert("client_access_tokens")
@@ -2361,6 +2405,84 @@ mod tests {
             TokenErrorCode::InvalidGrant
         );
         assert!(auth.verify_access_token(&owner.access_token).is_some());
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn a_sign_in_ends_when_it_expires() {
+        let db = config_db().await;
+        let auth = DeviceAuth::init(db.clone(), None, false).await.unwrap();
+        let tokens = owner(&auth).await;
+        let mut signed_in = auth.signed_in_devices();
+
+        auth.end_expired_sign_ins().await.unwrap();
+        assert!(!signed_in.has_changed().unwrap());
+
+        let last_used = now().saturating_sub(REFRESH_TOKEN_TTL).as_secs();
+        db.update("auth_devices")
+            .value("last_used", to_i64(last_used))
+            .where_eq("id", tokens.device_id.as_str())
+            .execute(&*db)
+            .await
+            .unwrap();
+        auth.end_expired_sign_ins().await.unwrap();
+        assert!(signed_in.borrow_and_update().is_empty());
+        assert_eq!(auth.verify_access_token(&tokens.access_token), None);
+
+        for auth in [
+            auth,
+            DeviceAuth::init(db.clone(), None, false).await.unwrap(),
+        ] {
+            assert!(auth.signed_in_devices().borrow().is_empty());
+            // Nobody signed it out, so the server isn't up for a new owner
+            assert!(auth.has_devices());
+            let pairing = auth.start_pairing("Neighbor", None, LAN).unwrap();
+            assert_eq!(
+                rejected(auth.poll(&pairing.device_code).await),
+                TokenErrorCode::AuthorizationPending
+            );
+        }
+
+        let auth = DeviceAuth::init(db, None, false).await.unwrap();
+        assert!(auth.revoke_device(&tokens.device_id).await.unwrap());
+        assert!(!auth.has_devices());
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn nobody_gets_more_rights_when_the_last_full_device_expires() {
+        let db = config_db().await;
+        let auth = DeviceAuth::init(db.clone(), None, false).await.unwrap();
+        let full = owner(&auth).await.device_id;
+        let limited = paired(&auth, "Display").await;
+        assert!(
+            auth.set_device_rights(&limited.device_id, DeviceRights::ListenOnly)
+                .await
+                .unwrap()
+        );
+        db.update("auth_devices")
+            .value("last_used", 0)
+            .where_eq("id", full.as_str())
+            .execute(&*db)
+            .await
+            .unwrap();
+
+        auth.end_expired_sign_ins().await.unwrap();
+
+        assert_eq!(
+            *auth.signed_in_devices().borrow(),
+            BTreeMap::from([(limited.device_id, DeviceRights::ListenOnly)])
+        );
+        let neighbor = auth.start_pairing("Neighbor", None, LAN).unwrap();
+        assert_eq!(
+            rejected(auth.poll(&neighbor.device_code).await),
+            TokenErrorCode::AuthorizationPending
+        );
+        let code = lock(&auth.inner.setup_code).code.clone();
+        let pairing = auth.start_pairing("Phone", Some(&code), LAN).unwrap();
+        let phone = auth.poll(&pairing.device_code).await.unwrap().device_id;
+        assert_eq!(
+            auth.signed_in_devices().borrow().get(&phone),
+            Some(&DeviceRights::Full)
+        );
     }
 
     #[test_log::test(switchy_async::test)]

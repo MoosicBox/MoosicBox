@@ -592,6 +592,12 @@ pub async fn run<T>(
         actix_web::web::Data::new(device_auth)
     };
 
+    #[cfg(feature = "auth-api")]
+    switchy_async::runtime::Handle::current().spawn_with_name(
+        "server: end expired sign-ins",
+        end_expired_sign_ins(device_auth.get_ref().clone(), cancellation_token.clone()),
+    );
+
     ensure_bundled_app_profile(app_type, &config_database)
         .await
         .expect("Failed to ensure bundled app profile");
@@ -1364,6 +1370,20 @@ mod readiness_tests {
         let error = await_endpoint_readiness(&addr, "master").unwrap_err();
         assert!(error.to_string().contains("unexpected readiness response"));
         handle.join().unwrap();
+    }
+}
+
+/// Looks every hour for devices whose sign-in expired, until `stop` is cancelled.
+#[cfg(feature = "auth-api")]
+async fn end_expired_sign_ins(auth: moosicbox_auth::DeviceAuth, stop: CancellationToken) {
+    loop {
+        switchy_async::select! {
+            () = stop.cancelled() => return,
+            () = switchy_async::time::sleep(std::time::Duration::from_hours(1)) => {}
+        }
+        if let Err(e) = auth.end_expired_sign_ins().await {
+            log::error!("Failed to look for expired sign-ins: {e:?}");
+        }
     }
 }
 
