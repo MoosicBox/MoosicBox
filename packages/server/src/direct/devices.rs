@@ -10,7 +10,7 @@ use actix_web::{
     error::{ErrorBadRequest, ErrorForbidden, ErrorInternalServerError, ErrorServiceUnavailable},
     web,
 };
-use moosicbox_auth::{DeviceAuth, SignedIn};
+use moosicbox_auth::{DeviceAuth, Principal, SignedIn};
 use moosicbox_auth_models::DeviceRights;
 use moosicbox_direct_connection::{
     PeerId, SecretKey,
@@ -18,11 +18,16 @@ use moosicbox_direct_connection::{
 };
 use moosicbox_json_utils::{ParseError, database::ToValue as _};
 use switchy_async::sync::{Mutex, watch};
-use switchy_database::{DatabaseError, Row, config::ConfigDatabase, query::FilterableQuery as _};
+use switchy_database::{
+    Database, DatabaseError, Row, config::ConfigDatabase, query::FilterableQuery as _,
+};
 use thiserror::Error;
 
 const DEVICES_TABLE: &str = "direct_connection_devices";
 const KEYS_TABLE: &str = "direct_connection_keys";
+
+/// The answer to a request that names no single device.
+const NO_DEVICE: &str = "Only a signed-in device can send its key, and not through the tunnel";
 
 /// Why the keys can't be used.
 #[derive(Debug, Error)]
@@ -140,15 +145,15 @@ impl Devices {
             .map(|(id, _)| id.clone());
         if let Some(earlier) = &earlier {
             log::info!("Device {device} connects with the key that device {earlier} had");
-            self.delete(earlier).await?;
         }
-        self.db
-            .upsert(DEVICES_TABLE)
-            .value("device_id", device)
-            .value("public_key", key.to_string())
-            .where_eq("device_id", device)
-            .execute(&*self.db)
-            .await?;
+        // The key moves as a whole or not at all
+        let transaction = self.db.begin_transaction().await?;
+        let saved = save_key(&*transaction, device, key, earlier.as_deref()).await;
+        if let Err(e) = saved {
+            transaction.rollback().await?;
+            return Err(e.into());
+        }
+        transaction.commit().await?;
         if let Some(earlier) = earlier {
             keys.remove(&earlier);
         }
@@ -178,20 +183,10 @@ impl Devices {
                 .collect::<Vec<_>>()
         };
         for id in signed_out {
-            self.delete(&id).await?;
+            delete_key(&*self.db, &id).await?;
             keys.remove(&id);
         }
         drop(keys);
-        Ok(())
-    }
-
-    /// Deletes the stored key of `device`.
-    async fn delete(&self, device: &str) -> Result<(), DatabaseError> {
-        self.db
-            .delete(DEVICES_TABLE)
-            .where_eq("device_id", device)
-            .execute(&*self.db)
-            .await?;
         Ok(())
     }
 
@@ -209,6 +204,34 @@ impl Devices {
             changed
         });
     }
+}
+
+/// Stores the key of `device`, taking it away from the `earlier` device that had it.
+async fn save_key(
+    db: &dyn Database,
+    device: &str,
+    key: PeerId,
+    earlier: Option<&str>,
+) -> Result<(), DatabaseError> {
+    if let Some(earlier) = earlier {
+        delete_key(db, earlier).await?;
+    }
+    db.upsert(DEVICES_TABLE)
+        .value("device_id", device)
+        .value("public_key", key.to_string())
+        .where_eq("device_id", device)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// Deletes the stored key of `device`.
+async fn delete_key(db: &dyn Database, device: &str) -> Result<(), DatabaseError> {
+    db.delete(DEVICES_TABLE)
+        .where_eq("device_id", device)
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 /// A device's ID and its key from its row in the database.
@@ -254,11 +277,13 @@ async fn register_device_key_endpoint(
     body: web::Json<DeviceKey>,
     request: HttpRequest,
 ) -> actix_web::Result<HttpResponse> {
-    // Others have nothing that could be signed out to take the key away again. The tunnel's
-    // requests don't say which device they're from
-    let device = principal.device_id().ok_or_else(|| {
-        ErrorForbidden("Only a signed-in device can send its key, and not through the tunnel")
-    })?;
+    // Others are no single device that could be signed out to take the key away again, such as
+    // everyone who shares a magic link's access token. The tunnel's requests don't say which device
+    // they're from
+    let Principal::Device(device) = principal else {
+        return Err(ErrorForbidden(NO_DEVICE));
+    };
+    let device = device.as_str();
     let (devices, port) = request
         .app_data::<web::Data<Devices>>()
         .and_then(|devices| Some((devices, *devices.port.get()?)))
@@ -292,6 +317,11 @@ async fn register_device_key_endpoint(
 pub mod tests {
     use std::{net::Ipv4Addr, sync::Arc};
 
+    use actix_web::{
+        App,
+        http::StatusCode,
+        test::{self, TestRequest},
+    };
     use moosicbox_auth::PairingOrigin;
     use moosicbox_auth_models::{TokenRequest, TokenResponse};
 
@@ -390,6 +420,87 @@ pub mod tests {
         auth.revoke_device(&again).await.unwrap();
         devices.remove_signed_out().await.unwrap();
         assert_eq!(admitted(&devices), [first].into());
+    }
+
+    #[test_log::test(switchy_async::test(real_time))]
+    async fn a_key_that_cannot_be_moved_stays_where_it_was() {
+        let db = db().await;
+        let auth = DeviceAuth::init(db.clone(), None, false).await.unwrap();
+        let (phone, again) = (device(&auth).await, device(&auth).await);
+        let devices = Devices::load(db.clone(), &auth).await.unwrap();
+        let key = key();
+        devices.register(&phone, key).await.unwrap();
+        // The key is taken from the phone before this
+        db.exec_raw(&format!(
+            "CREATE TRIGGER full BEFORE INSERT ON {DEVICES_TABLE} \
+             BEGIN SELECT RAISE(ABORT, 'the disk is full'); END"
+        ))
+        .await
+        .unwrap();
+
+        assert!(matches!(
+            devices.register(&again, key).await,
+            Err(RegisterError::Database(_))
+        ));
+
+        let loaded = Devices::load(db, &auth).await.unwrap();
+        for devices in [devices, loaded] {
+            assert_eq!(
+                *devices.keys.lock().await,
+                BTreeMap::from([(phone.clone(), key)])
+            );
+            assert_eq!(admitted(&devices), [key].into());
+        }
+    }
+
+    #[test_log::test(actix_web::test)]
+    async fn who_is_no_single_device_cannot_send_a_key() {
+        let db = db().await;
+        db.insert("client_access_tokens")
+            .value("token", "shared")
+            .value("client_id", "client")
+            .execute(&*db)
+            .await
+            .unwrap();
+        let auth = DeviceAuth::init(db.clone(), None, false).await.unwrap();
+        let phone = sign_in(&auth).await;
+        let listed = auth.devices(None).await.unwrap().devices;
+        let shared = listed.into_iter().find(|device| device.shared).unwrap().id;
+        let devices = web::Data::new(Devices::load(db, &auth).await.unwrap());
+        devices.listening_on(8000);
+        let app = test::init_service(
+            App::new()
+                .app_data(devices.clone())
+                .service(device_key_resource())
+                .wrap(crate::rights::middleware(auth.clone())),
+        )
+        .await;
+        let secret = SecretKey::generate();
+        let put = |id: &str| {
+            TestRequest::put()
+                .uri(DEVICE_KEY_PATH)
+                .set_json(DeviceKey::new(&secret, id))
+        };
+        let bearer = |token: &str| ("authorization", format!("Bearer {token}"));
+
+        let [internal, full] = moosicbox_auth::internal_headers(DeviceRights::Full).unwrap();
+        for request in [
+            put(&shared).insert_header(bearer("shared")),
+            // As the tunnel passes one on
+            put(&phone.device_id)
+                .insert_header(internal)
+                .insert_header(full),
+        ] {
+            let response = test::call_service(&app, request.to_request()).await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            assert_eq!(test::read_body(response).await, NO_DEVICE);
+        }
+        assert_eq!(admitted(&devices), BTreeSet::new());
+
+        let request = put(&phone.device_id).insert_header(bearer(&phone.access_token));
+        let response = test::call_service(&app, request.to_request()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(admitted(&devices), [secret.public()].into());
     }
 
     #[test_log::test(switchy_async::test(real_time))]
