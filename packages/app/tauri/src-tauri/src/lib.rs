@@ -226,7 +226,7 @@ async fn propagate_state_to_plugin(update: ApiUpdateSession) {
 
         log::debug!("propagate_state_to_plugin: update={update:?}");
         if let Err(e) = player.update_state(app_tauri_plugin_player::UpdateState {
-            playing: update.playing,
+            playing: update.sets_playing(),
             position: update.position,
             seek: update.seek,
             volume: update.volume,

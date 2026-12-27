@@ -99,7 +99,7 @@ async fn update_state(update: ApiUpdateSession) {
         return;
     };
     hyperchad_media_session::update(&Update {
-        playing: update.playing,
+        playing: update.sets_playing(),
         position: update.position.map(u32::from),
         seek: update.seek,
         volume: update.volume,
