@@ -1560,6 +1560,10 @@ pub enum DatabaseError {
     /// Transaction has already been rolled back
     #[error("Transaction already rolled back")]
     TransactionRolledBack,
+    /// A statement of the transaction was cancelled, so what the transaction did is unknown.
+    /// It can only be rolled back.
+    #[error("Transaction interrupted: one of its statements was cancelled, roll it back")]
+    TransactionInterrupted,
     /// Transaction failed to start
     #[error("Transaction failed to start")]
     TransactionFailed,

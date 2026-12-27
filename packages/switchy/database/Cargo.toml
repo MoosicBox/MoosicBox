@@ -224,7 +224,7 @@ sqlite-sqlx = [
     "tokio/rt",
     "tokio/time",
 ]
-sqlx = ["_any_backend", "_tokio"]
+sqlx = ["_any_backend", "_tokio", "tokio/rt"]
 turso = [
     "_any_backend",
     "_sqlite",
