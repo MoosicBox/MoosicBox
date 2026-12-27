@@ -9,17 +9,22 @@
 
 use std::{
     io,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Context, Poll},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
-use switchy_thread::sync::Mutex;
+use switchy_thread::{simulator as scheduler, sync::Mutex};
 
 use super::{
-    ChildExit, Kernel, Origin, ProcessState, Signal, SpawnCommand, State, Stream, Wait, kernel,
-    lock,
+    ChildExit, Kernel, Origin, ProcessState, PtySize, Signal, SpawnCommand, State, Stream, Wait,
+    kernel, lock,
 };
+
+pub use super::{Personality, personality};
 
 /// The process group and session of the program under test.
 pub const GROUP: u32 = 1;
@@ -493,5 +498,178 @@ pub fn exit(code: i32) {
     if let Some(own) = Own::current() {
         own.ended.set(&own.kernel, Ok(code));
         own.over();
+    }
+}
+
+/// The terminal of a whole program (`/dev/tty`), for one that takes it over: raw mode, its size,
+/// and waiting for input and for what else can end such a wait.
+pub struct Terminal {
+    own: Arc<Own>,
+    id: u64,
+    /// The last resize the program was told of.
+    resizes: u64,
+    woken: Arc<AtomicBool>,
+}
+
+impl std::fmt::Debug for Terminal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Terminal").finish_non_exhaustive()
+    }
+}
+
+/// What ended a [`Terminal::wait`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalInput {
+    /// This many bytes were read. 0 is the end: the terminal hung up.
+    Read(usize),
+    /// The terminal's size was set.
+    Resized,
+    /// A [`TerminalWaker`] woke it.
+    Woken,
+    /// It took as long as it may.
+    TimedOut,
+}
+
+/// Ends a [`Terminal::wait`], or the next one if there is none, from any thread.
+#[derive(Clone)]
+pub struct TerminalWaker {
+    kernel: Arc<Kernel>,
+    woken: Arc<AtomicBool>,
+}
+
+impl std::fmt::Debug for TerminalWaker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TerminalWaker").finish_non_exhaustive()
+    }
+}
+
+impl TerminalWaker {
+    /// End the wait.
+    pub fn wake(&self) {
+        self.woken.store(true, Ordering::SeqCst);
+        self.kernel.wake();
+    }
+}
+
+impl Terminal {
+    /// The terminal of the whole program the current thread belongs to.
+    ///
+    /// # Errors
+    ///
+    /// * [`io::ErrorKind::NotFound`] if it has none, or the thread belongs to no program
+    pub fn open() -> io::Result<Self> {
+        let missing = || io::Error::new(io::ErrorKind::NotFound, "the process has no terminal");
+        let own = Own::current().ok_or_else(missing)?;
+        own.kernel.switch();
+        let state = lock(&own.kernel.state);
+        let id = state
+            .processes
+            .get(&own.pid)
+            .and_then(super::Proc::terminal);
+        let id = id.ok_or_else(missing)?;
+        let resizes = state.terminals.get(&id).ok_or_else(missing)?.resizes;
+        drop(state);
+        Ok(Self {
+            own,
+            id,
+            resizes,
+            woken: Arc::default(),
+        })
+    }
+
+    /// Do `what` with the terminal.
+    fn with<T>(&self, what: impl FnOnce(&mut super::Terminal) -> T) -> io::Result<T> {
+        self.own.kernel.switch();
+        lock(&self.own.kernel.state)
+            .terminals
+            .get_mut(&self.id)
+            .map(what)
+            .ok_or_else(|| io::Error::other("the terminal is gone"))
+    }
+
+    /// Its size.
+    ///
+    /// # Errors
+    ///
+    /// * If the terminal is gone
+    pub fn size(&self) -> io::Result<PtySize> {
+        self.with(|terminal| terminal.size)
+    }
+
+    /// As [`super::Process::set_raw`].
+    ///
+    /// # Errors
+    ///
+    /// * If the terminal is gone
+    pub fn set_raw(&self, raw: bool) -> io::Result<()> {
+        self.with(|terminal| terminal.set_raw(raw))
+    }
+
+    /// Drop what was typed and not read yet, as `tcflush` does.
+    ///
+    /// # Errors
+    ///
+    /// * If the terminal is gone
+    pub fn discard_input(&self) -> io::Result<()> {
+        self.with(|terminal| {
+            terminal.input.clear();
+            terminal.line.clear();
+        })
+    }
+
+    /// Write all of `bytes` to it, whatever the program's standard streams are, waiting while it
+    /// is full.
+    ///
+    /// # Errors
+    ///
+    /// * [`io::ErrorKind::BrokenPipe`] when nothing reads the terminal any more
+    pub fn write(&self, bytes: &[u8]) -> io::Result<()> {
+        let written = self
+            .own
+            .kernel
+            .write_stream(self.own.pid, Stream::Terminal(self.id), bytes);
+        written.unwrap_or_else(|_| self.own.over())
+    }
+
+    /// Ends this terminal's waits.
+    #[must_use]
+    pub fn waker(&self) -> TerminalWaker {
+        TerminalWaker {
+            kernel: Arc::clone(&self.own.kernel),
+            woken: Arc::clone(&self.woken),
+        }
+    }
+
+    /// Wait for input, which goes to `buffer`, or for something else to happen: at most
+    /// `timeout` of simulated time, or for as long as it takes.
+    pub fn wait(&mut self, buffer: &mut [u8], timeout: Option<Duration>) -> TerminalInput {
+        let kernel = Arc::clone(&self.own.kernel);
+        kernel.switch();
+        let deadline = timeout.and_then(scheduler::deadline_after);
+        let ended = kernel.wait_for(deadline, |state| {
+            let process = state.processes.get(&self.own.pid);
+            if process.is_none_or(|process| process.fatal.is_some()) {
+                return Wait::Done(None);
+            }
+            let Some(terminal) = state.terminals.get_mut(&self.id) else {
+                return Wait::Done(Some(TerminalInput::Read(0)));
+            };
+            if let Some(read) = terminal.read(buffer) {
+                return Wait::Done(Some(TerminalInput::Read(read)));
+            }
+            if terminal.resizes != self.resizes {
+                self.resizes = terminal.resizes;
+                return Wait::Done(Some(TerminalInput::Resized));
+            }
+            if self.woken.swap(false, Ordering::SeqCst) {
+                return Wait::Done(Some(TerminalInput::Woken));
+            }
+            Wait::Again
+        });
+        match ended {
+            Some(Some(input)) => input,
+            Some(None) => self.own.over(),
+            None => TerminalInput::TimedOut,
+        }
     }
 }

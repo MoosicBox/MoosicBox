@@ -2,6 +2,7 @@
 
 use std::{
     io,
+    num::NonZeroUsize,
     panic::AssertUnwindSafe,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
@@ -12,6 +13,16 @@ use super::{
 };
 
 pub use std::thread::{current, panicking};
+
+/// How many threads run at once on a simulated machine: 4, whatever the host has.
+///
+/// # Errors
+///
+/// * Never: it is what [`std::thread::available_parallelism`] returns
+pub const fn available_parallelism() -> io::Result<NonZeroUsize> {
+    const CORES: NonZeroUsize = NonZeroUsize::new(4).unwrap();
+    Ok(CORES)
+}
 
 /// A handle to join a simulated thread.
 #[derive(Debug)]

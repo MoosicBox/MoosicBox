@@ -345,6 +345,8 @@ const ECHO_ERASE: &[u8] = b"\x08 \x08";
 struct Terminal {
     name: String,
     size: PtySize,
+    /// How many times the master side set the size.
+    resizes: u64,
     /// Slave to master.
     output: VecDeque<u8>,
     /// Master to slave, ready to read.
@@ -401,6 +403,46 @@ impl Terminal {
 
     /// Whether the slave side's programs lost the master side: it hung up or every master
     /// handle closed; on Windows, the console was closed.
+    /// Move what was typed into `buffer`: how much, 0 at the end of input, or `None` if there is
+    /// nothing yet.
+    fn read(&mut self, buffer: &mut [u8]) -> Option<usize> {
+        let mut read = 0;
+        loop {
+            match self.input.front().copied() {
+                Some(Typed::Byte(byte)) if read < buffer.len() => {
+                    buffer[read] = byte;
+                    self.input.pop_front();
+                    read += 1;
+                }
+                // A canonical read returns one line at most.
+                Some(Typed::LineEnd) => {
+                    self.input.pop_front();
+                    if read > 0 {
+                        break;
+                    }
+                }
+                Some(Typed::Eof) if read == 0 => {
+                    self.input.pop_front();
+                    return Some(0);
+                }
+                _ => break,
+            }
+        }
+        (read > 0 || self.master_gone()).then_some(read)
+    }
+
+    /// Turn the line discipline off (`raw`) or back on.
+    fn set_raw(&mut self, raw: bool) {
+        self.echo = !raw;
+        self.isig = !raw;
+        self.icrnl = !raw;
+        self.icanon = !raw;
+        if raw {
+            let line = std::mem::take(&mut self.line);
+            self.input.extend(line.into_iter().map(Typed::Byte));
+        }
+    }
+
     const fn master_gone(&self) -> bool {
         if self.windows {
             self.hung_up
@@ -564,6 +606,18 @@ struct Proc {
     waited: bool,
     signals: Vec<Signal>,
     cwd: PathBuf,
+}
+
+impl Proc {
+    /// Its controlling terminal, or the first one its standard streams are connected to.
+    fn terminal(&self) -> Option<u64> {
+        self.controlling.or_else(|| {
+            self.streams.iter().find_map(|stream| match stream {
+                Stream::Terminal(terminal) => Some(*terminal),
+                _ => None,
+            })
+        })
+    }
 }
 
 struct State {
@@ -1286,35 +1340,7 @@ impl Kernel {
                     let Some(t) = state.terminals.get_mut(&t) else {
                         return Wait::Done(Ok(0));
                     };
-                    let mut read = 0;
-                    loop {
-                        match t.input.front().copied() {
-                            Some(Typed::Byte(byte)) if read < buffer.len() => {
-                                buffer[read] = byte;
-                                t.input.pop_front();
-                                read += 1;
-                            }
-                            // A canonical read returns one line at most.
-                            Some(Typed::LineEnd) => {
-                                t.input.pop_front();
-                                if read > 0 {
-                                    break;
-                                }
-                            }
-                            Some(Typed::Eof) if read == 0 => {
-                                t.input.pop_front();
-                                return Wait::Done(Ok(0));
-                            }
-                            _ => break,
-                        }
-                    }
-                    if read > 0 {
-                        Wait::Done(Ok(read))
-                    } else if t.master_gone() {
-                        Wait::Done(Ok(0))
-                    } else {
-                        Wait::Again
-                    }
+                    t.read(buffer).map_or(Wait::Again, |read| Wait::Done(Ok(read)))
                 }
                 Stream::PipeRead(p) => {
                     let Some(p) = state.pipes.get_mut(&p) else {
@@ -1341,8 +1367,18 @@ impl Kernel {
     /// Write all of `bytes` to what process `pid` has as standard output (`fd` 1) or error
     /// (`fd` 2), unless a signal ended it.
     fn write_output(&self, pid: u32, fd: usize, bytes: &[u8]) -> Result<io::Result<()>, Signal> {
-        self.switch();
         let stream = lock(&self.state).processes[&pid].streams[fd.clamp(1, 2)];
+        self.write_stream(pid, stream, bytes)
+    }
+
+    /// Write all of `bytes` to `stream` as process `pid`, unless a signal ended it.
+    fn write_stream(
+        &self,
+        pid: u32,
+        stream: Stream,
+        bytes: &[u8],
+    ) -> Result<io::Result<()>, Signal> {
+        self.switch();
         let mut rest = bytes;
         while !rest.is_empty() {
             let mut sink = None;
@@ -1849,6 +1885,7 @@ impl Kernel {
             Terminal {
                 name: format!("/dev/simpts/{id}"),
                 size,
+                resizes: 0,
                 output: query.iter().copied().collect(),
                 input: VecDeque::new(),
                 line: Vec::new(),
@@ -2352,13 +2389,7 @@ impl Process {
     #[must_use]
     pub fn terminal_size(&self) -> Option<PtySize> {
         let state = lock(&self.kernel.state);
-        let process = state.processes.get(&self.pid)?;
-        let terminal = process.controlling.or_else(|| {
-            process.streams.iter().find_map(|s| match s {
-                Stream::Terminal(t) => Some(*t),
-                _ => None,
-            })
-        })?;
+        let terminal = state.processes.get(&self.pid)?.terminal()?;
         state.terminals.get(&terminal).map(|t| t.size)
     }
 
@@ -2370,14 +2401,7 @@ impl Process {
         self.check(&state);
         let terminal = state.processes.get(&self.pid).and_then(|p| p.controlling);
         if let Some(t) = terminal.and_then(|t| state.terminals.get_mut(&t)) {
-            t.echo = !raw;
-            t.isig = !raw;
-            t.icrnl = !raw;
-            t.icanon = !raw;
-            if raw {
-                let line = std::mem::take(&mut t.line);
-                t.input.extend(line.into_iter().map(Typed::Byte));
-            }
+            t.set_raw(raw);
         }
         drop(state);
     }
@@ -2607,6 +2631,7 @@ pub(crate) mod backend {
             let mut state = lock(&self.kernel.state);
             if let Some(t) = state.terminals.get_mut(&self.terminal) {
                 t.size = size;
+                t.resizes += 1;
             }
             Kernel::signal_foreground(&mut state, self.terminal, Signal::WindowChange);
             drop(state);

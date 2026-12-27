@@ -388,3 +388,65 @@ fn a_killed_program_leaves_no_file_locked() {
         }
     });
 }
+
+/// A program that takes its terminal over reads it raw, and waits for more than input.
+#[test]
+fn a_whole_program_takes_over_its_terminal() {
+    use std::io::{Read as _, Write as _};
+    use std::time::Duration;
+    use switchy_pty::simulator::host::{Terminal, TerminalInput};
+    use switchy_pty::{PtyPair, PtySize, SpawnCommand};
+
+    fn main_of_a_program() -> i32 {
+        let mut terminal = Terminal::open().unwrap();
+        assert_eq!(terminal.size().unwrap(), PtySize::new(80, 24));
+        terminal.set_raw(true).unwrap();
+        let mut buffer = [0; 64];
+        assert_eq!(
+            terminal.wait(&mut buffer, Some(Duration::from_secs(1))),
+            TerminalInput::TimedOut
+        );
+        let waker = terminal.waker();
+        switchy_thread::thread::spawn(move || {
+            switchy_thread::thread::sleep(Duration::from_secs(1));
+            waker.wake();
+        });
+        assert_eq!(terminal.wait(&mut buffer, None), TerminalInput::Woken);
+        terminal.write(b"ready").unwrap();
+        // Not a signal, and not echoed.
+        assert_eq!(terminal.wait(&mut buffer, None), TerminalInput::Read(1));
+        assert_eq!(buffer[0], 3);
+        terminal.write(b"resize").unwrap();
+        assert_eq!(terminal.wait(&mut buffer, None), TerminalInput::Resized);
+        assert_eq!(terminal.size().unwrap(), PtySize::new(100, 30));
+        terminal.write(b"done").unwrap();
+        9
+    }
+
+    for personality in [Personality::Linux, Personality::MacOs] {
+        for seed in 0..5 {
+            run(seed, config(personality, quiet()), || {
+                assert!(Terminal::open().is_err());
+                register_program("whole", |process| {
+                    switchy_process::simulator::run_program(process, main_of_a_program)
+                });
+                let PtyPair { master, slave } = PtyPair::open(PtySize::new(80, 24)).unwrap();
+                let mut child = slave.spawn(&SpawnCommand::new("whole")).unwrap();
+                drop(slave);
+                let mut reader = master.try_clone_reader().unwrap();
+                let mut writer = master.take_writer().unwrap();
+                let mut expect = |expected: &str| {
+                    let mut read = vec![0; expected.len()];
+                    reader.read_exact(&mut read).unwrap();
+                    assert_eq!(String::from_utf8(read).unwrap(), expected);
+                };
+                expect("ready");
+                writer.write_all(&[3]).unwrap();
+                expect("resize");
+                master.resize(PtySize::new(100, 30)).unwrap();
+                expect("done");
+                assert_eq!(child.wait().unwrap().exit_code(), 9);
+            });
+        }
+    }
+}
