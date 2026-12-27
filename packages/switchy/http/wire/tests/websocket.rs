@@ -447,3 +447,37 @@ fn text_split_inside_a_character_is_valid_once_complete() {
         Ok((Some(Message::Text("\u{e9}".to_owned())), 6))
     );
 }
+
+#[test]
+fn close_codes_are_those_registered() {
+    let sent = |code: u16| {
+        read(
+            Role::Server,
+            &[&frame(Role::Server, 0x88, &code.to_be_bytes())],
+        )
+    };
+    for code in [1000, 1003, 1007, 1012, 1013, 1014, 3000, 4999] {
+        let close = CloseFrame {
+            code,
+            reason: String::new(),
+        };
+        assert_eq!(sent(code), Ok(vec![Message::Close(Some(close))]), "{code}");
+    }
+    for code in [0, 999, 1004, 1005, 1006, 1015, 1016, 2999, 5000] {
+        assert!(sent(code).is_err(), "{code}");
+    }
+}
+
+#[test]
+fn masks_cover_payloads_of_every_length() {
+    let mask = [0x11, 0x22, 0x33, 0x44];
+    for length in 0..40_u8 {
+        let payload: Vec<u8> = (0..length).collect();
+        let mut out = Vec::new();
+        encode(&Message::Binary(payload.clone()), Some(mask), &mut out);
+        let masked: Vec<u8> = (payload.iter().enumerate())
+            .map(|(index, byte)| byte ^ mask[index % 4])
+            .collect();
+        assert_eq!(out[6..], masked, "{length}");
+    }
+}

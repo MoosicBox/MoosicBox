@@ -336,10 +336,11 @@ impl std::fmt::Display for WsError {
 
 impl std::error::Error for WsError {}
 
-/// Whether a close code may be sent in a close frame (RFC 6455 section 7.4).
+/// Whether a close code may be sent in a close frame (RFC 6455 section 7.4, with 1012 to 1014,
+/// which IANA registered since).
 #[must_use]
 pub const fn valid_close_code(code: u16) -> bool {
-    matches!(code, 1000..=1003 | 1007..=1011 | 3000..=4999)
+    matches!(code, 1000..=1003 | 1007..=1014 | 3000..=4999)
 }
 
 /// What a frame says before its payload.
@@ -525,8 +526,14 @@ fn apply_mask(payload: &mut [u8], mask: Option<[u8; 4]>) {
     let Some(mask) = mask else {
         return;
     };
-    for (index, byte) in payload.iter_mut().enumerate() {
-        *byte ^= mask[index % 4];
+    let [a, b, c, d] = mask;
+    let wide = u64::from_ne_bytes([a, b, c, d, a, b, c, d]);
+    let (blocks, rest) = payload.as_chunks_mut::<8>();
+    for block in blocks {
+        *block = (u64::from_ne_bytes(*block) ^ wide).to_ne_bytes();
+    }
+    for (byte, mask) in rest.iter_mut().zip(mask.iter().cycle()) {
+        *byte ^= mask;
     }
 }
 
