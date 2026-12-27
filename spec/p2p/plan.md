@@ -1,5 +1,9 @@
 # P2P Integration - Execution Plan
 
+> **Out of date.** `switchy_p2p` and `switchy_connect` were built differently
+> from this plan, and go much further. See their READMEs for what exists, and
+> [app-to-server.md](app-to-server.md) for how MoosicBox uses them.
+
 ## Executive Summary
 
 Implement a P2P (peer-to-peer) communication system as an alternative to the existing centralized tunnel server architecture. This provides direct device-to-device connections using the Iroh library, with automatic NAT traversal and improved performance, while maintaining backward compatibility during migration.
