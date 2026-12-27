@@ -345,7 +345,8 @@ impl<T: Expression + ?Sized> ToParam for T {
 /// `MySQL` database transaction using `SQLx`
 ///
 /// Represents an active transaction on a `MySQL` connection. Provides ACID guarantees
-/// for a series of database operations. Must be explicitly committed or rolled back.
+/// for a series of database operations. A transaction that is dropped without a commit or a
+/// rollback is rolled back.
 #[allow(clippy::module_name_repetitions)]
 #[derive(Debug)]
 pub struct MysqlSqlxTransaction {
