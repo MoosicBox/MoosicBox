@@ -632,6 +632,17 @@ pub mod net_runtime {
     pub use crate::task;
     #[cfg(all(feature = "time", not(all(switchy_native_built, not(switchy_native)))))]
     pub use crate::time;
+
+    /// Builds a runtime of this module with the settings of `builder`.
+    /// [`Builder::build`](crate::Builder::build) builds one of the selected backend, which may be
+    /// another one.
+    ///
+    /// # Errors
+    ///
+    /// * If the underlying `Runtime` fails to build
+    pub fn build(builder: &crate::Builder) -> Result<runtime::Runtime, crate::Error> {
+        runtime::build_runtime(builder)
+    }
 }
 
 #[cfg(switchy_native)]
