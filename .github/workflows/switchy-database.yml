@@ -1,0 +1,94 @@
+name: Switchy database servers
+
+# The tests on PostgreSQL and MySQL are ignored in all other runs, as they need a server.
+on:
+    push:
+        branches: ["master"]
+        paths: &paths
+            - packages/switchy/database/**
+            - packages/switchy/database_connection/**
+            - Cargo.lock
+            - .github/workflows/switchy-database.yml
+            - "!**/*.md"
+    pull_request:
+        branches: ["master"]
+        paths: *paths
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+    CARGO_TERM_COLOR: always
+
+jobs:
+    test:
+        name: Test all backends with their servers
+        runs-on: ubuntu-24.04
+        timeout-minutes: 60
+
+        services:
+            postgres:
+                image: postgres:16
+                env:
+                    POSTGRES_PASSWORD: postgres
+                ports:
+                    - 5432:5432
+                options: >-
+                    --health-cmd "pg_isready -U postgres"
+                    --health-interval 5s
+                    --health-timeout 5s
+                    --health-retries 20
+            mysql:
+                image: mysql:8.0
+                env:
+                    MYSQL_ROOT_PASSWORD: mysql
+                    MYSQL_DATABASE: test
+                ports:
+                    - 3306:3306
+                options: >-
+                    --health-cmd "mysqladmin ping -h 127.0.0.1 -pmysql"
+                    --health-interval 5s
+                    --health-timeout 5s
+                    --health-retries 20
+
+        env:
+            POSTGRES_TEST_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+            MYSQL_TEST_URL: mysql://root:mysql@127.0.0.1:3306/test
+            DUCKDB_INCLUDE_DIR: /usr/local/lib/duckdb
+            DUCKDB_LIB_DIR: /usr/local/lib/duckdb
+            LD_LIBRARY_PATH: /usr/local/lib/duckdb
+            # Not the default ones: `simulator` leaves out every test that needs real time or I/O
+            FEATURES: >-
+                fail-on-warnings,raw-sql,all-placeholders,auto-reverse,cascade,decimal,duckdb,json,mysql,postgres-raw,postgres-sqlx,schema,sqlite-rusqlite,sqlite-sqlx,turso,uuid
+
+        steps:
+            - uses: actions/checkout@v6
+
+            - uses: dtolnay/rust-toolchain@stable
+
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  shared-key: switchy-database
+
+            - name: Install DuckDB
+              run: |
+                  wget -q https://github.com/duckdb/duckdb/releases/download/v1.5.0/libduckdb-linux-amd64.zip
+                  sudo unzip -o libduckdb-linux-amd64.zip -d /usr/local/lib/duckdb
+
+            - name: Test the backends without a server
+              run: cargo test --locked -p switchy_database --no-default-features --features "$FEATURES" --lib --tests
+
+            # The filters leave out the tests that are ignored for other reasons
+            - name: Test PostgreSQL and MySQL
+              run: cargo test --locked -p switchy_database --no-default-features --features "$FEATURES" --lib --tests -- --ignored postgres mysql
+
+            - name: Test the connections to PostgreSQL and MySQL
+              run: |
+                  for backend in postgres-raw postgres-sqlx mysql-sqlx; do
+                      cargo test --locked -p switchy_database_connection --no-default-features --features "fail-on-warnings,raw-sql,$backend" --lib -- --ignored
+                  done
