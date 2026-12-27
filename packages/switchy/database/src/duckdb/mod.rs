@@ -18,6 +18,12 @@
 //! Each transaction uses SQL commands: `BEGIN`, `COMMIT`, `ROLLBACK`.
 //! In strict pooled mode, operations are serialized through a global gate to
 //! avoid inconsistent cross-connection visibility.
+//!
+//! # Prepared Statements
+//!
+//! No statement is prepared with `prepare_cached`: `DuckDB` fits the plan of a sorted `SELECT` to
+//! the values that the table has at that time, and gives wrong values or crashes when the plan
+//! runs again after a change.
 
 use std::{
     ops::Deref,
@@ -1454,7 +1460,7 @@ fn execute_returning_rows(
     constant_inc: bool,
 ) -> Result<Vec<crate::Row>, DuckDbDatabaseError> {
     let mut stmt = connection
-        .prepare_cached(sql)
+        .prepare(sql)
         .map_err(DuckDbDatabaseError::DuckDb)?;
     bind_values(&mut stmt, Some(params), constant_inc, 0)?;
     stmt.raw_execute().map_err(DuckDbDatabaseError::DuckDb)?;
@@ -1469,7 +1475,7 @@ fn execute_returning_first(
     constant_inc: bool,
 ) -> Result<crate::Row, DuckDbDatabaseError> {
     let mut stmt = connection
-        .prepare_cached(sql)
+        .prepare(sql)
         .map_err(DuckDbDatabaseError::DuckDb)?;
     bind_values(&mut stmt, Some(params), constant_inc, 0)?;
     stmt.raw_execute().map_err(DuckDbDatabaseError::DuckDb)?;
@@ -1557,7 +1563,7 @@ fn select(
     log::trace!("Running select query: {query}");
 
     let mut statement = connection
-        .prepare_cached(&query)
+        .prepare(&query)
         .map_err(DuckDbDatabaseError::DuckDb)?;
 
     bind_values(
@@ -2765,7 +2771,7 @@ impl Database for DuckDbDatabase {
         run_duckdb_blocking("duckdb_select", move || {
             let conn = connection.blocking_lock();
             let mut statement = conn
-                .prepare_cached(&sql)
+                .prepare(&sql)
                 .map_err(DuckDbDatabaseError::DuckDb)?;
             bind_values(&mut statement, Some(&params), false, 0)?;
             statement
@@ -2807,7 +2813,7 @@ impl Database for DuckDbDatabase {
         run_duckdb_blocking("duckdb_select_first", move || {
             let conn = connection.blocking_lock();
             let mut statement = conn
-                .prepare_cached(&sql)
+                .prepare(&sql)
                 .map_err(DuckDbDatabaseError::DuckDb)?;
             bind_values(&mut statement, Some(&params), false, 0)?;
             statement
@@ -2921,7 +2927,7 @@ impl Database for DuckDbDatabase {
         run_duckdb_blocking("duckdb_insert", move || {
             let conn = connection.blocking_lock();
             let mut stmt = conn
-                .prepare_cached(&sql)
+                .prepare(&sql)
                 .map_err(DuckDbDatabaseError::DuckDb)?;
             bind_values(&mut stmt, Some(&params), false, 0)?;
             stmt.raw_execute().map_err(DuckDbDatabaseError::DuckDb)?;
@@ -2980,7 +2986,7 @@ impl Database for DuckDbDatabase {
         run_duckdb_blocking("duckdb_update", move || {
             let conn = connection.blocking_lock();
             let mut stmt = conn
-                .prepare_cached(&sql)
+                .prepare(&sql)
                 .map_err(DuckDbDatabaseError::DuckDb)?;
             bind_values(&mut stmt, Some(&params), false, 0)?;
             stmt.raw_execute().map_err(DuckDbDatabaseError::DuckDb)?;
@@ -3032,7 +3038,7 @@ impl Database for DuckDbDatabase {
         run_duckdb_blocking("duckdb_update_first", move || {
             let conn = connection.blocking_lock();
             let mut stmt = conn
-                .prepare_cached(&sql)
+                .prepare(&sql)
                 .map_err(DuckDbDatabaseError::DuckDb)?;
             bind_values(&mut stmt, Some(&params), false, 0)?;
             stmt.raw_execute().map_err(DuckDbDatabaseError::DuckDb)?;
@@ -3464,7 +3470,7 @@ impl Database for DuckDbTransaction {
         run_duckdb_blocking("duckdb_tx_select", move || {
             let conn = connection.blocking_lock();
             let mut statement = conn
-                .prepare_cached(&sql)
+                .prepare(&sql)
                 .map_err(DuckDbDatabaseError::DuckDb)?;
             bind_values(&mut statement, Some(&params), false, 0)?;
             statement
@@ -3505,7 +3511,7 @@ impl Database for DuckDbTransaction {
         run_duckdb_blocking("duckdb_tx_select_first", move || {
             let conn = connection.blocking_lock();
             let mut statement = conn
-                .prepare_cached(&sql)
+                .prepare(&sql)
                 .map_err(DuckDbDatabaseError::DuckDb)?;
             bind_values(&mut statement, Some(&params), false, 0)?;
             statement
@@ -3614,7 +3620,7 @@ impl Database for DuckDbTransaction {
         run_duckdb_blocking("duckdb_tx_insert", move || {
             let conn = connection.blocking_lock();
             let mut stmt = conn
-                .prepare_cached(&sql)
+                .prepare(&sql)
                 .map_err(DuckDbDatabaseError::DuckDb)?;
             bind_values(&mut stmt, Some(&params), false, 0)?;
             stmt.raw_execute().map_err(DuckDbDatabaseError::DuckDb)?;
@@ -3672,7 +3678,7 @@ impl Database for DuckDbTransaction {
         run_duckdb_blocking("duckdb_tx_update", move || {
             let conn = connection.blocking_lock();
             let mut stmt = conn
-                .prepare_cached(&sql)
+                .prepare(&sql)
                 .map_err(DuckDbDatabaseError::DuckDb)?;
             bind_values(&mut stmt, Some(&params), false, 0)?;
             stmt.raw_execute().map_err(DuckDbDatabaseError::DuckDb)?;
@@ -3723,7 +3729,7 @@ impl Database for DuckDbTransaction {
         run_duckdb_blocking("duckdb_tx_update_first", move || {
             let conn = connection.blocking_lock();
             let mut stmt = conn
-                .prepare_cached(&sql)
+                .prepare(&sql)
                 .map_err(DuckDbDatabaseError::DuckDb)?;
             bind_values(&mut stmt, Some(&params), false, 0)?;
             stmt.raw_execute().map_err(DuckDbDatabaseError::DuckDb)?;
