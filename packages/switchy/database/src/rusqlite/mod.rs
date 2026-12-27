@@ -505,7 +505,6 @@ impl<T: Expression + ?Sized> ToSql for T {
                 }
             }
             ExpressionType::Gt(value) => {
-                assert!(!value.right.is_null(), "Invalid > comparison with NULL");
                 format!("({} > {})", value.left.to_sql(), value.right.to_sql())
             }
             ExpressionType::In(value) => {
@@ -515,7 +514,6 @@ impl<T: Expression + ?Sized> ToSql for T {
                 format!("{} NOT IN ({})", value.left.to_sql(), value.values.to_sql())
             }
             ExpressionType::Lt(value) => {
-                assert!(!value.right.is_null(), "Invalid < comparison with NULL");
                 format!("({} < {})", value.left.to_sql(), value.right.to_sql())
             }
             ExpressionType::Or(value) => format!(
@@ -537,11 +535,9 @@ impl<T: Expression + ?Sized> ToSql for T {
                     .join(" AND ")
             ),
             ExpressionType::Gte(value) => {
-                assert!(!value.right.is_null(), "Invalid >= comparison with NULL");
                 format!("({} >= {})", value.left.to_sql(), value.right.to_sql())
             }
             ExpressionType::Lte(value) => {
-                assert!(!value.right.is_null(), "Invalid <= comparison with NULL");
                 format!("({} <= {})", value.left.to_sql(), value.right.to_sql())
             }
             ExpressionType::Join(value) => format!(
@@ -681,23 +677,7 @@ impl<T: Expression + ?Sized> ToSql for T {
                 )
             }
             ExpressionType::DatabaseValue(value) => match value {
-                DatabaseValue::Null
-                | DatabaseValue::BoolOpt(None)
-                | DatabaseValue::StringOpt(None)
-                | DatabaseValue::Int8Opt(None)
-                | DatabaseValue::Int16Opt(None)
-                | DatabaseValue::Int32Opt(None)
-                | DatabaseValue::Int64Opt(None)
-                | DatabaseValue::UInt8Opt(None)
-                | DatabaseValue::UInt16Opt(None)
-                | DatabaseValue::UInt32Opt(None)
-                | DatabaseValue::UInt64Opt(None)
-                | DatabaseValue::Real64Opt(None)
-                | DatabaseValue::Real32Opt(None) => "NULL".to_string(),
-                #[cfg(feature = "decimal")]
-                DatabaseValue::DecimalOpt(None) => "NULL".to_string(),
-                #[cfg(feature = "uuid")]
-                DatabaseValue::UuidOpt(None) => "NULL".to_string(),
+                value if value.is_null() => "NULL".to_string(),
                 DatabaseValue::Now => "strftime('%Y-%m-%dT%H:%M:%f', 'now')".to_string(),
                 DatabaseValue::NowPlus(interval) => {
                     let modifiers = format_sqlite_interval(interval);
@@ -3500,37 +3480,7 @@ fn bind_values_inner(
                 DatabaseValue::Now | DatabaseValue::NowPlus(..) => (),
                 // Null-like variants: bind SQL NULL when in raw-params mode,
                 // skip when in query-builder mode (NULL is already inlined).
-                DatabaseValue::Null
-                | DatabaseValue::StringOpt(None)
-                | DatabaseValue::BoolOpt(None)
-                | DatabaseValue::Int8Opt(None)
-                | DatabaseValue::Int16Opt(None)
-                | DatabaseValue::Int32Opt(None)
-                | DatabaseValue::Int64Opt(None)
-                | DatabaseValue::UInt8Opt(None)
-                | DatabaseValue::UInt16Opt(None)
-                | DatabaseValue::UInt32Opt(None)
-                | DatabaseValue::UInt64Opt(None)
-                | DatabaseValue::Real64Opt(None)
-                | DatabaseValue::Real32Opt(None) => {
-                    if bind_nulls {
-                        statement.raw_bind_parameter(i, rusqlite::types::Null)?;
-                        if !constant_inc {
-                            i += 1;
-                        }
-                    }
-                }
-                #[cfg(feature = "decimal")]
-                DatabaseValue::DecimalOpt(None) => {
-                    if bind_nulls {
-                        statement.raw_bind_parameter(i, rusqlite::types::Null)?;
-                        if !constant_inc {
-                            i += 1;
-                        }
-                    }
-                }
-                #[cfg(feature = "uuid")]
-                DatabaseValue::UuidOpt(None) => {
+                null if null.is_null() => {
                     if bind_nulls {
                         statement.raw_bind_parameter(i, rusqlite::types::Null)?;
                         if !constant_inc {
@@ -3640,48 +3590,9 @@ fn bind_values_inner(
                         i += 1;
                     }
                 }
-                DatabaseValue::BytesOpt(None)
-                | DatabaseValue::DateOpt(None)
-                | DatabaseValue::TimeOpt(None)
-                | DatabaseValue::DateTimeTzOpt(None)
-                | DatabaseValue::ArrayOpt(None) => {
-                    // Bind NULL unless the query builder already inlined it.
-                    if bind_nulls || !crate::query::Expression::is_null(&**value) {
-                        statement.raw_bind_parameter(i, rusqlite::types::Null)?;
-                        if !constant_inc {
-                            i += 1;
-                        }
-                    }
-                }
-                #[cfg(feature = "json")]
-                DatabaseValue::JsonOpt(None) => {
-                    if bind_nulls || !crate::query::Expression::is_null(&**value) {
-                        statement.raw_bind_parameter(i, rusqlite::types::Null)?;
-                        if !constant_inc {
-                            i += 1;
-                        }
-                    }
-                }
-                #[cfg(feature = "json")]
-                DatabaseValue::Json(_) | DatabaseValue::JsonOpt(Some(_)) => {
+                other => {
                     let text =
-                        crate::sqlite_common::sqlite_text_for_value(value).unwrap_or_default();
-                    statement.raw_bind_parameter(i, text)?;
-                    if !constant_inc {
-                        i += 1;
-                    }
-                }
-                DatabaseValue::Date(_)
-                | DatabaseValue::DateOpt(Some(_))
-                | DatabaseValue::Time(_)
-                | DatabaseValue::TimeOpt(Some(_))
-                | DatabaseValue::DateTimeTz(_)
-                | DatabaseValue::DateTimeTzOpt(Some(_))
-                | DatabaseValue::Array(_)
-                | DatabaseValue::ArrayOpt(Some(_))
-                | DatabaseValue::Other { .. } => {
-                    let text =
-                        crate::sqlite_common::sqlite_text_for_value(value).unwrap_or_default();
+                        crate::sqlite_common::sqlite_text_for_value(other).unwrap_or_default();
                     statement.raw_bind_parameter(i, text)?;
                     if !constant_inc {
                         i += 1;

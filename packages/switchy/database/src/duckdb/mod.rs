@@ -347,7 +347,6 @@ impl<T: Expression + ?Sized> ToSql for T {
                 }
             }
             ExpressionType::Gt(value) => {
-                assert!(!value.right.is_null(), "Invalid > comparison with NULL");
                 format!("({} > {})", value.left.to_sql(), value.right.to_sql())
             }
             ExpressionType::In(value) => {
@@ -357,7 +356,6 @@ impl<T: Expression + ?Sized> ToSql for T {
                 format!("{} NOT IN ({})", value.left.to_sql(), value.values.to_sql())
             }
             ExpressionType::Lt(value) => {
-                assert!(!value.right.is_null(), "Invalid < comparison with NULL");
                 format!("({} < {})", value.left.to_sql(), value.right.to_sql())
             }
             ExpressionType::Or(value) => format!(
@@ -379,11 +377,9 @@ impl<T: Expression + ?Sized> ToSql for T {
                     .join(" AND ")
             ),
             ExpressionType::Gte(value) => {
-                assert!(!value.right.is_null(), "Invalid >= comparison with NULL");
                 format!("({} >= {})", value.left.to_sql(), value.right.to_sql())
             }
             ExpressionType::Lte(value) => {
-                assert!(!value.right.is_null(), "Invalid <= comparison with NULL");
                 format!("({} <= {})", value.left.to_sql(), value.right.to_sql())
             }
             ExpressionType::Join(value) => format!(

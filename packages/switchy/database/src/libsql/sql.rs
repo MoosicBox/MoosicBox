@@ -77,7 +77,6 @@ impl<T: crate::query::Expression + ?Sized> ToSql for T {
                 }
             }
             ExpressionType::Gt(value) => {
-                assert!(!value.right.is_null(), "Invalid > comparison with NULL");
                 format!("({} > {})", value.left.to_sql(), value.right.to_sql())
             }
             ExpressionType::In(value) => {
@@ -87,7 +86,6 @@ impl<T: crate::query::Expression + ?Sized> ToSql for T {
                 format!("{} NOT IN ({})", value.left.to_sql(), value.values.to_sql())
             }
             ExpressionType::Lt(value) => {
-                assert!(!value.right.is_null(), "Invalid < comparison with NULL");
                 format!("({} < {})", value.left.to_sql(), value.right.to_sql())
             }
             ExpressionType::Or(value) => format!(
@@ -109,11 +107,9 @@ impl<T: crate::query::Expression + ?Sized> ToSql for T {
                     .join(" AND ")
             ),
             ExpressionType::Gte(value) => {
-                assert!(!value.right.is_null(), "Invalid >= comparison with NULL");
                 format!("({} >= {})", value.left.to_sql(), value.right.to_sql())
             }
             ExpressionType::Lte(value) => {
-                assert!(!value.right.is_null(), "Invalid <= comparison with NULL");
                 format!("({} <= {})", value.left.to_sql(), value.right.to_sql())
             }
             ExpressionType::Join(value) => format!(
@@ -247,7 +243,7 @@ impl<T: crate::query::Expression + ?Sized> ToSql for T {
             ExpressionType::DatabaseValue(value) => match value {
                 // Render NULL inline exactly for the values `Expression::params`
                 // excludes from binding, so placeholders and bound values stay
-                // aligned. Other null-like variants are bound as NULL via `?`.
+                // aligned.
                 value if crate::query::Expression::is_null(value) => "NULL".to_string(),
                 DatabaseValue::Now => "strftime('%Y-%m-%dT%H:%M:%f', 'now')".to_string(),
                 DatabaseValue::NowPlus(interval) => {

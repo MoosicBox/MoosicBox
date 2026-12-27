@@ -159,7 +159,6 @@ impl<T: Expression + ?Sized> ToSql for T {
                 }
             }
             ExpressionType::Gt(value) => {
-                assert!(!value.right.is_null(), "Invalid > comparison with NULL");
                 format!("({} > {})", value.left.to_sql(), value.right.to_sql())
             }
             ExpressionType::In(value) => {
@@ -169,7 +168,6 @@ impl<T: Expression + ?Sized> ToSql for T {
                 format!("{} NOT IN ({})", value.left.to_sql(), value.values.to_sql())
             }
             ExpressionType::Lt(value) => {
-                assert!(!value.right.is_null(), "Invalid < comparison with NULL");
                 format!("({} < {})", value.left.to_sql(), value.right.to_sql())
             }
             ExpressionType::Or(value) => format!(
@@ -191,11 +189,9 @@ impl<T: Expression + ?Sized> ToSql for T {
                     .join(" AND ")
             ),
             ExpressionType::Gte(value) => {
-                assert!(!value.right.is_null(), "Invalid >= comparison with NULL");
                 format!("({} >= {})", value.left.to_sql(), value.right.to_sql())
             }
             ExpressionType::Lte(value) => {
-                assert!(!value.right.is_null(), "Invalid <= comparison with NULL");
                 format!("({} <= {})", value.left.to_sql(), value.right.to_sql())
             }
             ExpressionType::Join(value) => format!(
@@ -3239,24 +3235,9 @@ where
                 DatabaseValue::String(value) | DatabaseValue::StringOpt(Some(value)) => {
                     query = query.bind(value);
                 }
-                DatabaseValue::Null
-                | DatabaseValue::StringOpt(None)
-                | DatabaseValue::BoolOpt(None)
-                | DatabaseValue::Int8Opt(None)
-                | DatabaseValue::Int16Opt(None)
-                | DatabaseValue::Int32Opt(None)
-                | DatabaseValue::Int64Opt(None)
-                | DatabaseValue::UInt8Opt(None)
-                | DatabaseValue::UInt16Opt(None)
-                | DatabaseValue::UInt32Opt(None)
-                | DatabaseValue::UInt64Opt(None)
-                | DatabaseValue::Real64Opt(None)
-                | DatabaseValue::Real32Opt(None)
-                | DatabaseValue::Now => (),
-                #[cfg(feature = "decimal")]
-                DatabaseValue::DecimalOpt(None) => (),
-                #[cfg(feature = "uuid")]
-                DatabaseValue::UuidOpt(None) => (),
+                DatabaseValue::Now | DatabaseValue::NowPlus(_) => (),
+                // `to_sql` renders these as `NULL`
+                value if value.is_null() => (),
                 DatabaseValue::Bool(value) | DatabaseValue::BoolOpt(Some(value)) => {
                     query = query.bind(value);
                 }
@@ -3300,12 +3281,9 @@ where
                 DatabaseValue::Uuid(value) | DatabaseValue::UuidOpt(Some(value)) => {
                     query = query.bind(value.to_string());
                 }
-                DatabaseValue::NowPlus(_interval) => (),
                 DatabaseValue::DateTime(value) => {
                     query = query.bind(value);
                 }
-                // Remaining null-like variants are inlined as NULL by `to_sql`
-                value if value.is_null() => (),
                 value => {
                     query = bind_raw_param(query, value)
                         .map_err(|_| SqlxDatabaseError::InvalidRequest)?;

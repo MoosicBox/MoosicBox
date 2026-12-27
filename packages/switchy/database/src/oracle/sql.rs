@@ -143,19 +143,15 @@ fn to_sql<E: Expression + ?Sized>(expression: &E, cx: &mut Render) -> String {
             comparison(&left, &right, "<>", value.right.is_null())
         }
         ExpressionType::Gt(value) => {
-            assert!(!value.right.is_null(), "Invalid > comparison with NULL");
             format!("({} > {})", value.left.oracle(cx), value.right.oracle(cx))
         }
         ExpressionType::Gte(value) => {
-            assert!(!value.right.is_null(), "Invalid >= comparison with NULL");
             format!("({} >= {})", value.left.oracle(cx), value.right.oracle(cx))
         }
         ExpressionType::Lt(value) => {
-            assert!(!value.right.is_null(), "Invalid < comparison with NULL");
             format!("({} < {})", value.left.oracle(cx), value.right.oracle(cx))
         }
         ExpressionType::Lte(value) => {
-            assert!(!value.right.is_null(), "Invalid <= comparison with NULL");
             format!("({} <= {})", value.left.oracle(cx), value.right.oracle(cx))
         }
         ExpressionType::In(value) => {
