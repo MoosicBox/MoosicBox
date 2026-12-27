@@ -18,7 +18,7 @@
 
 mod alarms;
 
-pub use alarms::{Alarms, has_alarms, wake_in, without_alarms};
+pub use alarms::{Alarms, Entered, has_alarms, wake_in, without_alarms};
 
 use std::{
     cell::Cell,

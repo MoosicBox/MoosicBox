@@ -170,6 +170,8 @@ impl Handle {
     pub fn enter(&self) -> EnterGuard {
         ENTERED.with_borrow_mut(|entered| entered.push((*self.runtime).clone()));
         EnterGuard {
+            #[cfg(feature = "time")]
+            _alarms: self.runtime.enter_alarms(),
             _not_send: std::marker::PhantomData,
         }
     }
@@ -315,9 +317,24 @@ thread_local! {
     static ENTERED: RefCell<Vec<Runtime>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Wake the executor of the runtime `id` if it waits for a task (see [`Runtime::idle`]).
+#[cfg_attr(
+    not(feature = "thread-simulator"),
+    allow(unused_variables, clippy::missing_const_for_fn)
+)]
+fn notify_executor(id: u64) {
+    #[cfg(feature = "thread-simulator")]
+    if let Some(scheduler) = switchy_thread::simulator::try_scheduler() {
+        scheduler.wake_all(switchy_thread::simulator::WaitKey::Executor(id));
+    }
+}
+
 /// Makes a runtime current on this thread until dropped; see [`Handle::enter`].
 #[derive(Debug)]
 pub struct EnterGuard {
+    /// A timer polled on this thread, outside any executor, is the runtime's: it fires it.
+    #[cfg(feature = "time")]
+    _alarms: Option<switchy_time::simulator::Entered>,
     // Entered on, and left on, one thread.
     _not_send: std::marker::PhantomData<*const ()>,
 }
@@ -551,8 +568,33 @@ impl Runtime {
     fn keep_alarms(&self) {
         #[cfg(all(feature = "thread-simulator", feature = "time"))]
         if switchy_thread::simulator::try_scheduler().is_some() {
-            self.alarms.get_or_init(Arc::default);
+            self.own_alarms();
         }
+    }
+
+    /// Its alarms, kept from now on. Any thread may set one: the executor, if it waits, is woken
+    /// for one due before those it knew.
+    #[cfg(feature = "time")]
+    fn own_alarms(&self) -> &Arc<switchy_time::simulator::Alarms> {
+        self.alarms.get_or_init(|| {
+            let id = self.id;
+            Arc::new(switchy_time::simulator::Alarms::telling(move || {
+                notify_executor(id);
+            }))
+        })
+    }
+
+    /// Have its alarms, if it keeps any, serve the timers this thread polls itself: natively too,
+    /// a timer polled within an entered runtime is that runtime's. Not within a task, whose
+    /// executor serves it.
+    #[cfg(feature = "time")]
+    fn enter_alarms(&self) -> Option<switchy_time::simulator::Entered> {
+        if RUNTIME.is_set() {
+            return None;
+        }
+        self.alarms
+            .get()
+            .map(switchy_time::simulator::Alarms::enter)
     }
 
     /// When the earliest of its alarms is due.
@@ -641,13 +683,10 @@ impl Runtime {
     /// Wake this executor if it waits for a task (see [`Self::idle`]).
     #[cfg_attr(
         not(feature = "thread-simulator"),
-        allow(clippy::unused_self, clippy::missing_const_for_fn)
+        allow(clippy::missing_const_for_fn)
     )]
     fn notify(&self) {
-        #[cfg(feature = "thread-simulator")]
-        if let Some(scheduler) = switchy_thread::simulator::try_scheduler() {
-            scheduler.wake_all(switchy_thread::simulator::WaitKey::Executor(self.id));
-        }
+        notify_executor(self.id);
     }
 
     /// Run one step: queue the late wakeups due (see `faults`), then poll a ready task (or,
@@ -744,18 +783,7 @@ impl Runtime {
     fn with_alarms<R>(&self, f: impl FnOnce() -> R) -> R {
         #[cfg(feature = "time")]
         return match self.alarms.get() {
-            Some(alarms) => {
-                let before = alarms.next();
-                let output = alarms.scope(f);
-                // Another thread driving this runtime may wait for a later one.
-                if alarms
-                    .next()
-                    .is_some_and(|next| before.is_none_or(|before| next < before))
-                {
-                    self.notify();
-                }
-                output
-            }
+            Some(alarms) => alarms.scope(f),
             None => switchy_time::simulator::without_alarms(f),
         };
         #[cfg(not(feature = "time"))]
@@ -990,7 +1018,7 @@ impl Runtime {
     #[allow(clippy::must_use_candidate)] // running them is the point; the count is optional
     pub fn run_ready(&self, limit: usize) -> usize {
         #[cfg(feature = "time")]
-        self.alarms.get_or_init(Arc::default).ring();
+        self.own_alarms().ring();
         self.release_late_wakeups();
         (0..limit)
             .take_while(|_| !self.is_shut_down() && self.process_ready_task())

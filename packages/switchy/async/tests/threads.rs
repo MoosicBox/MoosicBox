@@ -1,7 +1,7 @@
 //! The simulator executor together with `switchy_thread`'s simulated threads.
 #![cfg(feature = "thread-simulator")]
 
-use std::time::Duration;
+use std::{future::Future, time::Duration};
 
 use switchy_async::simulator::runtime::Runtime;
 use switchy_thread::{
@@ -220,6 +220,51 @@ fn block_on_repolls_a_future_that_wakes_itself() {
             elapsed < Duration::from_secs(3600),
             "seed {seed}: {elapsed:?}"
         );
+    }
+}
+
+/// A thread that entered a runtime may poll a future itself: the runtime, which has nothing else
+/// to do, fires its timers when they are due, and it is polled but a few times.
+#[test]
+fn a_timer_polled_by_a_thread_that_entered_the_runtime_is_fired_by_it() {
+    struct Tell(mpsc::Sender<()>);
+    impl std::task::Wake for Tell {
+        fn wake(self: Arc<Self>) {
+            let _ = self.0.send(());
+        }
+    }
+    for seed in 0..10 {
+        let (polls, _) = run(seed, |runtime| {
+            let (tx, rx) = futures::channel::oneshot::channel::<u32>();
+            let handle = runtime.handle();
+            runtime.block_on(async move {
+                let poller = thread::spawn(move || {
+                    let _entered = handle.enter();
+                    let (woken, wake) = mpsc::channel();
+                    let waker = std::task::Waker::from(Arc::new(Tell(woken)));
+                    let start = switchy_time::instant_now();
+                    let mut sleep =
+                        std::pin::pin!(switchy_async::time::sleep(Duration::from_secs(60)));
+                    let mut polls = 1;
+                    while sleep
+                        .as_mut()
+                        .poll(&mut std::task::Context::from_waker(&waker))
+                        .is_pending()
+                    {
+                        polls += 1;
+                        assert!(polls < 100, "it polls until the time comes");
+                        wake.recv().unwrap();
+                    }
+                    let slept = switchy_time::instant_now().duration_since(start);
+                    assert!(slept >= Duration::from_secs(60), "{slept:?}");
+                    tx.send(polls).unwrap();
+                });
+                let polls = rx.await.unwrap();
+                poller.join().unwrap();
+                polls
+            })
+        });
+        assert!(polls < 10, "seed {seed}: {polls}");
     }
 }
 

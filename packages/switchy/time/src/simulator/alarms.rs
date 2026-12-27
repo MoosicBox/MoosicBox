@@ -20,13 +20,41 @@ thread_local! {
 }
 
 /// The alarms of one executor.
-#[derive(Debug, Default)]
-pub struct Alarms(Mutex<BTreeMap<Instant, Vec<Waker>>>);
+#[derive(Default)]
+pub struct Alarms {
+    wakers: Mutex<BTreeMap<Instant, Vec<Waker>>>,
+    /// Called once one is due before all others, as its executor may wait for a later one.
+    sooner: Option<Box<dyn Fn() + Send + Sync>>,
+}
+
+impl std::fmt::Debug for Alarms {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Alarms")
+            .field("next", &self.next())
+            .finish_non_exhaustive()
+    }
+}
 
 impl Alarms {
+    /// Alarms that call `sooner` whenever one is set that is due before all others: any thread
+    /// may set one, while the executor waits for a later one.
+    #[must_use]
+    pub fn telling(sooner: impl Fn() + Send + Sync + 'static) -> Self {
+        Self {
+            wakers: Mutex::default(),
+            sooner: Some(Box::new(sooner)),
+        }
+    }
+
     /// Run `f`, whose [`wake_in`]s these alarms keep.
     pub fn scope<R>(self: &Arc<Self>, f: impl FnOnce() -> R) -> R {
         within(Some(Arc::clone(self)), f)
+    }
+
+    /// Have these alarms keep the [`wake_in`]s of this thread until the guard is dropped.
+    #[must_use]
+    pub fn enter(self: &Arc<Self>) -> Entered {
+        Entered::new(Some(Arc::clone(self)))
     }
 
     /// Wake every waker whose time has come, earliest first.
@@ -34,7 +62,7 @@ impl Alarms {
         let now = super::instant_now();
         loop {
             let due = {
-                let mut alarms = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut alarms = self.wakers.lock().unwrap_or_else(PoisonError::into_inner);
                 match alarms.first_entry() {
                     Some(first) if *first.key() <= now => first.remove(),
                     _ => return,
@@ -47,35 +75,57 @@ impl Alarms {
     /// When the earliest waker is due.
     #[must_use]
     pub fn next(&self) -> Option<Instant> {
-        let alarms = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let alarms = self.wakers.lock().unwrap_or_else(PoisonError::into_inner);
         alarms.first_key_value().map(|(at, _)| *at)
     }
 
     /// Forget every waker.
     pub fn clear(&self) {
         // Dropped once unlocked: a waker may hold the last of a task.
-        let forgotten = std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner));
+        let forgotten =
+            std::mem::take(&mut *self.wakers.lock().unwrap_or_else(PoisonError::into_inner));
         drop(forgotten);
     }
 
     fn set(&self, at: Instant, waker: &Waker) {
-        let mut alarms = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut alarms = self.wakers.lock().unwrap_or_else(PoisonError::into_inner);
+        let sooner = alarms.first_key_value().is_none_or(|(next, _)| at < *next);
         let wakers = alarms.entry(at).or_default();
         if !wakers.iter().any(|held| held.will_wake(waker)) {
             wakers.push(waker.clone());
         }
         drop(alarms);
+        if sooner && let Some(tell) = &self.sooner {
+            tell();
+        }
+    }
+}
+
+/// Alarms in use on this thread until dropped; see [`Alarms::enter`].
+#[derive(Debug)]
+pub struct Entered {
+    outer: Option<Arc<Alarms>>,
+    // Entered on, and left on, one thread.
+    _not_send: std::marker::PhantomData<*const ()>,
+}
+
+impl Entered {
+    fn new(alarms: Option<Arc<Alarms>>) -> Self {
+        Self {
+            outer: CURRENT.replace(alarms),
+            _not_send: std::marker::PhantomData,
+        }
+    }
+}
+
+impl Drop for Entered {
+    fn drop(&mut self) {
+        drop(CURRENT.replace(self.outer.take()));
     }
 }
 
 fn within<R>(alarms: Option<Arc<Alarms>>, f: impl FnOnce() -> R) -> R {
-    struct Restore(Option<Arc<Alarms>>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            drop(CURRENT.replace(self.0.take()));
-        }
-    }
-    let _restore = Restore(CURRENT.replace(alarms));
+    let _entered = Entered::new(alarms);
     f()
 }
 
