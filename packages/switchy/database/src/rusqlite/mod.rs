@@ -294,12 +294,11 @@ impl RusqliteDatabase {
                 .ok_or(DatabaseError::Busy)?;
             connections.available.remove(index)
         };
-        let transaction = RusqliteTransaction {
+        let mut transaction = RusqliteTransaction::new(connection.clone());
+        transaction.lease = Some(Arc::new(ConnectionLease {
             connection,
-            committed: AtomicBool::new(false),
-            rolled_back: AtomicBool::new(false),
-            pool: Some(Arc::clone(&self.connections)),
-        };
+            pool: Arc::clone(&self.connections),
+        }));
         let begin = match mode {
             TransactionMode::Deferred => "BEGIN DEFERRED",
             TransactionMode::Immediate => "BEGIN IMMEDIATE",
@@ -318,30 +317,43 @@ impl RusqliteDatabase {
 /// `SQLite` database transaction using `rusqlite`
 ///
 /// Represents an active transaction on a `SQLite` connection. Provides ACID guarantees
-/// for a series of database operations. Must be explicitly committed or rolled back.
+/// for a series of database operations. A transaction that is dropped without a commit or a
+/// rollback is rolled back.
 #[allow(clippy::module_name_repetitions)]
 #[derive(Debug)]
 pub struct RusqliteTransaction {
     connection: Arc<Mutex<Connection>>,
     committed: AtomicBool,
     rolled_back: AtomicBool,
-    pool: Option<ConnectionPool>,
+    lease: Option<Arc<ConnectionLease>>,
 }
 
 impl Drop for RusqliteTransaction {
     fn drop(&mut self) {
-        let Ok(connection) = self.connection.try_lock() else {
-            return;
-        };
-        if !connection.is_autocommit() && connection.execute_batch("ROLLBACK").is_err() {
-            return;
+        if let Ok(connection) = self.connection.try_lock()
+            && !connection.is_autocommit()
+            && let Err(e) = connection.execute_batch("ROLLBACK")
+        {
+            log::error!("Failed to roll back a dropped transaction: {e}");
         }
-        drop(connection);
-        if Arc::strong_count(&self.connection) != 1 {
-            return;
-        }
-        if let Some(pool) = &self.pool
-            && let Ok(mut connections) = pool.lock()
+    }
+}
+
+/// A connection that a transaction and its savepoints took out of the pool. The last of them
+/// gives it back, unless the transaction is still open.
+#[derive(Debug)]
+struct ConnectionLease {
+    connection: Arc<Mutex<Connection>>,
+    pool: ConnectionPool,
+}
+
+impl Drop for ConnectionLease {
+    fn drop(&mut self) {
+        if self
+            .connection
+            .try_lock()
+            .is_ok_and(|connection| connection.is_autocommit())
+            && let Ok(mut connections) = self.pool.lock()
             && !connections.closed
         {
             connections.available.push(Arc::clone(&self.connection));
@@ -357,7 +369,7 @@ impl RusqliteTransaction {
             connection,
             committed: AtomicBool::new(false),
             rolled_back: AtomicBool::new(false),
-            pool: None,
+            lease: None,
         }
     }
 }
@@ -2140,7 +2152,7 @@ impl Database for RusqliteTransaction {
 
 struct RusqliteSavepoint {
     // Keep close fenced while a savepoint can still reference the leased connection.
-    _pool: Option<ConnectionPool>,
+    _lease: Option<Arc<ConnectionLease>>,
     name: String,
     connection: Arc<Mutex<Connection>>,
     released: AtomicBool,
@@ -2253,7 +2265,7 @@ impl DatabaseTransaction for RusqliteTransaction {
             .map_err(RusqliteDatabaseError::Rusqlite)?;
 
         Ok(Box::new(RusqliteSavepoint {
-            _pool: self.pool.clone(),
+            _lease: self.lease.clone(),
             name: name.to_string(),
             connection: Arc::clone(&self.connection),
             released: AtomicBool::new(false),
