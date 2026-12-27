@@ -14,6 +14,8 @@ use std::{
     time::Instant,
 };
 
+use switchy_thread::sync::Mutex;
+
 use super::{
     ChildExit, Kernel, Origin, ProcessState, Signal, SpawnCommand, State, Stream, Wait, kernel,
     lock,
@@ -23,19 +25,22 @@ use super::{
 pub const GROUP: u32 = 1;
 
 /// What one of a new process's standard streams is connected to.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) enum Source {
     /// A new pipe, whose other end the program under test gets.
     Pipe,
     /// Something that exists already.
     Stream(Stream),
+    /// What the program under test opened.
+    Sink(Sink),
 }
 
 /// What one of a new process's standard streams is connected to.
 #[derive(Debug, Default)]
 pub enum Stdio {
-    /// The program under test's own stream: reading it ends at once, and what is written to it
-    /// is kept (see [`inherited_output`]).
+    /// The stream of the program that starts it: a whole simulated program's own
+    /// ([`super::Process::run_program`]). That of the program under test ends at once, and what
+    /// is written to it is kept (see [`inherited_output`]).
     #[default]
     Inherit,
     /// The null device.
@@ -46,16 +51,39 @@ pub enum Stdio {
     Read(PipeRead),
     /// The writing end of a pipe, usually another process's input.
     Write(PipeWrite),
+    /// What the program under test opened, such as a file: reading it ends at once, and it
+    /// stays open until the run ends.
+    Sink(Sink),
+}
+
+/// Where a process's output goes that is neither a pipe nor a terminal.
+#[derive(Clone)]
+pub struct Sink(pub(super) Arc<Mutex<Box<dyn io::Write + Send>>>);
+
+impl std::fmt::Debug for Sink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Sink").finish_non_exhaustive()
+    }
+}
+
+impl Sink {
+    /// Output that goes to `output`.
+    #[must_use]
+    pub fn new(output: impl io::Write + Send + 'static) -> Self {
+        Self(Arc::new(Mutex::new(Box::new(output))))
+    }
 }
 
 impl Stdio {
-    const fn source(&self) -> Source {
+    /// `own` is the stream of the program that starts the process.
+    fn source(&self, own: Stream) -> Source {
         match self {
-            Self::Inherit => Source::Stream(Stream::Host),
+            Self::Inherit => Source::Stream(own),
             Self::Null => Source::Stream(Stream::Null),
             Self::Piped => Source::Pipe,
             Self::Read(pipe) => Source::Stream(Stream::PipeRead(pipe.pipe)),
             Self::Write(pipe) => Source::Stream(Stream::PipeWrite(pipe.pipe)),
+            Self::Sink(sink) => Source::Sink(sink.clone()),
         }
     }
 }
@@ -83,13 +111,19 @@ pub struct Options {
 /// * [`io::ErrorKind::WouldBlock`] under [`Faults::spawn`](super::Faults::spawn)
 pub fn spawn(command: &SpawnCommand, options: &Options) -> io::Result<HostChild> {
     let kernel = kernel();
+    let own = Own::current().map_or([Stream::Host; 3], |own| {
+        lock(&kernel.state)
+            .processes
+            .get(&own.pid)
+            .map_or([Stream::Null; 3], |process| process.streams)
+    });
     let (pid, pipes) = kernel.spawn(
         command,
         Origin::Host {
             streams: [
-                options.stdin.source(),
-                options.stdout.source(),
-                options.stderr.source(),
+                options.stdin.source(own[0]),
+                options.stdout.source(own[1]),
+                options.stderr.source(own[2]),
             ],
             group: options.group,
         },
@@ -392,5 +426,60 @@ impl Kernel {
         } else {
             length
         }
+    }
+}
+
+/// The process a whole program runs as ([`super::Process::run_program`]), for the program itself.
+pub(super) struct Own {
+    pub(super) kernel: Arc<Kernel>,
+    pub(super) pid: u32,
+    pub(super) ended: Arc<super::Ended>,
+}
+
+impl Own {
+    /// That of the current thread, if it belongs to one.
+    fn current() -> Option<Arc<Self>> {
+        switchy_simulation::process::current()?;
+        Some(switchy_simulation::process::state_with(|| {
+            unreachable!("made before the program's main thread starts")
+        }))
+    }
+
+    /// Wait to be ended with the process.
+    fn over(&self) -> ! {
+        loop {
+            self.kernel.wait_for(None, |_| Wait::<()>::Again);
+        }
+    }
+}
+
+/// Read the standard input of the whole program the current thread belongs to, or `None` if it
+/// belongs to none. 0 is the end.
+#[must_use]
+pub fn read_input(buffer: &mut [u8]) -> Option<usize> {
+    let own = Own::current()?;
+    let read = own.kernel.read_input(own.pid, buffer);
+    Some(read.unwrap_or_else(|_| own.over()))
+}
+
+/// Write all of `bytes` to the standard output (`fd` 1) or error (`fd` 2) of the whole program
+/// the current thread belongs to, or `None` if it belongs to none.
+///
+/// # Errors
+///
+/// * As [`super::Process::write_fd`]
+#[must_use]
+pub fn write_output(fd: usize, bytes: &[u8]) -> Option<io::Result<()>> {
+    let own = Own::current()?;
+    let written = own.kernel.write_output(own.pid, fd, bytes);
+    Some(written.unwrap_or_else(|_| own.over()))
+}
+
+/// End the whole program the current thread belongs to with exit code `code`, as
+/// `std::process::exit`. Returns if it belongs to none.
+pub fn exit(code: i32) {
+    if let Some(own) = Own::current() {
+        own.ended.set(&own.kernel, Ok(code));
+        own.over();
     }
 }

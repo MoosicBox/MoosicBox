@@ -178,7 +178,7 @@ impl Inode {
             Node::File(_) => FileKind::File,
             Node::Dir(_) => FileKind::Dir,
             Node::Symlink(_) => FileKind::Symlink,
-            Node::Socket(_) => FileKind::Other,
+            Node::Socket(_) => FileKind::Socket,
         }
     }
 

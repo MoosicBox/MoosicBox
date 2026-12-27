@@ -22,6 +22,7 @@ switchy_async = { workspace = true, optional = true, features = [
     "rt-multi-thread",
     "sync",
 ] }
+switchy_process = { workspace = true, optional = true }
 switchy_simulation = { workspace = true, optional = true }
 switchy_thread = { workspace = true, optional = true }
 switchy_time = { workspace = true, optional = true }
@@ -63,6 +64,7 @@ default = ["async", "simulator", "std", "sync", "tokio"]
 
 fail-on-warnings = [
     "switchy_async?/fail-on-warnings",
+    "switchy_process?/fail-on-warnings",
     "switchy_random?/fail-on-warnings",
     "switchy_simulation?/fail-on-warnings",
     "switchy_thread?/fail-on-warnings",
@@ -76,6 +78,7 @@ simulator = [
     "dep:switchy_thread",
     "dep:switchy_time",
     "switchy_async?/simulator",
+    "switchy_process?/simulator",
     "switchy_random?/simulator",
     "switchy_thread/simulator",
     "switchy_time/simulator",
@@ -106,4 +109,6 @@ tokio = [
 ]
 
 async = ["dep:switchy_async", "switchy_async/io"]
+# Files as the standard streams of `switchy_process`'s children.
+process = ["dep:switchy_process"]
 sync  = ["switchy_async?/sync"]

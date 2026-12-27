@@ -24,6 +24,7 @@ switchy_simulation = { workspace = true, optional = true }
 [dev-dependencies]
 pretty_assertions = { workspace = true }
 switchy_env       = { workspace = true }
+switchy_fs        = { workspace = true, features = ["process", "std", "sync"] }
 switchy_pty       = { workspace = true, features = ["native"] }
 switchy_simulation = { workspace = true }
 switchy_thread    = { workspace = true, features = ["std"] }

@@ -297,3 +297,45 @@ fn whole_programs_share_nothing_and_end_with_their_threads() {
         }
     }
 }
+
+/// Its standard streams are its own, and its exit ends it wherever it is called.
+#[test]
+fn a_whole_program_reads_prints_and_exits() {
+    use std::io::{Read as _, Write as _};
+
+    fn main_of_a_program() -> i32 {
+        let mut line = String::new();
+        switchy_process::stdin().read_to_string(&mut line).unwrap();
+        switchy_process::println!("heard {line}");
+        switchy_process::eprint!("{}", "and complained");
+        let child = Command::new("echo").arg("as its child").status();
+        assert!(child.unwrap().success());
+        switchy_thread::thread::spawn(|| switchy_process::exit(3));
+        loop {
+            switchy_thread::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    }
+
+    for personality in [Personality::Linux, Personality::MacOs, Personality::Windows] {
+        for seed in 0..5 {
+            run(seed, config(personality, quiet()), || {
+                register_program("whole", |process| {
+                    switchy_process::simulator::run_program(process, main_of_a_program)
+                });
+                let mut child = Command::new("whole")
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                let mut stdin = child.stdin.take().unwrap();
+                stdin.write_all(b"this").unwrap();
+                drop(stdin);
+                let output = child.wait_with_output().unwrap();
+                assert_eq!(output.status.code(), Some(3));
+                assert_eq!(output.stdout, b"heard this\nas its child\n");
+                assert_eq!(output.stderr, b"and complained");
+            });
+        }
+    }
+}

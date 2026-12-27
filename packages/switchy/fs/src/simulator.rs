@@ -506,7 +506,7 @@ fn with_vfs<T>(
     work(&mut vfs).map_err(Into::into)
 }
 
-/// Create the entry of a bound local socket at `path`: a [`FileKind::Other`](crate::FileKind::Other) entry holding
+/// Create the entry of a bound local socket at `path`: a [`FileKind::Socket`](crate::FileKind::Socket) entry holding
 /// `id`, which [`socket_at`] finds. It has every permission but the umask's.
 ///
 /// For the simulator of local sockets (`switchy_local_socket`), which owns what listens and
@@ -915,6 +915,14 @@ pub mod sync {
                 .field("path", &self.path)
                 .field("handle", &self.handle)
                 .finish()
+        }
+    }
+
+    /// A child's standard stream may be a file.
+    #[cfg(feature = "process")]
+    impl From<File> for switchy_process::simulator::Stdio {
+        fn from(file: File) -> Self {
+            switchy_process::simulator::host::Sink::new(file).into()
         }
     }
 

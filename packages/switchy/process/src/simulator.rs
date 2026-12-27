@@ -134,6 +134,12 @@ impl From<PipeWrite> for Stdio {
     }
 }
 
+impl From<host::Sink> for Stdio {
+    fn from(sink: host::Sink) -> Self {
+        Self(host::Stdio::Sink(sink))
+    }
+}
+
 /// Which streams a command that says nothing about them gets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Defaults {

@@ -192,6 +192,13 @@ pub mod sync {
         }
     }
 
+    /// A child's standard stream may be a file.
+    impl From<File> for std::process::Stdio {
+        fn from(file: File) -> Self {
+            file.0.into()
+        }
+    }
+
     impl std::io::Read for File {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
             self.0.read(buf)
@@ -711,6 +718,7 @@ pub mod sync {
                 FileType::RegularFile => FileKind::File,
                 FileType::Directory => FileKind::Dir,
                 FileType::Symlink => FileKind::Symlink,
+                FileType::Socket => FileKind::Socket,
                 _ => FileKind::Other,
             };
             Metadata {
@@ -750,6 +758,7 @@ pub mod sync {
                 FileType::RegularFile => FileKind::File,
                 FileType::Directory => FileKind::Dir,
                 FileType::Symlink => FileKind::Symlink,
+                FileType::Socket => FileKind::Socket,
                 _ => FileKind::Other,
             }
         }

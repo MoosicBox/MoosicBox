@@ -14,7 +14,9 @@ pub enum FileKind {
     Dir,
     /// A symbolic link (only reported when the link itself is inspected).
     Symlink,
-    /// Any other kind of entry (FIFO, socket, device, ...).
+    /// The entry of a bound local (Unix domain) socket.
+    Socket,
+    /// Any other kind of entry (FIFO, device, ...).
     Other,
 }
 
@@ -28,10 +30,22 @@ impl FileKind {
             Self::Dir
         } else if file_type.is_file() {
             Self::File
+        } else if is_socket(file_type) {
+            Self::Socket
         } else {
             Self::Other
         }
     }
+}
+
+#[cfg(unix)]
+fn is_socket(file_type: std::fs::FileType) -> bool {
+    std::os::unix::fs::FileTypeExt::is_socket(&file_type)
+}
+
+#[cfg(not(unix))]
+const fn is_socket(_file_type: std::fs::FileType) -> bool {
+    false
 }
 
 /// A stable identity for an inode: two paths or handles with equal identities refer to
@@ -183,6 +197,12 @@ impl Metadata {
     #[must_use]
     pub const fn is_symlink(&self) -> bool {
         matches!(self.kind, FileKind::Symlink)
+    }
+
+    /// Whether the entry is that of a bound local socket.
+    #[must_use]
+    pub const fn is_socket(&self) -> bool {
+        matches!(self.kind, FileKind::Socket)
     }
 
     /// The permission bits of the entry (`0o7777` mask).

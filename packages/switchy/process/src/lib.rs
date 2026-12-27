@@ -8,6 +8,14 @@
 
 #[cfg(feature = "simulator")]
 pub mod simulator;
+mod streams;
+
+#[cfg(feature = "simulator")]
+#[doc(hidden)]
+pub use streams::print_to;
+pub use streams::{Stderr, Stdin, Stdout, stderr, stdin, stdout};
+#[cfg(not(feature = "simulator"))]
+pub use streams::{eprint, eprintln, print, println};
 
 #[cfg(feature = "simulator")]
 pub use simulator::{
@@ -27,6 +35,14 @@ pub fn id() -> u32 {
         return process.id();
     }
     std::process::id()
+}
+
+/// End this process with exit code `code` (see [`std::process::exit`]); in simulation, the
+/// simulated process the current thread belongs to, if it is one's.
+pub fn exit(code: i32) -> ! {
+    #[cfg(feature = "simulator")]
+    simulator::host::exit(code);
+    std::process::exit(code)
 }
 
 /// What only Unix processes have, as `std::os::unix::process`. In simulation it exists on every

@@ -329,3 +329,20 @@ fn a_process_group_of_its_own_can_be_signalled() {
         assert_eq!(child.wait().unwrap().signal(), Some(15));
     });
 }
+
+/// As starting a daemon keeps what it says about failing to start.
+#[test]
+fn a_childs_output_can_go_to_a_file() {
+    everywhere(|| {
+        let directory = switchy_fs::tempdir().unwrap();
+        let path = directory.path().join("said");
+        let file = switchy_fs::sync::File::create(&path).unwrap();
+        let status = command("echo kept", "echo kept", &["echo", "kept"])
+            .stdout(Stdio::from(file))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let said = switchy_fs::sync::read(&path).unwrap();
+        assert_eq!(text(&said).trim_end(), "kept");
+    });
+}

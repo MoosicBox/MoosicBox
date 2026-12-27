@@ -30,8 +30,11 @@ assert_eq!(output.stdout, b"hello\n");
   one has exit code 1.
 - **Zombies**: as with `std`, a child that is dropped without being waited for keeps its process
   id until the run ends, except on Windows.
-- **Inherited streams** end at once when read. What is written to them is kept, for
-  `switchy_pty::simulator::host::inherited_output`.
+- **Inherited streams** are the parent's own, if it is a whole simulated program
+  (`simulator::run_program`). Those of the program under test end at once when read, and what
+  is written to them is kept, for `switchy_pty::simulator::host::inherited_output`.
+- **This program's own streams** (`stdin`, `stdout`, `stderr`, `println!` and its kin) and
+  `exit` are those of the whole simulated program that uses them.
 - **Faults** are the kernel's (`switchy_pty::simulator::Faults`): failed spawns, short
   transfers, processes killed from outside and signals that arrive late.
 

@@ -20906,6 +20906,7 @@ dependencies = [
  "rustix 1.1.5",
  "scoped-tls",
  "switchy_async",
+ "switchy_process",
  "switchy_random",
  "switchy_simulation",
  "switchy_thread",
@@ -21072,6 +21073,7 @@ version = "0.6.0"
 dependencies = [
  "pretty_assertions",
  "switchy_env",
+ "switchy_fs 0.6.0",
  "switchy_pty",
  "switchy_simulation",
  "switchy_thread",

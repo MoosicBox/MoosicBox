@@ -227,6 +227,11 @@ impl SpawnedPipes {
         let [stdin, stdout, stderr] = sources;
         let mut connect = |source, slot: &mut Option<u64>, input: bool| match source {
             host::Source::Stream(stream) => stream,
+            host::Source::Sink(sink) => {
+                let id = Kernel::new_id(state);
+                state.sinks.insert(id, sink);
+                Stream::Sink(id)
+            }
             host::Source::Pipe => {
                 let pipe = Kernel::new_pipe(state);
                 *slot = Some(pipe);
@@ -313,6 +318,8 @@ enum Stream {
     /// once, and what is written is kept ([`host::inherited_output`]).
     Host,
     Null,
+    /// What the program under test opened ([`State::sinks`]).
+    Sink(u64),
 }
 
 /// What a terminal's reader gets next.
@@ -487,7 +494,7 @@ impl Terminal {
 }
 
 /// Who starts a process, and so where it goes.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum Origin {
     /// The program under test, on this terminal.
     Terminal(u64),
@@ -566,6 +573,8 @@ struct State {
     processes: BTreeMap<u32, Proc>,
     terminals: BTreeMap<u64, Terminal>,
     pipes: BTreeMap<u64, Pipe>,
+    /// What the program under test opened for its children's output.
+    sinks: BTreeMap<u64, host::Sink>,
     next_id: u64,
     programs: BTreeMap<String, Program>,
     io: BTreeMap<u32, ProcessIo>,
@@ -1038,6 +1047,7 @@ impl Kernel {
                 processes: BTreeMap::new(),
                 terminals: BTreeMap::new(),
                 pipes: BTreeMap::new(),
+                sinks: BTreeMap::new(),
                 next_id: 1,
                 programs: BTreeMap::new(),
                 io: BTreeMap::new(),
@@ -1260,6 +1270,159 @@ impl Kernel {
         }
     }
 
+    /// Read what process `pid` has as standard input, or the signal that ended it.
+    fn read_input(&self, pid: u32, buffer: &mut [u8]) -> Result<usize, Signal> {
+        self.switch();
+        let stream = lock(&self.state).processes[&pid].streams[0];
+        self.wait_for(None, |state| {
+            if let Some(signal) = state.processes.get(&pid).and_then(|p| p.fatal) {
+                return Wait::Done(Err(signal));
+            }
+            match stream {
+                Stream::Host | Stream::Null | Stream::PipeWrite(_) | Stream::Sink(_) => {
+                    Wait::Done(Ok(0))
+                }
+                Stream::Terminal(t) => {
+                    let Some(t) = state.terminals.get_mut(&t) else {
+                        return Wait::Done(Ok(0));
+                    };
+                    let mut read = 0;
+                    loop {
+                        match t.input.front().copied() {
+                            Some(Typed::Byte(byte)) if read < buffer.len() => {
+                                buffer[read] = byte;
+                                t.input.pop_front();
+                                read += 1;
+                            }
+                            // A canonical read returns one line at most.
+                            Some(Typed::LineEnd) => {
+                                t.input.pop_front();
+                                if read > 0 {
+                                    break;
+                                }
+                            }
+                            Some(Typed::Eof) if read == 0 => {
+                                t.input.pop_front();
+                                return Wait::Done(Ok(0));
+                            }
+                            _ => break,
+                        }
+                    }
+                    if read > 0 {
+                        Wait::Done(Ok(read))
+                    } else if t.master_gone() {
+                        Wait::Done(Ok(0))
+                    } else {
+                        Wait::Again
+                    }
+                }
+                Stream::PipeRead(p) => {
+                    let Some(p) = state.pipes.get_mut(&p) else {
+                        return Wait::Done(Ok(0));
+                    };
+                    let mut read = 0;
+                    while read < buffer.len()
+                        && let Some(byte) = p.buffer.pop_front()
+                    {
+                        buffer[read] = byte;
+                        read += 1;
+                    }
+                    if read > 0 || p.writers == 0 {
+                        Wait::Done(Ok(read))
+                    } else {
+                        Wait::Again
+                    }
+                }
+            }
+        })
+        .unwrap_or_else(|| unreachable!("reads without a deadline do not time out"))
+    }
+
+    /// Write all of `bytes` to what process `pid` has as standard output (`fd` 1) or error
+    /// (`fd` 2), unless a signal ended it.
+    fn write_output(&self, pid: u32, fd: usize, bytes: &[u8]) -> Result<io::Result<()>, Signal> {
+        self.switch();
+        let stream = lock(&self.state).processes[&pid].streams[fd.clamp(1, 2)];
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            let mut sink = None;
+            let written = self.wait_for(None, |state| {
+                if let Some(signal) = state.processes.get(&pid).and_then(|p| p.fatal) {
+                    return Wait::Done(Err(Ok(signal)));
+                }
+                match stream {
+                    Stream::Host => {
+                        state.inherited.extend(rest);
+                        Wait::Done(Ok(rest.len()))
+                    }
+                    Stream::Null | Stream::PipeRead(_) => Wait::Done(Ok(rest.len())),
+                    Stream::Sink(id) => {
+                        sink = state.sinks.get(&id).cloned();
+                        Wait::Done(Ok(rest.len()))
+                    }
+                    Stream::Terminal(t) => {
+                        let Some(t) = state.terminals.get_mut(&t) else {
+                            return Wait::Done(Err(Err(io::ErrorKind::BrokenPipe)));
+                        };
+                        if t.master_gone() {
+                            return Wait::Done(Err(Err(io::ErrorKind::BrokenPipe)));
+                        }
+                        // A pseudo-console holds output until its cursor query is answered.
+                        if t.awaiting_report {
+                            return Wait::Again;
+                        }
+                        let mut written = 0;
+                        for &byte in rest {
+                            let translated: &[u8] = if byte == b'\n' { b"\r\n" } else { &[byte] };
+                            if t.output.len() + translated.len() > t.capacity {
+                                break;
+                            }
+                            t.emit(translated);
+                            t.written.extend(translated);
+                            written += 1;
+                        }
+                        if written > 0 {
+                            Wait::Done(Ok(written))
+                        } else {
+                            Wait::Again
+                        }
+                    }
+                    Stream::PipeWrite(p) => {
+                        let Some(p) = state.pipes.get_mut(&p) else {
+                            return Wait::Done(Err(Err(io::ErrorKind::BrokenPipe)));
+                        };
+                        if p.readers == 0 {
+                            return Wait::Done(Err(Err(io::ErrorKind::BrokenPipe)));
+                        }
+                        let room = p.capacity.saturating_sub(p.buffer.len()).min(rest.len());
+                        if room == 0 {
+                            return Wait::Again;
+                        }
+                        p.buffer.extend(&rest[..room]);
+                        p.written.extend(&rest[..room]);
+                        Wait::Done(Ok(room))
+                    }
+                }
+            });
+            match written {
+                Some(Ok(written)) => {
+                    // Without the kernel's lock: it may wait for other threads.
+                    if let Some(sink) = sink {
+                        let mut sink = sink.0.lock().unwrap_or_else(PoisonError::into_inner);
+                        if let Err(error) = sink.write_all(&rest[..written]) {
+                            return Ok(Err(error));
+                        }
+                    }
+                    rest = &rest[written..];
+                }
+                Some(Err(Ok(signal))) => return Err(signal),
+                Some(Err(Err(kind))) => return Ok(Err(io::Error::from(kind))),
+                None => unreachable!("writes without a deadline do not time out"),
+            }
+        }
+        Ok(Ok(()))
+    }
+
     fn snapshot(&self) -> KernelSnapshot {
         let state = lock(&self.state);
         let snapshot = KernelSnapshot {
@@ -1356,7 +1519,7 @@ impl Kernel {
                     p.writers += 1;
                 }
             }
-            Stream::Host | Stream::Null => {}
+            Stream::Host | Stream::Null | Stream::Sink(_) => {}
         }
     }
 
@@ -1388,7 +1551,7 @@ impl Kernel {
                     p.writers = p.writers.saturating_sub(1);
                 }
             }
-            Stream::Host | Stream::Null => {}
+            Stream::Host | Stream::Null | Stream::Sink(_) => {}
         }
     }
 
@@ -1814,6 +1977,10 @@ impl Kernel {
             Origin::Process { pid, .. } => state.processes[&pid].session_serial,
             Origin::Terminal(_) | Origin::Host { .. } => serial,
         };
+        let terminal = match origin {
+            Origin::Terminal(t) => state.terminals.get(&t).map(|t| t.name.clone()),
+            Origin::Host { .. } | Origin::Process { .. } => None,
+        };
         let mut pipes = SpawnedPipes::default();
         let (group, session, streams, controlling, inherited) = match origin {
             Origin::Process {
@@ -1885,10 +2052,6 @@ impl Kernel {
             Self::hold(&mut state, Stream::PipeRead(pipe));
         }
         if parent.is_none() {
-            let terminal = match origin {
-                Origin::Terminal(t) => state.terminals.get(&t).map(|t| t.name.clone()),
-                Origin::Host { .. } | Origin::Process { .. } => None,
-            };
             let io = ProcessIo {
                 terminal,
                 stdout_pipe: pipes.stdout,
@@ -2089,79 +2252,20 @@ impl Process {
         lock(&self.kernel.state).processes[&self.pid].streams
     }
 
+    /// Unwind: `signal` ended the process.
+    fn end(signal: Signal) -> ! {
+        std::panic::resume_unwind(Box::new(Ending::Signal(signal)))
+    }
+
     /// Read standard input, waiting for something to read. `Ok(0)` is end of input.
     ///
     /// # Errors
     ///
     /// * [`io::Error`] if standard input fails
     pub fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.kernel.switch();
-        let stream = self.streams()[0];
-        let pid = self.pid;
-        let read = self.kernel.wait_for(None, |state| {
-            if let Some(signal) = state.processes.get(&pid).and_then(|p| p.fatal) {
-                return Wait::Done(Err(signal));
-            }
-            match stream {
-                Stream::Host | Stream::Null | Stream::PipeWrite(_) => Wait::Done(Ok(0)),
-                Stream::Terminal(t) => {
-                    let Some(t) = state.terminals.get_mut(&t) else {
-                        return Wait::Done(Ok(0));
-                    };
-                    let mut read = 0;
-                    loop {
-                        match t.input.front().copied() {
-                            Some(Typed::Byte(byte)) if read < buffer.len() => {
-                                buffer[read] = byte;
-                                t.input.pop_front();
-                                read += 1;
-                            }
-                            // A canonical read returns one line at most.
-                            Some(Typed::LineEnd) => {
-                                t.input.pop_front();
-                                if read > 0 {
-                                    break;
-                                }
-                            }
-                            Some(Typed::Eof) if read == 0 => {
-                                t.input.pop_front();
-                                return Wait::Done(Ok(0));
-                            }
-                            _ => break,
-                        }
-                    }
-                    if read > 0 {
-                        Wait::Done(Ok(read))
-                    } else if t.master_gone() {
-                        Wait::Done(Ok(0))
-                    } else {
-                        Wait::Again
-                    }
-                }
-                Stream::PipeRead(p) => {
-                    let Some(p) = state.pipes.get_mut(&p) else {
-                        return Wait::Done(Ok(0));
-                    };
-                    let mut read = 0;
-                    while read < buffer.len()
-                        && let Some(byte) = p.buffer.pop_front()
-                    {
-                        buffer[read] = byte;
-                        read += 1;
-                    }
-                    if read > 0 || p.writers == 0 {
-                        Wait::Done(Ok(read))
-                    } else {
-                        Wait::Again
-                    }
-                }
-            }
-        });
-        match read {
-            Some(Ok(read)) => Ok(read),
-            Some(Err(signal)) => std::panic::resume_unwind(Box::new(Ending::Signal(signal))),
-            None => unreachable!("reads without a deadline do not time out"),
-        }
+        self.kernel
+            .read_input(self.pid, buffer)
+            .map_or_else(|signal| Self::end(signal), Ok)
     }
 
     /// Write all of `bytes` to standard output (`fd` 1) or error (`fd` 2), waiting while the
@@ -2172,75 +2276,9 @@ impl Process {
     /// * [`io::ErrorKind::BrokenPipe`] when nothing reads the stream any more (a hung-up
     ///   terminal, or a pipe whose reader is gone)
     pub fn write_fd(&mut self, fd: usize, bytes: &[u8]) -> io::Result<()> {
-        self.kernel.switch();
-        let stream = self.streams()[fd.clamp(1, 2)];
-        let pid = self.pid;
-        let mut rest = bytes;
-        while !rest.is_empty() {
-            let written = self.kernel.wait_for(None, |state| {
-                if let Some(signal) = state.processes.get(&pid).and_then(|p| p.fatal) {
-                    return Wait::Done(Err(Ok(signal)));
-                }
-                match stream {
-                    Stream::Host => {
-                        state.inherited.extend(rest);
-                        Wait::Done(Ok(rest.len()))
-                    }
-                    Stream::Null | Stream::PipeRead(_) => Wait::Done(Ok(rest.len())),
-                    Stream::Terminal(t) => {
-                        let Some(t) = state.terminals.get_mut(&t) else {
-                            return Wait::Done(Err(Err(io::ErrorKind::BrokenPipe)));
-                        };
-                        if t.master_gone() {
-                            return Wait::Done(Err(Err(io::ErrorKind::BrokenPipe)));
-                        }
-                        // A pseudo-console holds output until its cursor query is answered.
-                        if t.awaiting_report {
-                            return Wait::Again;
-                        }
-                        let mut written = 0;
-                        for &byte in rest {
-                            let translated: &[u8] = if byte == b'\n' { b"\r\n" } else { &[byte] };
-                            if t.output.len() + translated.len() > t.capacity {
-                                break;
-                            }
-                            t.emit(translated);
-                            t.written.extend(translated);
-                            written += 1;
-                        }
-                        if written > 0 {
-                            Wait::Done(Ok(written))
-                        } else {
-                            Wait::Again
-                        }
-                    }
-                    Stream::PipeWrite(p) => {
-                        let Some(p) = state.pipes.get_mut(&p) else {
-                            return Wait::Done(Err(Err(io::ErrorKind::BrokenPipe)));
-                        };
-                        if p.readers == 0 {
-                            return Wait::Done(Err(Err(io::ErrorKind::BrokenPipe)));
-                        }
-                        let room = p.capacity.saturating_sub(p.buffer.len()).min(rest.len());
-                        if room == 0 {
-                            return Wait::Again;
-                        }
-                        p.buffer.extend(&rest[..room]);
-                        p.written.extend(&rest[..room]);
-                        Wait::Done(Ok(room))
-                    }
-                }
-            });
-            match written {
-                Some(Ok(written)) => rest = &rest[written..],
-                Some(Err(Ok(signal))) => {
-                    std::panic::resume_unwind(Box::new(Ending::Signal(signal)))
-                }
-                Some(Err(Err(kind))) => return Err(io::Error::from(kind)),
-                None => unreachable!("writes without a deadline do not time out"),
-            }
-        }
-        Ok(())
+        self.kernel
+            .write_output(self.pid, fd, bytes)
+            .unwrap_or_else(|signal| Self::end(signal))
     }
 
     /// Write all of `bytes` to standard output; see [`Self::write_fd`].
@@ -2424,18 +2462,23 @@ impl Process {
         let executable = self.argv.first().cloned().unwrap_or_default().into();
         let args = self.argv.iter().map(OsString::from).collect();
         let program = switchy_simulation::process::Process::new(serial, self.pid, args, executable);
-        let ended = Arc::new(Mutex::new(None));
+        let ended = Arc::new(Ended::default());
         let (kernel, result) = (Arc::clone(&self.kernel), Arc::clone(&ended));
         program
             .enter(|| {
+                // For the program itself to find.
+                let _own = switchy_simulation::process::state_with(|| host::Own {
+                    kernel: Arc::clone(&kernel),
+                    pid: self.pid,
+                    ended: Arc::clone(&ended),
+                });
                 switchy_thread::thread::Builder::new()
                     .name(format!("proc-{}-main", self.pid))
                     .group(0)
                     .fault_free(true)
                     .spawn(move || {
                         let outcome = std::panic::catch_unwind(AssertUnwindSafe(main));
-                        *lock(&result) = Some(outcome);
-                        kernel.wake();
+                        result.set(&kernel, outcome);
                     })
             })
             .unwrap_or_else(|error| panic!("cannot start the program's main thread: {error}"));
@@ -2444,7 +2487,7 @@ impl Process {
             if state.processes.get(&pid).is_some_and(|p| p.fatal.is_some()) {
                 return Wait::Done(None);
             }
-            lock(&ended)
+            lock(&ended.0)
                 .take()
                 .map_or(Wait::Again, |o| Wait::Done(Some(o)))
         });
@@ -2457,9 +2500,21 @@ impl Process {
         }
     }
 
-    /// End the process with exit code `code`.
+    /// End the process with exit code `code`. (A whole program run as it calls [`host::exit`].)
     pub fn exit(&mut self, code: i32) -> ! {
         std::panic::resume_unwind(Box::new(Ending::Exit(code)))
+    }
+}
+
+/// How the `main` of a whole program ended, once it did.
+#[derive(Default)]
+struct Ended(Mutex<Option<std::thread::Result<i32>>>);
+
+impl Ended {
+    /// It ended with `outcome`, unless it had ended.
+    fn set(&self, kernel: &Kernel, outcome: std::thread::Result<i32>) {
+        lock(&self.0).get_or_insert(outcome);
+        kernel.wake();
     }
 }
 

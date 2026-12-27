@@ -154,6 +154,25 @@ impl Instant {
     }
 }
 
+/// What the current clock read as [`crate::instant_now`].
+impl From<std::time::Instant> for Instant {
+    fn from(value: std::time::Instant) -> Self {
+        Self {
+            value,
+            ..Self::now()
+        }
+    }
+}
+
+impl Instant {
+    /// The reading itself, as [`crate::instant_now`] gives it. Its own `elapsed` compares it
+    /// with real time, also a simulated one's.
+    #[must_use]
+    pub const fn into_std(self) -> std::time::Instant {
+        self.value
+    }
+}
+
 impl std::ops::Add<Duration> for Instant {
     type Output = Self;
 
@@ -217,6 +236,12 @@ mod tests {
         assert_eq!(moved, later);
         moved -= Duration::from_secs(1);
         assert_eq!(moved, start);
+    }
+
+    #[test]
+    fn a_reading_of_the_clock_converts_both_ways() {
+        let now = Instant::now();
+        assert_eq!(Instant::from(now.into_std()), now);
     }
 
     #[cfg(feature = "simulator")]

@@ -100,7 +100,7 @@ fn a_socket_is_an_entry_that_is_no_file() {
     run(async {
         let _listener = Listener::bind(&name()).expect("bind");
         let metadata = files::sync::symlink_metadata(PATH).expect("the entry");
-        assert_eq!(metadata.kind(), FileKind::Other);
+        assert_eq!(metadata.kind(), FileKind::Socket);
         assert_eq!(
             metadata.mode(),
             0o777 & !files::current_filesystem().umask()
