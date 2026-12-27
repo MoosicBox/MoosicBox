@@ -1,0 +1,60 @@
+name: Direct Connections
+
+on:
+    push:
+        branches: ["master"]
+        paths:
+            - packages/auth/**
+            - packages/direct_connection/**
+            - packages/server/**
+            - packages/switchy/connect/**
+            - packages/switchy/p2p/**
+            - "**/Cargo.lock"
+            - .github/workflows/direct-connections.yml
+            - "!**/*.md"
+    pull_request:
+        branches: ["master"]
+        paths:
+            - packages/auth/**
+            - packages/direct_connection/**
+            - packages/server/**
+            - packages/switchy/connect/**
+            - packages/switchy/p2p/**
+            - "**/Cargo.lock"
+            - .github/workflows/direct-connections.yml
+            - "!**/*.md"
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+    CARGO_TERM_COLOR: always
+
+jobs:
+    two-processes:
+        name: App and server as two processes
+        runs-on: ubuntu-24.04
+        timeout-minutes: 60
+
+        steps:
+            - uses: actions/checkout@v6
+
+            - uses: dtolnay/rust-toolchain@stable
+
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  shared-key: direct-connections
+
+            - name: Install system dependencies
+              run: |
+                  sudo apt-get update
+                  sudo apt-get install -y libasound2-dev libsqlite3-dev
+
+            # `direct-connections` isn't a default feature, so no other job runs these
+            - name: Test the server with direct connections
+              run: cargo test -p moosicbox_server --no-default-features --features slim,direct-connections
