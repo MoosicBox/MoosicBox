@@ -914,8 +914,9 @@ mod postgres_sqlx_datetime_tests {
         type DatabaseType = PostgresSqlxDatabase;
 
         async fn get_database(&self) -> Option<Arc<Self::DatabaseType>> {
-            let url = std::env::var("POSTGRES_TEST_URL").ok()?;
-            let pool = PgPool::connect(&url).await.ok()?;
+            let url = std::env::var("POSTGRES_TEST_URL")
+                .expect("POSTGRES_TEST_URL names the server to test on");
+            let pool = PgPool::connect(&url).await.unwrap();
             let pool = Arc::new(Mutex::new(pool));
             Some(Arc::new(PostgresSqlxDatabase::new(pool)))
         }
@@ -1081,30 +1082,35 @@ mod postgres_sqlx_datetime_tests {
 
     // Test implementations for PostgreSQL SQLX
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_sqlx_now_insert() {
         let suite = PostgresSqlxDateTimeTests;
         suite.test_now_insert("postgres_sqlx").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_sqlx_now_in_where_clause() {
         let suite = PostgresSqlxDateTimeTests;
         suite.test_now_in_where_clause("postgres_sqlx").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_sqlx_now_plus_days() {
         let suite = PostgresSqlxDateTimeTests;
         suite.test_now_plus_days("postgres_sqlx").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_sqlx_now_minus_days() {
         let suite = PostgresSqlxDateTimeTests;
         suite.test_now_minus_days("postgres_sqlx").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_sqlx_now_plus_hours_minutes_seconds() {
         let suite = PostgresSqlxDateTimeTests;
         suite
@@ -1113,6 +1119,7 @@ mod postgres_sqlx_datetime_tests {
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_sqlx_now_plus_minutes_normalization() {
         let suite = PostgresSqlxDateTimeTests;
         suite
@@ -1121,24 +1128,28 @@ mod postgres_sqlx_datetime_tests {
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_sqlx_now_plus_complex_interval() {
         let suite = PostgresSqlxDateTimeTests;
         suite.test_now_plus_complex_interval("postgres_sqlx").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_sqlx_zero_interval_returns_now() {
         let suite = PostgresSqlxDateTimeTests;
         suite.test_zero_interval_returns_now("postgres_sqlx").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_sqlx_mixed_parameters() {
         let suite = PostgresSqlxDateTimeTests;
         suite.test_mixed_parameters("postgres_sqlx").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_sqlx_now_consistency_in_transaction() {
         let suite = PostgresSqlxDateTimeTests;
         suite
@@ -1147,24 +1158,28 @@ mod postgres_sqlx_datetime_tests {
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_sqlx_duration_conversion() {
         let suite = PostgresSqlxDateTimeTests;
         suite.test_duration_conversion("postgres_sqlx").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_sqlx_now_plus_interval() {
         let suite = PostgresSqlxDateTimeTests;
         suite.test_now_plus_interval("postgres_sqlx").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_sqlx_now_minus_interval() {
         let suite = PostgresSqlxDateTimeTests;
         suite.test_now_minus_interval("postgres_sqlx").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_sqlx_complex_interval_operations() {
         let suite = PostgresSqlxDateTimeTests;
         suite
@@ -1173,18 +1188,21 @@ mod postgres_sqlx_datetime_tests {
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_sqlx_update_with_now() {
         let suite = PostgresSqlxDateTimeTests;
         suite.test_update_with_now("postgres_sqlx").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_sqlx_multiple_now_consistency() {
         let suite = PostgresSqlxDateTimeTests;
         suite.test_multiple_now_consistency("postgres_sqlx").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_sqlx_mixed_now_operations() {
         let suite = PostgresSqlxDateTimeTests;
         suite.test_mixed_now_operations("postgres_sqlx").await;
@@ -1207,8 +1225,9 @@ mod mysql_sqlx_datetime_tests {
         type DatabaseType = MySqlSqlxDatabase;
 
         async fn get_database(&self) -> Option<Arc<Self::DatabaseType>> {
-            let url = std::env::var("MYSQL_TEST_URL").ok()?;
-            let pool = MySqlPool::connect(&url).await.ok()?;
+            let url = std::env::var("MYSQL_TEST_URL")
+                .expect("MYSQL_TEST_URL names the server to test on");
+            let pool = MySqlPool::connect(&url).await.unwrap();
             let pool = Arc::new(Mutex::new(pool));
             Some(Arc::new(MySqlSqlxDatabase::new(pool)))
         }
@@ -1374,30 +1393,35 @@ mod mysql_sqlx_datetime_tests {
 
     // Test implementations for MySQL SQLX
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_sqlx_now_insert() {
         let suite = MySqlSqlxDateTimeTests;
         suite.test_now_insert("mysql_sqlx").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_sqlx_now_in_where_clause() {
         let suite = MySqlSqlxDateTimeTests;
         suite.test_now_in_where_clause("mysql_sqlx").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_sqlx_now_plus_days() {
         let suite = MySqlSqlxDateTimeTests;
         suite.test_now_plus_days("mysql_sqlx").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_sqlx_now_minus_days() {
         let suite = MySqlSqlxDateTimeTests;
         suite.test_now_minus_days("mysql_sqlx").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_sqlx_now_plus_hours_minutes_seconds() {
         let suite = MySqlSqlxDateTimeTests;
         suite
@@ -1406,6 +1430,7 @@ mod mysql_sqlx_datetime_tests {
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_sqlx_now_plus_minutes_normalization() {
         let suite = MySqlSqlxDateTimeTests;
         suite
@@ -1414,24 +1439,28 @@ mod mysql_sqlx_datetime_tests {
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_sqlx_now_plus_complex_interval() {
         let suite = MySqlSqlxDateTimeTests;
         suite.test_now_plus_complex_interval("mysql_sqlx").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_sqlx_zero_interval_returns_now() {
         let suite = MySqlSqlxDateTimeTests;
         suite.test_zero_interval_returns_now("mysql_sqlx").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_sqlx_mixed_parameters() {
         let suite = MySqlSqlxDateTimeTests;
         suite.test_mixed_parameters("mysql_sqlx").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_sqlx_now_consistency_in_transaction() {
         let suite = MySqlSqlxDateTimeTests;
         suite
@@ -1440,42 +1469,49 @@ mod mysql_sqlx_datetime_tests {
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_sqlx_duration_conversion() {
         let suite = MySqlSqlxDateTimeTests;
         suite.test_duration_conversion("mysql_sqlx").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_sqlx_now_plus_interval() {
         let suite = MySqlSqlxDateTimeTests;
         suite.test_now_plus_interval("mysql_sqlx").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_sqlx_now_minus_interval() {
         let suite = MySqlSqlxDateTimeTests;
         suite.test_now_minus_interval("mysql_sqlx").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_sqlx_complex_interval_operations() {
         let suite = MySqlSqlxDateTimeTests;
         suite.test_complex_interval_operations("mysql_sqlx").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_sqlx_update_with_now() {
         let suite = MySqlSqlxDateTimeTests;
         suite.test_update_with_now("mysql_sqlx").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_sqlx_multiple_now_consistency() {
         let suite = MySqlSqlxDateTimeTests;
         suite.test_multiple_now_consistency("mysql_sqlx").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_sqlx_mixed_now_operations() {
         let suite = MySqlSqlxDateTimeTests;
         suite.test_mixed_now_operations("mysql_sqlx").await;
@@ -1495,7 +1531,8 @@ mod postgres_raw_datetime_tests {
         type DatabaseType = PostgresDatabase;
 
         async fn get_database(&self) -> Option<Arc<Self::DatabaseType>> {
-            let url = std::env::var("POSTGRES_TEST_URL").ok()?;
+            let url = std::env::var("POSTGRES_TEST_URL")
+                .expect("POSTGRES_TEST_URL names the server to test on");
 
             let mut cfg = deadpool_postgres::Config::new();
             cfg.url = Some(url.clone());
@@ -1682,30 +1719,35 @@ mod postgres_raw_datetime_tests {
 
     // Test implementations for PostgreSQL Raw
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_raw_now_insert() {
         let suite = PostgresRawDateTimeTests;
         suite.test_now_insert("postgres_raw").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_raw_now_in_where_clause() {
         let suite = PostgresRawDateTimeTests;
         suite.test_now_in_where_clause("postgres_raw").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_raw_now_plus_days() {
         let suite = PostgresRawDateTimeTests;
         suite.test_now_plus_days("postgres_raw").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_raw_now_minus_days() {
         let suite = PostgresRawDateTimeTests;
         suite.test_now_minus_days("postgres_raw").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_raw_now_plus_hours_minutes_seconds() {
         let suite = PostgresRawDateTimeTests;
         suite
@@ -1714,6 +1756,7 @@ mod postgres_raw_datetime_tests {
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_raw_now_plus_minutes_normalization() {
         let suite = PostgresRawDateTimeTests;
         suite
@@ -1722,24 +1765,28 @@ mod postgres_raw_datetime_tests {
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_raw_now_plus_complex_interval() {
         let suite = PostgresRawDateTimeTests;
         suite.test_now_plus_complex_interval("postgres_raw").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_raw_zero_interval_returns_now() {
         let suite = PostgresRawDateTimeTests;
         suite.test_zero_interval_returns_now("postgres_raw").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_raw_mixed_parameters() {
         let suite = PostgresRawDateTimeTests;
         suite.test_mixed_parameters("postgres_raw").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_raw_now_consistency_in_transaction() {
         let suite = PostgresRawDateTimeTests;
         suite
@@ -1748,42 +1795,49 @@ mod postgres_raw_datetime_tests {
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_raw_duration_conversion() {
         let suite = PostgresRawDateTimeTests;
         suite.test_duration_conversion("postgres_raw").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_raw_now_plus_interval() {
         let suite = PostgresRawDateTimeTests;
         suite.test_now_plus_interval("postgres_raw").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_raw_now_minus_interval() {
         let suite = PostgresRawDateTimeTests;
         suite.test_now_minus_interval("postgres_raw").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_raw_complex_interval_operations() {
         let suite = PostgresRawDateTimeTests;
         suite.test_complex_interval_operations("postgres_raw").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_raw_update_with_now() {
         let suite = PostgresRawDateTimeTests;
         suite.test_update_with_now("postgres_raw").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_raw_multiple_now_consistency() {
         let suite = PostgresRawDateTimeTests;
         suite.test_multiple_now_consistency("postgres_raw").await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_raw_mixed_now_operations() {
         let suite = PostgresRawDateTimeTests;
         suite.test_mixed_now_operations("postgres_raw").await;

@@ -1662,7 +1662,8 @@ mod postgres_introspection_tests {
         type DatabaseType = PostgresDatabase;
 
         async fn get_database(&self) -> Option<Arc<Self::DatabaseType>> {
-            let url = std::env::var("POSTGRES_TEST_URL").ok()?;
+            let url = std::env::var("POSTGRES_TEST_URL")
+                .expect("POSTGRES_TEST_URL names the server to test on");
 
             let mut cfg = deadpool_postgres::Config::new();
             cfg.url = Some(url.clone());
@@ -1688,48 +1689,56 @@ mod postgres_introspection_tests {
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_introspection_table_exists() {
         let suite = PostgresIntrospectionTests;
         suite.test_table_exists().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_introspection_column_exists() {
         let suite = PostgresIntrospectionTests;
         suite.test_column_exists().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_introspection_get_table_columns() {
         let suite = PostgresIntrospectionTests;
         suite.test_get_table_columns().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_introspection_get_table_info() {
         let suite = PostgresIntrospectionTests;
         suite.test_get_table_info().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_introspection_unsupported_types() {
         let suite = PostgresIntrospectionTests;
         suite.test_unsupported_types().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_introspection_transaction_context() {
         let suite = PostgresIntrospectionTests;
         suite.test_transaction_context().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_introspection_edge_cases() {
         let suite = PostgresIntrospectionTests;
         suite.test_edge_cases().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_introspection_all() {
         let suite = PostgresIntrospectionTests;
         suite.run_all_tests().await;
@@ -1751,8 +1760,9 @@ mod sqlx_postgres_introspection_tests {
             use sqlx::PgPool;
             use switchy_async::sync::Mutex;
 
-            let url = std::env::var("POSTGRES_TEST_URL").ok()?;
-            let pool = PgPool::connect(&url).await.ok()?;
+            let url = std::env::var("POSTGRES_TEST_URL")
+                .expect("POSTGRES_TEST_URL names the server to test on");
+            let pool = PgPool::connect(&url).await.unwrap();
             let pool = Arc::new(Mutex::new(pool));
             let db = PostgresSqlxDatabase::new(pool);
             Some(Arc::new(db))
@@ -1760,48 +1770,56 @@ mod sqlx_postgres_introspection_tests {
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_sqlx_postgres_introspection_table_exists() {
         let suite = SqlxPostgresIntrospectionTests;
         suite.test_table_exists().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_sqlx_postgres_introspection_column_exists() {
         let suite = SqlxPostgresIntrospectionTests;
         suite.test_column_exists().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_sqlx_postgres_introspection_get_table_columns() {
         let suite = SqlxPostgresIntrospectionTests;
         suite.test_get_table_columns().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_sqlx_postgres_introspection_get_table_info() {
         let suite = SqlxPostgresIntrospectionTests;
         suite.test_get_table_info().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_sqlx_postgres_introspection_unsupported_types() {
         let suite = SqlxPostgresIntrospectionTests;
         suite.test_unsupported_types().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_sqlx_postgres_introspection_transaction_context() {
         let suite = SqlxPostgresIntrospectionTests;
         suite.test_transaction_context().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_sqlx_postgres_introspection_edge_cases() {
         let suite = SqlxPostgresIntrospectionTests;
         suite.test_edge_cases().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_sqlx_postgres_introspection_all() {
         let suite = SqlxPostgresIntrospectionTests;
         suite.run_all_tests().await;
@@ -1823,8 +1841,9 @@ mod sqlx_mysql_introspection_tests {
             use sqlx::MySqlPool;
             use switchy_async::sync::Mutex;
 
-            let url = std::env::var("MYSQL_TEST_URL").ok()?;
-            let pool = MySqlPool::connect(&url).await.ok()?;
+            let url = std::env::var("MYSQL_TEST_URL")
+                .expect("MYSQL_TEST_URL names the server to test on");
+            let pool = MySqlPool::connect(&url).await.unwrap();
             let pool = Arc::new(Mutex::new(pool));
             let db = MySqlSqlxDatabase::new(pool);
             Some(Arc::new(db))
@@ -1832,48 +1851,56 @@ mod sqlx_mysql_introspection_tests {
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_sqlx_mysql_introspection_table_exists() {
         let suite = SqlxMysqlIntrospectionTests;
         suite.test_table_exists().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_sqlx_mysql_introspection_column_exists() {
         let suite = SqlxMysqlIntrospectionTests;
         suite.test_column_exists().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_sqlx_mysql_introspection_get_table_columns() {
         let suite = SqlxMysqlIntrospectionTests;
         suite.test_get_table_columns().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_sqlx_mysql_introspection_get_table_info() {
         let suite = SqlxMysqlIntrospectionTests;
         suite.test_get_table_info().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_sqlx_mysql_introspection_unsupported_types() {
         let suite = SqlxMysqlIntrospectionTests;
         suite.test_unsupported_types().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_sqlx_mysql_introspection_transaction_context() {
         let suite = SqlxMysqlIntrospectionTests;
         suite.test_transaction_context().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_sqlx_mysql_introspection_edge_cases() {
         let suite = SqlxMysqlIntrospectionTests;
         suite.test_edge_cases().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_sqlx_mysql_introspection_all() {
         let suite = SqlxMysqlIntrospectionTests;
         suite.run_all_tests().await;
@@ -1966,8 +1993,9 @@ mod mysql_returning_tests {
             use sqlx::MySqlPool;
             use switchy_async::sync::Mutex;
 
-            let url = std::env::var("MYSQL_TEST_URL").ok()?;
-            let pool = MySqlPool::connect(&url).await.ok()?;
+            let url = std::env::var("MYSQL_TEST_URL")
+                .expect("MYSQL_TEST_URL names the server to test on");
+            let pool = MySqlPool::connect(&url).await.unwrap();
             let pool = Arc::new(Mutex::new(pool));
             let db = MySqlSqlxDatabase::new(pool);
             Some(Arc::new(db))
@@ -1975,42 +2003,49 @@ mod mysql_returning_tests {
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_insert_returns_complete_row() {
         let suite = MysqlReturningTests;
         suite.test_insert_returns_complete_row().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_update_returns_all_updated_rows() {
         let suite = MysqlReturningTests;
         suite.test_update_returns_all_updated_rows().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_update_with_limit_returns_limited_rows() {
         let suite = MysqlReturningTests;
         suite.test_update_with_limit_returns_limited_rows().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_delete_returns_deleted_rows() {
         let suite = MysqlReturningTests;
         suite.test_delete_returns_deleted_rows().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_delete_with_limit_returns_limited_rows() {
         let suite = MysqlReturningTests;
         suite.test_delete_with_limit_returns_limited_rows().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_upsert_returns_correct_row() {
         let suite = MysqlReturningTests;
         suite.test_upsert_returns_correct_row().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_unique_upsert_targets_only_conflicting_row() {
         let suite = MysqlReturningTests;
         suite
@@ -2019,6 +2054,7 @@ mod mysql_returning_tests {
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_transaction_unique_upsert_targets_only_conflicting_row() {
         let suite = MysqlReturningTests;
         suite
@@ -2027,24 +2063,28 @@ mod mysql_returning_tests {
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_transaction_operations_return_data() {
         let suite = MysqlReturningTests;
         suite.test_transaction_operations_return_data().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_empty_operations_return_empty() {
         let suite = MysqlReturningTests;
         suite.test_empty_operations_return_empty().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_data_type_preservation_in_returns() {
         let suite = MysqlReturningTests;
         suite.test_data_type_preservation_in_returns().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_complex_filters_return_correct_rows() {
         let suite = MysqlReturningTests;
         suite.test_complex_filters_return_correct_rows().await;
@@ -2068,8 +2108,9 @@ mod postgres_returning_tests {
             use sqlx::PgPool;
             use switchy_async::sync::Mutex;
 
-            let url = std::env::var("POSTGRES_TEST_URL").ok()?;
-            let pool = PgPool::connect(&url).await.ok()?;
+            let url = std::env::var("POSTGRES_TEST_URL")
+                .expect("POSTGRES_TEST_URL names the server to test on");
+            let pool = PgPool::connect(&url).await.unwrap();
             let pool = Arc::new(Mutex::new(pool));
             let db = PostgresSqlxDatabase::new(pool);
             Some(Arc::new(db))
@@ -2077,42 +2118,49 @@ mod postgres_returning_tests {
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_insert_returns_complete_row() {
         let suite = PostgresReturningTests;
         suite.test_insert_returns_complete_row().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_update_returns_all_updated_rows() {
         let suite = PostgresReturningTests;
         suite.test_update_returns_all_updated_rows().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_update_with_limit_returns_limited_rows() {
         let suite = PostgresReturningTests;
         suite.test_update_with_limit_returns_limited_rows().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_delete_returns_deleted_rows() {
         let suite = PostgresReturningTests;
         suite.test_delete_returns_deleted_rows().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_delete_with_limit_returns_limited_rows() {
         let suite = PostgresReturningTests;
         suite.test_delete_with_limit_returns_limited_rows().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_upsert_returns_correct_row() {
         let suite = PostgresReturningTests;
         suite.test_upsert_returns_correct_row().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_unique_upsert_targets_only_conflicting_row() {
         let suite = PostgresReturningTests;
         suite
@@ -2121,6 +2169,7 @@ mod postgres_returning_tests {
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_transaction_unique_upsert_targets_only_conflicting_row() {
         let suite = PostgresReturningTests;
         suite
@@ -2129,24 +2178,28 @@ mod postgres_returning_tests {
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_transaction_operations_return_data() {
         let suite = PostgresReturningTests;
         suite.test_transaction_operations_return_data().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_empty_operations_return_empty() {
         let suite = PostgresReturningTests;
         suite.test_empty_operations_return_empty().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_data_type_preservation_in_returns() {
         let suite = PostgresReturningTests;
         suite.test_data_type_preservation_in_returns().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_complex_filters_return_correct_rows() {
         let suite = PostgresReturningTests;
         suite.test_complex_filters_return_correct_rows().await;
@@ -2467,7 +2520,8 @@ mod postgres_native_returning_tests {
         }
 
         async fn get_database(&self) -> Option<Arc<dyn Database + Send + Sync>> {
-            let url = std::env::var("POSTGRES_TEST_URL").ok()?;
+            let url = std::env::var("POSTGRES_TEST_URL")
+                .expect("POSTGRES_TEST_URL names the server to test on");
 
             let mut cfg = deadpool_postgres::Config::new();
             cfg.url = Some(url.clone());
@@ -2494,42 +2548,49 @@ mod postgres_native_returning_tests {
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_native_insert_returns_complete_row() {
         let suite = PostgresNativeReturningTests;
         suite.test_insert_returns_complete_row().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_native_update_returns_all_updated_rows() {
         let suite = PostgresNativeReturningTests;
         suite.test_update_returns_all_updated_rows().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_native_update_with_limit_returns_limited_rows() {
         let suite = PostgresNativeReturningTests;
         suite.test_update_with_limit_returns_limited_rows().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_native_delete_returns_deleted_rows() {
         let suite = PostgresNativeReturningTests;
         suite.test_delete_returns_deleted_rows().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_native_delete_with_limit_returns_limited_rows() {
         let suite = PostgresNativeReturningTests;
         suite.test_delete_with_limit_returns_limited_rows().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_native_upsert_returns_correct_row() {
         let suite = PostgresNativeReturningTests;
         suite.test_upsert_returns_correct_row().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_native_unique_upsert_targets_only_conflicting_row() {
         let suite = PostgresNativeReturningTests;
         suite
@@ -2538,6 +2599,7 @@ mod postgres_native_returning_tests {
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_native_transaction_unique_upsert_targets_only_conflicting_row() {
         let suite = PostgresNativeReturningTests;
         suite
@@ -2546,24 +2608,28 @@ mod postgres_native_returning_tests {
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_native_transaction_operations_return_data() {
         let suite = PostgresNativeReturningTests;
         suite.test_transaction_operations_return_data().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_native_empty_operations_return_empty() {
         let suite = PostgresNativeReturningTests;
         suite.test_empty_operations_return_empty().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_native_data_type_preservation_in_returns() {
         let suite = PostgresNativeReturningTests;
         suite.test_data_type_preservation_in_returns().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_native_complex_filters_return_correct_rows() {
         let suite = PostgresNativeReturningTests;
         suite.test_complex_filters_return_correct_rows().await;
@@ -3120,7 +3186,8 @@ mod postgres_cascade_tests {
 
     impl CascadeTestSuite for PostgresCascadeTests {
         async fn setup_db(&self) -> Option<Arc<Box<dyn Database>>> {
-            let url = std::env::var("POSTGRES_TEST_URL").ok()?;
+            let url = std::env::var("POSTGRES_TEST_URL")
+                .expect("POSTGRES_TEST_URL names the server to test on");
 
             let mut cfg = deadpool_postgres::Config::new();
             cfg.url = Some(url.clone());
@@ -3147,60 +3214,70 @@ mod postgres_cascade_tests {
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_cascade_find_targets_linear() {
         let suite = PostgresCascadeTests;
         suite.test_cascade_find_targets_linear().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_cascade_has_any_dependents() {
         let suite = PostgresCascadeTests;
         suite.test_cascade_has_any_dependents().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_cascade_get_direct_dependents() {
         let suite = PostgresCascadeTests;
         suite.test_cascade_get_direct_dependents().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_cascade_drop_restrict() {
         let suite = PostgresCascadeTests;
         suite.test_cascade_drop_restrict().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_cascade_drop_execution() {
         let suite = PostgresCascadeTests;
         suite.test_cascade_drop_execution().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_restrict_drop_execution() {
         let suite = PostgresCascadeTests;
         suite.test_restrict_drop_execution().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_drop_column_cascade_with_index() {
         let suite = PostgresCascadeTests;
         suite.test_drop_column_cascade_with_index().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_drop_column_restrict_with_index() {
         let suite = PostgresCascadeTests;
         suite.test_drop_column_restrict_with_index().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_drop_column_cascade_with_foreign_key() {
         let suite = PostgresCascadeTests;
         suite.test_drop_column_cascade_with_foreign_key().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_drop_column_restrict_no_dependencies() {
         let suite = PostgresCascadeTests;
         suite.test_drop_column_restrict_no_dependencies().await;
@@ -3221,68 +3298,79 @@ mod postgres_sqlx_cascade_tests {
         async fn setup_db(&self) -> Option<Arc<Box<dyn Database>>> {
             use sqlx::PgPool;
 
-            let url = std::env::var("POSTGRES_TEST_URL").ok()?;
-            let pool = PgPool::connect(&url).await.ok()?;
+            let url = std::env::var("POSTGRES_TEST_URL")
+                .expect("POSTGRES_TEST_URL names the server to test on");
+            let pool = PgPool::connect(&url).await.unwrap();
             let db = PostgresSqlxDatabase::new(Arc::new(Mutex::new(pool)));
             Some(Arc::new(Box::new(db) as Box<dyn Database>))
         }
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_sqlx_cascade_find_targets_linear() {
         let suite = PostgresSqlxCascadeTests;
         suite.test_cascade_find_targets_linear().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_sqlx_cascade_has_any_dependents() {
         let suite = PostgresSqlxCascadeTests;
         suite.test_cascade_has_any_dependents().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_sqlx_cascade_get_direct_dependents() {
         let suite = PostgresSqlxCascadeTests;
         suite.test_cascade_get_direct_dependents().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_sqlx_cascade_drop_restrict() {
         let suite = PostgresSqlxCascadeTests;
         suite.test_cascade_drop_restrict().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_sqlx_cascade_drop_execution() {
         let suite = PostgresSqlxCascadeTests;
         suite.test_cascade_drop_execution().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_sqlx_restrict_drop_execution() {
         let suite = PostgresSqlxCascadeTests;
         suite.test_restrict_drop_execution().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_sqlx_drop_column_cascade_with_index() {
         let suite = PostgresSqlxCascadeTests;
         suite.test_drop_column_cascade_with_index().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_sqlx_drop_column_restrict_with_index() {
         let suite = PostgresSqlxCascadeTests;
         suite.test_drop_column_restrict_with_index().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_sqlx_drop_column_cascade_with_foreign_key() {
         let suite = PostgresSqlxCascadeTests;
         suite.test_drop_column_cascade_with_foreign_key().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_sqlx_drop_column_restrict_no_dependencies() {
         let suite = PostgresSqlxCascadeTests;
         suite.test_drop_column_restrict_no_dependencies().await;
@@ -3303,68 +3391,79 @@ mod mysql_sqlx_cascade_tests {
         async fn setup_db(&self) -> Option<Arc<Box<dyn Database>>> {
             use sqlx::MySqlPool;
 
-            let url = std::env::var("MYSQL_TEST_URL").ok()?;
-            let pool = MySqlPool::connect(&url).await.ok()?;
+            let url = std::env::var("MYSQL_TEST_URL")
+                .expect("MYSQL_TEST_URL names the server to test on");
+            let pool = MySqlPool::connect(&url).await.unwrap();
             let db = MySqlSqlxDatabase::new(Arc::new(Mutex::new(pool)));
             Some(Arc::new(Box::new(db) as Box<dyn Database>))
         }
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_sqlx_cascade_find_targets_linear() {
         let suite = MySqlSqlxCascadeTests;
         suite.test_cascade_find_targets_linear().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_sqlx_cascade_has_any_dependents() {
         let suite = MySqlSqlxCascadeTests;
         suite.test_cascade_has_any_dependents().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_sqlx_cascade_get_direct_dependents() {
         let suite = MySqlSqlxCascadeTests;
         suite.test_cascade_get_direct_dependents().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_sqlx_cascade_drop_restrict() {
         let suite = MySqlSqlxCascadeTests;
         suite.test_cascade_drop_restrict().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_sqlx_cascade_drop_execution() {
         let suite = MySqlSqlxCascadeTests;
         suite.test_cascade_drop_execution().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_sqlx_restrict_drop_execution() {
         let suite = MySqlSqlxCascadeTests;
         suite.test_restrict_drop_execution().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_sqlx_drop_column_cascade_with_index() {
         let suite = MySqlSqlxCascadeTests;
         suite.test_drop_column_cascade_with_index().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_sqlx_drop_column_restrict_with_index() {
         let suite = MySqlSqlxCascadeTests;
         suite.test_drop_column_restrict_with_index().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_sqlx_drop_column_cascade_with_foreign_key() {
         let suite = MySqlSqlxCascadeTests;
         suite.test_drop_column_cascade_with_foreign_key().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_sqlx_drop_column_restrict_no_dependencies() {
         let suite = MySqlSqlxCascadeTests;
         suite.test_drop_column_restrict_no_dependencies().await;

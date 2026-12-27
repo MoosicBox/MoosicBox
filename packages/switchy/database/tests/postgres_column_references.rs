@@ -2,7 +2,7 @@
 //! qualified columns and aliases, for both the raw (`tokio-postgres`) and sqlx
 //! backends.
 //!
-//! Gated on `POSTGRES_TEST_URL`; tests return early when it is unset.
+//! The tests need the server that `POSTGRES_TEST_URL` names, and are ignored unless asked for.
 
 #![cfg(feature = "raw-sql")]
 #![cfg(any(feature = "postgres-raw", feature = "postgres-sqlx"))]
@@ -89,10 +89,10 @@ mod raw {
     use switchy_database::postgres::postgres::PostgresDatabase;
 
     #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn postgres_raw_column_references() {
-        let Ok(url) = std::env::var("POSTGRES_TEST_URL") else {
-            return;
-        };
+        let url = std::env::var("POSTGRES_TEST_URL")
+            .expect("POSTGRES_TEST_URL names the server to test on");
         let mut cfg = deadpool_postgres::Config::new();
         cfg.url = Some(url);
         let pool = cfg
@@ -115,10 +115,10 @@ mod sqlx_backend {
     use switchy_database::sqlx::postgres::PostgresSqlxDatabase;
 
     #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn postgres_sqlx_column_references() {
-        let Ok(url) = std::env::var("POSTGRES_TEST_URL") else {
-            return;
-        };
+        let url = std::env::var("POSTGRES_TEST_URL")
+            .expect("POSTGRES_TEST_URL names the server to test on");
         let pool = sqlx::PgPool::connect(&url).await.unwrap();
         let db = PostgresSqlxDatabase::new(Arc::new(Mutex::new(pool)));
         run(&db, "colref_sqlx").await;

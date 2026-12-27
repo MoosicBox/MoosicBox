@@ -4516,8 +4516,8 @@ mod tests {
         use std::sync::Arc;
         use switchy_async::sync::Mutex;
 
-        fn get_mysql_test_url() -> Option<String> {
-            std::env::var("MYSQL_TEST_URL").ok()
+        fn get_mysql_test_url() -> String {
+            std::env::var("MYSQL_TEST_URL").expect("MYSQL_TEST_URL names the server to test on")
         }
 
         async fn create_pool(url: &str) -> Result<Arc<Mutex<MySqlPool>>, sqlx::Error> {
@@ -4527,10 +4527,9 @@ mod tests {
 
         #[cfg(feature = "raw-sql")]
         #[switchy_async::test(no_simulator)]
+        #[ignore = "needs the server MYSQL_TEST_URL"]
         async fn test_mysql_table_exists() {
-            let Some(url) = get_mysql_test_url() else {
-                return;
-            };
+            let url = get_mysql_test_url();
 
             let pool = create_pool(&url).await.expect("Failed to create pool");
             let db = MySqlSqlxDatabase::new(pool);
@@ -4556,10 +4555,9 @@ mod tests {
 
         #[cfg(feature = "raw-sql")]
         #[switchy_async::test(no_simulator)]
+        #[ignore = "needs the server MYSQL_TEST_URL"]
         async fn test_mysql_list_tables() {
-            let Some(url) = get_mysql_test_url() else {
-                return;
-            };
+            let url = get_mysql_test_url();
 
             let pool = create_pool(&url).await.expect("Failed to create pool");
             let db = MySqlSqlxDatabase::new(pool);
@@ -4615,10 +4613,9 @@ mod tests {
 
         #[cfg(feature = "raw-sql")]
         #[switchy_async::test(no_simulator)]
+        #[ignore = "needs the server MYSQL_TEST_URL"]
         async fn test_mysql_get_table_columns() {
-            let Some(url) = get_mysql_test_url() else {
-                return;
-            };
+            let url = get_mysql_test_url();
 
             let pool = create_pool(&url).await.expect("Failed to create pool");
             let db = MySqlSqlxDatabase::new(pool);
@@ -4673,10 +4670,9 @@ mod tests {
 
         #[cfg(feature = "raw-sql")]
         #[switchy_async::test(no_simulator)]
+        #[ignore = "needs the server MYSQL_TEST_URL"]
         async fn test_mysql_column_exists() {
-            let Some(url) = get_mysql_test_url() else {
-                return;
-            };
+            let url = get_mysql_test_url();
 
             let pool = create_pool(&url).await.expect("Failed to create pool");
             let db = MySqlSqlxDatabase::new(pool);
@@ -4714,10 +4710,9 @@ mod tests {
 
         #[cfg(feature = "raw-sql")]
         #[switchy_async::test(no_simulator)]
+        #[ignore = "needs the server MYSQL_TEST_URL"]
         async fn test_mysql_get_table_info() {
-            let Some(url) = get_mysql_test_url() else {
-                return;
-            };
+            let url = get_mysql_test_url();
 
             let pool = create_pool(&url).await.expect("Failed to create pool");
             let db = MySqlSqlxDatabase::new(pool);
@@ -4752,10 +4747,9 @@ mod tests {
         }
 
         #[switchy_async::test(no_simulator)]
+        #[ignore = "needs the server MYSQL_TEST_URL"]
         async fn test_mysql_get_table_info_empty() {
-            let Some(url) = get_mysql_test_url() else {
-                return;
-            };
+            let url = get_mysql_test_url();
 
             let pool = create_pool(&url).await.expect("Failed to create pool");
             let db = MySqlSqlxDatabase::new(pool);
@@ -4767,10 +4761,9 @@ mod tests {
 
         #[cfg(feature = "raw-sql")]
         #[switchy_async::test(no_simulator)]
+        #[ignore = "needs the server MYSQL_TEST_URL"]
         async fn test_mysql_get_table_info_with_indexes_and_foreign_keys() {
-            let Some(url) = get_mysql_test_url() else {
-                return;
-            };
+            let url = get_mysql_test_url();
 
             let pool = create_pool(&url).await.expect("Failed to create pool");
             let db = MySqlSqlxDatabase::new(pool);
@@ -4822,10 +4815,9 @@ mod tests {
 
         #[cfg(feature = "raw-sql")]
         #[switchy_async::test(no_simulator)]
+        #[ignore = "needs the server MYSQL_TEST_URL"]
         async fn test_mysql_varchar_length_preservation() {
-            let Some(url) = get_mysql_test_url() else {
-                return;
-            };
+            let url = get_mysql_test_url();
 
             let pool = create_pool(&url).await.expect("Failed to create pool");
             let db = MySqlSqlxDatabase::new(pool);
@@ -4880,10 +4872,9 @@ mod tests {
         }
 
         #[switchy_async::test(no_simulator)]
+        #[ignore = "needs the server MYSQL_TEST_URL"]
         async fn test_mysql_sqlx_savepoint_basic() {
-            let Some(url) = get_mysql_test_url() else {
-                return;
-            };
+            let url = get_mysql_test_url();
 
             let pool = create_pool(&url).await.expect("Failed to create pool");
             let db = MySqlSqlxDatabase::new(pool);
@@ -4903,10 +4894,9 @@ mod tests {
         }
 
         #[switchy_async::test(no_simulator)]
+        #[ignore = "needs the server MYSQL_TEST_URL"]
         async fn test_mysql_sqlx_savepoint_release() {
-            let Some(url) = get_mysql_test_url() else {
-                return;
-            };
+            let url = get_mysql_test_url();
 
             let pool = create_pool(&url).await.expect("Failed to create pool");
             let db = MySqlSqlxDatabase::new(pool);
@@ -4925,10 +4915,9 @@ mod tests {
         }
 
         #[switchy_async::test(no_simulator)]
+        #[ignore = "needs the server MYSQL_TEST_URL"]
         async fn test_mysql_sqlx_savepoint_rollback() {
-            let Some(url) = get_mysql_test_url() else {
-                return;
-            };
+            let url = get_mysql_test_url();
 
             let pool = create_pool(&url).await.expect("Failed to create pool");
             let db = MySqlSqlxDatabase::new(pool);
@@ -4947,10 +4936,9 @@ mod tests {
         }
 
         #[switchy_async::test(no_simulator)]
+        #[ignore = "needs the server MYSQL_TEST_URL"]
         async fn test_mysql_sqlx_savepoint_after_transaction_commit() {
-            let Some(url) = get_mysql_test_url() else {
-                return;
-            };
+            let url = get_mysql_test_url();
 
             let pool = create_pool(&url).await.expect("Failed to create pool");
             let db = MySqlSqlxDatabase::new(pool);
@@ -4970,10 +4958,9 @@ mod tests {
         }
 
         #[switchy_async::test(no_simulator)]
+        #[ignore = "needs the server MYSQL_TEST_URL"]
         async fn test_mysql_sqlx_savepoint_after_transaction_rollback() {
-            let Some(url) = get_mysql_test_url() else {
-                return;
-            };
+            let url = get_mysql_test_url();
 
             let pool = create_pool(&url).await.expect("Failed to create pool");
             let db = MySqlSqlxDatabase::new(pool);
