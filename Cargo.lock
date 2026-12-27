@@ -12120,6 +12120,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "moosicbox_direct_connection"
+version = "0.6.0"
+dependencies = [
+ "async-trait",
+ "log 0.4.34",
+ "pretty_assertions",
+ "switchy_async",
+ "switchy_connect",
+ "switchy_network",
+ "switchy_p2p",
+ "switchy_tcp",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "moosicbox_downloader"
 version = "0.6.0"
 dependencies = [
