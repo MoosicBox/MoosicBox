@@ -406,6 +406,8 @@ struct Server {
     /// The outage is over.
     is_back: AtomicBool,
     requests: AtomicUsize,
+    /// The tracks it was asked for the audio of.
+    sent: Mutex<Vec<usize>>,
 }
 
 impl Server {
@@ -418,6 +420,7 @@ impl Server {
             failed_at: Mutex::default(),
             is_back: AtomicBool::new(false),
             requests: AtomicUsize::new(0),
+            sent: Mutex::default(),
         }
     }
 
@@ -504,6 +507,7 @@ impl Server {
         if !request.starts_with("GET") || is_probe {
             return Ok(());
         }
+        self.sent.lock().unwrap().push(id);
         let mut at = from;
         for chunk in body[from..].chunks(8_192) {
             let fails = failed_at.is_none() || self.fault == Fault::Damaged;
@@ -629,6 +633,46 @@ async fn a_long_outage_stops_playback_where_it_is() {
     // The position is known to about 0.1 s (0.2 s on a busy machine)
     assert!(from <= heard && heard - from < 13_230, "{heard} {from}");
     assert_eq!(rig.errors().len(), 1);
+    rig.close().await;
+}
+
+/// Connecting to the server again, as with other credentials, doesn't break what plays, and
+/// the player still takes commands. What it plays next comes from the new source.
+#[test_log::test(switchy_async::test(real_fs, real_time))]
+async fn a_player_goes_on_from_another_source() {
+    let (source, _server) = Server::new(Fault::Reset, usize::MAX, Duration::ZERO).start();
+    let (next, next_server) = Server::new(Fault::Reset, usize::MAX, Duration::ZERO).start();
+    let mut rig = Rig::play(vec![track(1, None), track(2, None)], source).await;
+    rig.wait_until("it plays", |rig| rig.playback().progress > 0.5)
+        .await;
+
+    assert!(rig.handler.change_source(&next));
+    let progress = rig.playback().progress;
+    rig.wait_until("it plays on", |rig| {
+        rig.playback().progress > progress + 0.5
+    })
+    .await;
+    assert_eq!(rig.opened().len(), 1);
+
+    rig.handler.pause(None).await.unwrap();
+    switchy_async::time::sleep(Duration::from_millis(500)).await;
+    let heard = rig.runs(0);
+    switchy_async::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(rig.runs(0), heard);
+
+    // It goes on in place, so only what was queued anew comes from the new source
+    rig.handler.resume(None).await.unwrap();
+    rig.wait_until("the second track plays", |rig| {
+        rig.runs(0).last().is_some_and(|run| run.0 == 2)
+    })
+    .await;
+    // To its end, though the pause faded it out
+    let heard = rig.runs(0);
+    let first = heard.iter().rfind(|run| run.0 == 1).unwrap();
+    assert_eq!(first.2, FRAMES, "{heard:?}");
+    // Even if the one before had sent it ahead
+    assert_eq!(*next_server.sent.lock().unwrap(), [2]);
+    assert_eq!(rig.errors(), [""; 0]);
     rig.close().await;
 }
 

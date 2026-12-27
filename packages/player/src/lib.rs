@@ -636,7 +636,7 @@ pub struct PlaybackRetryOptions {
 }
 
 /// Identifies the source of playback.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlayerSource {
     /// Local playback using the service port
     Local,

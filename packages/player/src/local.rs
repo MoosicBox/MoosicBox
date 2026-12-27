@@ -271,7 +271,7 @@ pub struct LocalPlayer {
     pub id: u64,
     playback_type: PlaybackType,
     decode_options: crate::DecodeOptions,
-    source: PlayerSource,
+    source: Arc<RwLock<PlayerSource>>,
     /// The audio output this player plays to (the primary, with several)
     pub output: Option<Arc<Mutex<AudioOutputInfo>>>,
     /// Every audio output of the zone, the primary first
@@ -556,7 +556,35 @@ impl Player for LocalPlayer {
     }
 
     fn get_source(&self) -> PlayerSource {
-        self.source.clone()
+        self.source
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    // The playback stays as it is until the session follows it
+    #[allow(clippy::significant_drop_tightening)]
+    fn change_source(&self, source: &PlayerSource) -> bool {
+        let before = std::mem::replace(
+            &mut *self.source.write().unwrap_or_else(PoisonError::into_inner),
+            source.clone(),
+        );
+        if before == *source {
+            return true;
+        }
+        let playback = self.playback.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some(queued) = lock(&self.shared.queued).as_mut() {
+            queued.context.player_source.clone_from(source);
+            // What follows the current entry is queued again, to come from there. If playback
+            // is at another one, playing that queues everything anew
+            if let Some(playback) = playback.as_ref()
+                && queued.current(playback).is_some()
+            {
+                queued.entries.truncate(1);
+                self.update_upcoming(queued, playback);
+            }
+        }
+        true
     }
 
     fn signal_path(&self, playback_target: &str) -> moosicbox_audio_pipeline::models::SignalPath {
@@ -593,7 +621,7 @@ impl LocalPlayer {
                 decoder: symphonia::core::codecs::audio::AudioDecoderOptions::default()
                     .verify(true),
             },
-            source,
+            source: Arc::new(RwLock::new(source)),
             output: None,
             outputs: vec![],
             follows_default: false,
@@ -1124,6 +1152,8 @@ impl LocalPlayer {
         let item = playback
             .current_item()
             .ok_or(PlayerError::PositionOutOfBounds(playback.position))?;
+        // Before the source is read, so a change of it is seen here or changes what's queued
+        let mut slot = lock(&self.shared.queued);
         let tag = self.next_tag();
         let current = Entry {
             tag,
@@ -1132,7 +1162,7 @@ impl LocalPlayer {
         };
         let context = TrackContext {
             playback_type: self.playback_type,
-            player_source: self.source.clone(),
+            player_source: self.get_source(),
             profile: playback.profile.clone(),
             quality: playback.quality,
             media_quality: playback.source_quality(),
@@ -1149,7 +1179,6 @@ impl LocalPlayer {
             context,
             started: false,
         };
-        let mut slot = lock(&self.shared.queued);
         session.set_failure_limit(self.failure_limit(playback));
         session.load(tracks(&queued, playback, start));
         slot.replace(queued);

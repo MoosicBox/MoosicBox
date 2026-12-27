@@ -3399,6 +3399,7 @@ mod tests {
     struct SourcePlayer {
         source: Arc<std::sync::Mutex<Option<PlayerSource>>>,
         stops: Arc<AtomicU64>,
+        pauses: Arc<AtomicU64>,
     }
 
     #[async_trait::async_trait]
@@ -3414,6 +3415,7 @@ mod tests {
             Ok(())
         }
         async fn trigger_pause(&self) -> Result<(), PlayerError> {
+            self.pauses.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
         async fn trigger_resume(&self) -> Result<(), PlayerError> {
@@ -3504,10 +3506,32 @@ mod tests {
         state.reinit_players().await.unwrap();
 
         let source = Arc::default();
-        let handler = PlaybackHandler::new(SourcePlayer {
+        let player = SourcePlayer {
             source: Arc::clone(&source),
             ..SourcePlayer::default()
-        });
+        };
+        let (pauses, stops) = (Arc::clone(&player.pauses), Arc::clone(&player.stops));
+        let mut handler = PlaybackHandler::new(player);
+        handler
+            .update_playback(
+                false,
+                None,
+                None,
+                Some(true),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(1),
+                Some("master".to_string()),
+                None,
+                false,
+                None,
+            )
+            .await
+            .unwrap();
         let id = handler.id;
         state
             .active_players
@@ -3535,6 +3559,13 @@ mod tests {
             headers.unwrap().get("Authorization").map(String::as_str),
             Some("new token")
         );
+
+        // What it plays goes on, and can still be paused
+        assert_eq!(stops.load(Ordering::SeqCst), 0);
+        let mut players = state.get_players(1, None).await;
+        assert_eq!(players.len(), 1);
+        players[0].pause(None).await.unwrap();
+        assert_eq!(pauses.load(Ordering::SeqCst), 1);
     }
 
     #[test_log::test(switchy_async::test)]
