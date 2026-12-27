@@ -2109,7 +2109,8 @@ mod sqlite_tests {
     use pretty_assertions::assert_eq;
     use serde_json::json;
     use switchy_database::DatabaseValue;
-    use switchy_database::query::FilterableQuery as _;
+    use switchy_database::query::{FilterableQuery as _, SortDirection};
+    use switchy_database::schema::ForeignKeyScope;
 
     const API_SOURCES_COLUMN: &str = "
             (
@@ -2183,6 +2184,93 @@ mod sqlite_tests {
         let db = switchy_database_connection::init_sqlite_rusqlite(None).unwrap();
 
         migrate_library_sqlite(&*db).await.unwrap();
+    }
+
+    #[test_log::test(switchy_async::test)]
+    #[serial_test::serial]
+    async fn foreign_keys_refer_to_tables_of_their_own_database() {
+        let library = switchy_database_connection::init_sqlite_rusqlite(None).unwrap();
+        migrate_library_sqlite(&*library).await.unwrap();
+        let config = switchy_database_connection::init_sqlite_rusqlite(None).unwrap();
+        migrate_config_sqlite(&*config).await.unwrap();
+
+        for db in [library, config] {
+            // `list_foreign_keys` leaves out the keys to tables that don't exist
+            let dangling = db
+                .query_raw(
+                    "
+                    SELECT m.name, f.`table` FROM sqlite_master m
+                    JOIN pragma_foreign_key_list(m.name) f
+                    WHERE m.type = 'table' AND NOT EXISTS (
+                        SELECT 1 FROM sqlite_master r
+                        WHERE r.type = 'table' AND r.name = f.`table` COLLATE NOCASE
+                    )
+                    ",
+                )
+                .await
+                .unwrap();
+            assert_eq!(dangling, []);
+        }
+    }
+
+    #[test_log::test(switchy_async::test)]
+    #[serial_test::serial]
+    async fn active_players_are_kept_without_their_reference_to_players() {
+        let db = switchy_database_connection::init_sqlite_sqlx(None)
+            .await
+            .unwrap();
+        migrate_library_sqlite_until(&*db, Some("2026-12-26-190000_create_scan_issues"))
+            .await
+            .unwrap();
+        // Only a library from before `players` moved to the config database can have such rows,
+        // and it still has the table
+        db.exec_raw(
+            "
+            CREATE TABLE players (id INTEGER PRIMARY KEY NOT NULL);
+            INSERT INTO players (id) VALUES (7), (8);
+            INSERT INTO session_playlists (id) VALUES (1);
+            INSERT INTO sessions (id, session_playlist_id, name) VALUES (1, 1, 'session');
+            INSERT INTO active_players (id, session_id, player_id, created, updated)
+                VALUES (3, 1, 7, 'then', 'later'), (5, 1, 8, 'then', 'later');
+
+            -- Its session was deleted with a tool that has foreign keys off
+            PRAGMA foreign_keys = OFF;
+            INSERT INTO active_players (id, session_id, player_id) VALUES (6, 2, 7);
+            PRAGMA foreign_keys = ON;
+            ",
+        )
+        .await
+        .unwrap();
+        let rows = async || {
+            db.select("active_players")
+                .columns(&["id", "session_id", "player_id", "created", "updated"])
+                .sort("id", SortDirection::Asc)
+                .execute(&*db)
+                .await
+                .unwrap()
+        };
+        let mut before = rows().await;
+        assert_eq!(before.len(), 3);
+        before.pop();
+
+        let migrations = get_sqlite_library_migrations().await.unwrap();
+        let migration = migrations
+            .iter()
+            .find(|x| x.id() == "2026-12-27-130000_drop_players_reference_from_active_players")
+            .unwrap();
+        assert!(migration.is_transactional());
+        migrate_library_sqlite(&*db).await.unwrap();
+
+        assert_eq!(rows().await, before);
+        let referenced = db
+            .list_foreign_keys(&ForeignKeyScope::Schema(None))
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|key| key.table.name == "active_players")
+            .map(|key| key.foreign_key.referenced_table)
+            .collect::<Vec<_>>();
+        assert_eq!(referenced, ["sessions"]);
     }
 
     #[test_log::test(switchy_async::test)]

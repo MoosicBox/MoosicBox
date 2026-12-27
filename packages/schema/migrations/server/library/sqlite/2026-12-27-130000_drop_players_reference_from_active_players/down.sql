@@ -1,0 +1,1 @@
+-- No revert: earlier versions work with this table too, and the reference would break them again
