@@ -39,13 +39,14 @@ use std::{
     collections::BTreeMap,
     future::poll_fn,
     io,
+    net::{IpAddr, SocketAddr},
     pin::Pin,
     sync::{Arc, Mutex, MutexGuard, Weak},
     task::{Context, Poll, Waker},
     time::Duration,
 };
 
-use crate::net::{SIMULATED, rt::time::Instant};
+use crate::net::{ConnectError, SIMULATED, rt::time::Instant};
 use switchy_async::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadBuf};
 use switchy_async::socket::Keepalive;
 use switchy_http_wire::{
@@ -371,7 +372,7 @@ struct Host {
     open: usize,
     waiters: Vec<Waker>,
     #[cfg(feature = "http2")]
-    h2: Option<crate::h2_client::H2Connection>,
+    h2: Option<(crate::h2_client::H2Connection, Option<SocketAddr>)>,
     /// A connection that may negotiate HTTP/2 is being set up: other requests wait for
     /// it rather than open their own.
     probing: bool,
@@ -400,6 +401,8 @@ impl std::fmt::Debug for Pool {
 struct Slot {
     inner: Weak<Inner>,
     key: String,
+    /// The server's address, if the connection goes to the server itself.
+    remote: Option<SocketAddr>,
 }
 
 impl Drop for Slot {
@@ -450,7 +453,7 @@ enum Acquired {
     /// A place for a new connection; `true` if it probes for HTTP/2 (see `Probe`).
     New(Slot, bool),
     #[cfg(feature = "http2")]
-    H2(crate::h2_client::H2Connection),
+    H2(crate::h2_client::H2Connection, Option<SocketAddr>),
 }
 
 /// TLS as configured, by the protocols it offers.
@@ -558,6 +561,7 @@ impl Client {
             headers: Headers::new(),
             body: Vec::new(),
             timeout: self.inner.timeout,
+            addresses: None,
             error: None,
         }
     }
@@ -629,6 +633,21 @@ impl Client {
     }
 }
 
+/// Decides which addresses a request may connect to.
+#[derive(Clone)]
+struct AddressRule(Arc<dyn Fn(IpAddr) -> bool + Send + Sync>);
+
+impl std::fmt::Debug for AddressRule {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AddressRule")
+    }
+}
+
+/// Whether `rule` lets a request use a connection to `remote`.
+fn may_use(rule: Option<&AddressRule>, remote: Option<SocketAddr>) -> bool {
+    rule.is_none_or(|rule| remote.is_some_and(|remote| (rule.0)(remote.ip())))
+}
+
 /// A request being configured.
 #[derive(Debug)]
 pub struct RequestBuilder {
@@ -638,6 +657,7 @@ pub struct RequestBuilder {
     headers: Headers,
     body: Vec<u8>,
     timeout: Option<Duration>,
+    addresses: Option<AddressRule>,
     error: Option<Error>,
 }
 
@@ -708,6 +728,19 @@ impl RequestBuilder {
         self
     }
 
+    /// Connect only to addresses that are `allowed`, on every redirect, too. The rule is asked
+    /// about the addresses that the host resolves to, before anything is sent to them, and
+    /// about connections that were kept. If none is allowed, the request fails with
+    /// [`Error::Address`].
+    ///
+    /// A proxy resolves hosts itself, so the rule is not asked for requests that go through one,
+    /// nor for responses from the client's cache.
+    #[must_use]
+    pub fn connect_to(mut self, allowed: impl Fn(IpAddr) -> bool + Send + Sync + 'static) -> Self {
+        self.addresses = Some(AddressRule(Arc::new(allowed)));
+        self
+    }
+
     /// Send the request and read the response head, following redirects.
     ///
     /// # Errors
@@ -729,6 +762,7 @@ impl RequestBuilder {
         if !matches!(url.scheme(), Scheme::Http | Scheme::Https) {
             return Err(Error::Url(switchy_http_wire::Error::UnsupportedScheme));
         }
+        let addresses = self.addresses.as_ref();
         let mut method = self.method;
         let mut headers = self.headers;
         let mut body = Some(self.body);
@@ -756,13 +790,26 @@ impl RequestBuilder {
             #[cfg(feature = "cache")]
             let response = self
                 .client
-                .fetch(&method, &url, &headers, body.as_deref(), deadline)
+                .fetch(
+                    &method,
+                    &url,
+                    &headers,
+                    body.as_deref(),
+                    deadline,
+                    addresses,
+                )
                 .await?;
             #[cfg(not(feature = "cache"))]
             let response = within(
                 deadline,
-                self.client
-                    .exchange(&method, &url, &headers, body.as_deref(), deadline),
+                self.client.exchange(
+                    &method,
+                    &url,
+                    &headers,
+                    body.as_deref(),
+                    deadline,
+                    addresses,
+                ),
             )
             .await??;
             #[cfg(feature = "cookies")]
@@ -833,9 +880,12 @@ impl Client {
         headers: &Headers,
         body: Option<&[u8]>,
         deadline: Option<Instant>,
+        addresses: Option<&AddressRule>,
     ) -> Result<Response, Error> {
         let inner = &self.inner;
         let proxy = inner.proxies.for_url(url).cloned();
+        // (Which address a proxy connects to is not known here.)
+        let addresses = addresses.filter(|_| proxy.is_none());
         let forward = proxy.is_some() && url.scheme() == Scheme::Http;
         let request = Exchange {
             method,
@@ -860,26 +910,31 @@ impl Client {
         #[cfg(feature = "http2")]
         let mut refusals = 0;
         loop {
-            let (transport, slot, reused) = match self.acquire(&key, h2_possible).await {
+            let (transport, slot, reused) = match self.acquire(&key, h2_possible, addresses).await {
                 #[cfg(feature = "http2")]
-                Acquired::H2(connection) => match self.h2_exchange(&connection, &request).await {
-                    Err(None) if refusals < 2 => {
-                        refusals += 1;
-                        continue;
+                Acquired::H2(connection, remote) => {
+                    match self.h2_exchange(&connection, remote, &request).await {
+                        Err(None) if refusals < 2 => {
+                            refusals += 1;
+                            continue;
+                        }
+                        Err(None) => {
+                            return Err(Error::Http2("request refused by the server".to_owned()));
+                        }
+                        Err(Some(error)) => return Err(error),
+                        Ok(response) => return Ok(response),
                     }
-                    Err(None) => {
-                        return Err(Error::Http2("request refused by the server".to_owned()));
-                    }
-                    Err(Some(error)) => return Err(error),
-                    Ok(response) => return Ok(response),
-                },
+                }
                 Acquired::Idle(transport, slot) => (transport, slot, true),
-                Acquired::New(slot, probing) => {
+                Acquired::New(mut slot, probing) => {
                     let probe = probing.then(|| Probe {
                         inner: Arc::downgrade(inner),
                         key: key.clone(),
                     });
-                    let (transport, h2) = self.connect(url, proxy.as_ref(), h2_possible).await?;
+                    let (transport, h2, remote) = self
+                        .connect(url, proxy.as_ref(), h2_possible, addresses)
+                        .await?;
+                    slot.remote = remote;
                     #[cfg(feature = "http2")]
                     if h2 {
                         let connection = crate::h2_client::H2Connection::start(
@@ -888,10 +943,10 @@ impl Client {
                             inner.pool_config.idle_timeout,
                         );
                         if let Some(host) = inner.lock_pool().hosts.get_mut(&key) {
-                            host.h2 = Some(connection.clone());
+                            host.h2 = Some((connection.clone(), remote));
                         }
                         drop(probe);
-                        match self.h2_exchange(&connection, &request).await {
+                        match self.h2_exchange(&connection, remote, &request).await {
                             Err(None) if refusals < 2 => {
                                 refusals += 1;
                                 continue;
@@ -995,6 +1050,7 @@ impl Client {
     async fn h2_exchange(
         &self,
         connection: &crate::h2_client::H2Connection,
+        remote: Option<SocketAddr>,
         request: &Exchange<'_>,
     ) -> Result<Response, Option<Error>> {
         use crate::h2_client::OpenError;
@@ -1054,6 +1110,7 @@ impl Client {
                 empty,
             },
             deadline,
+            remote,
             client: self.clone(),
             #[cfg(any(
                 feature = "gzip",
@@ -1068,8 +1125,14 @@ impl Client {
     }
 
     /// An idle HTTP/1.1 connection, a usable HTTP/2 connection, or a place for a new
-    /// connection, waiting while the host is at its connection limit.
-    async fn acquire(&self, key: &str, h2_possible: bool) -> Acquired {
+    /// connection, waiting while the host is at its connection limit. Connections to
+    /// addresses that the request may not use are passed over.
+    async fn acquire(
+        &self,
+        key: &str,
+        h2_possible: bool,
+        addresses: Option<&AddressRule>,
+    ) -> Acquired {
         let inner = &self.inner;
         #[cfg(not(feature = "http2"))]
         let _ = h2_possible;
@@ -1092,13 +1155,16 @@ impl Client {
             let mut pool = inner.lock_pool();
             let host = pool.hosts.entry(key.to_owned()).or_default();
             #[cfg(feature = "http2")]
-            if h2_possible && let Some(connection) = &host.h2 {
-                if connection.is_usable() {
-                    return Poll::Ready(Acquired::H2(connection.clone()));
+            if h2_possible && let Some((connection, remote)) = &host.h2 {
+                if !connection.is_usable() {
+                    host.h2 = None;
+                } else if may_use(addresses, *remote) {
+                    return Poll::Ready(Acquired::H2(connection.clone(), *remote));
                 }
-                host.h2 = None;
             }
-            if let Some((transport, slot, _)) = host.idle.pop() {
+            let usable = (host.idle.iter()).rposition(|entry| may_use(addresses, entry.1.remote));
+            if let Some(at) = usable {
+                let (transport, slot, _) = host.idle.remove(at);
                 return Poll::Ready(Acquired::Idle(transport, slot));
             }
             let probe = h2_possible && !host.h1_only;
@@ -1114,12 +1180,21 @@ impl Client {
                     Slot {
                         inner: Arc::downgrade(inner),
                         key: key.to_owned(),
+                        remote: None,
                     },
                     probe,
                 ));
             }
-            host.waiters.push(cx.waker().clone());
-            drop(pool);
+            if host.idle.is_empty() {
+                host.waiters.push(cx.waker().clone());
+                drop(pool);
+            } else {
+                // Those left may not be used here, so one makes place for another.
+                let evicted = host.idle.remove(0);
+                drop(pool);
+                drop(evicted);
+                cx.waker().wake_by_ref();
+            }
             Poll::Pending
         })
         .await
@@ -1145,13 +1220,15 @@ impl Client {
     }
 
     /// Connect, tunnelling through `proxy` and negotiating TLS as needed. Returns
-    /// whether ALPN (or prior knowledge, for cleartext) selected HTTP/2.
+    /// whether ALPN (or prior knowledge, for cleartext) selected HTTP/2, and the server's
+    /// address if there is no proxy.
     async fn connect(
         &self,
         url: &Url,
         proxy: Option<&Url>,
         offer_h2: bool,
-    ) -> Result<(Transport, bool), Error> {
+        addresses: Option<&AddressRule>,
+    ) -> Result<(Transport, bool, Option<SocketAddr>), Error> {
         let inner = &self.inner;
         let connect_deadline = inner.connect_timeout.map(|t| Instant::now() + t);
         within(connect_deadline, async {
@@ -1159,9 +1236,20 @@ impl Client {
                 || (url.host_str(), url.port_or_default()),
                 |proxy| (proxy.host_str(), proxy.port_or_default()),
             );
-            let tcp = crate::net::connect(&host, port)
-                .await
-                .map_err(Error::Connect)?;
+            let tcp = match addresses {
+                None => crate::net::connect(&host, port)
+                    .await
+                    .map_err(Error::Connect)?,
+                Some(rule) => crate::net::connect_to(&host, port, |address| (rule.0)(address))
+                    .await
+                    .map_err(|error| match error {
+                        ConnectError::Address(address) => Error::Address(address),
+                        ConnectError::Io(error) => Error::Connect(error),
+                    })?,
+            };
+            let remote = (proxy.is_none())
+                .then(|| crate::net::peer_addr(&tcp).ok())
+                .flatten();
             if let Some(keepalive) = inner.tcp_keepalive {
                 // (Only an aid: the connection works without it.)
                 let _ = crate::net::set_keepalive(&tcp, keepalive);
@@ -1173,10 +1261,10 @@ impl Client {
                 tunnel(&mut tcp, url, proxy, inner.limits).await?;
             }
             if !url.scheme().is_secure() {
-                return Ok((tcp, offer_h2));
+                return Ok((tcp, offer_h2, remote));
             }
             let Some(tls) = &inner.tls else {
-                return Ok((tcp, false));
+                return Ok((tcp, false, remote));
             };
             let Transport::Plain(tcp) = tcp else {
                 unreachable!("TLS is only layered on a plain connection")
@@ -1192,7 +1280,7 @@ impl Client {
                 .await
                 .map_err(Error::io)?;
             let h2 = tls.get_ref().1.alpn_protocol() == Some(b"h2");
-            Ok((Transport::Tls(Box::new(tls)), h2))
+            Ok((Transport::Tls(Box::new(tls)), h2, remote))
         })
         .await?
     }
@@ -1224,6 +1312,7 @@ impl Client {
                         && kind != BodyKind::CloseDelimited
                         && head.status != 101;
                     let decoder = BodyDecoder::new(kind, limits, None).map_err(Error::Protocol)?;
+                    let remote = slot.remote;
                     let mut response = Response {
                         head,
                         body: Body::H1 {
@@ -1234,6 +1323,7 @@ impl Client {
                             key: key.to_owned(),
                         },
                         deadline,
+                        remote,
                         client: self.clone(),
                         #[cfg(any(
                             feature = "gzip",
@@ -1301,7 +1391,7 @@ impl Client {
         if self.inner.https_only && url.scheme() != Scheme::Wss {
             return Err(Error::Refused("https_only").into());
         }
-        let (mut transport, _) = self.connect(url, None, false).await?;
+        let (mut transport, ..) = self.connect(url, None, false, None).await?;
         let key = ws::client_key(crate::ws::nonce());
         let mut extra = headers.clone();
         if let Some(agent) = &self.inner.user_agent
@@ -1493,6 +1583,7 @@ pub struct Response {
     head: Head,
     body: Body,
     deadline: Option<Instant>,
+    remote: Option<SocketAddr>,
     client: Client,
     #[cfg(any(
         feature = "gzip",
@@ -1529,6 +1620,13 @@ impl Response {
     #[must_use]
     pub const fn status(&self) -> u16 {
         self.head.status
+    }
+
+    /// The address of the server that the response came from. There is none if it came through
+    /// a proxy or from the client's cache.
+    #[must_use]
+    pub const fn remote_addr(&self) -> Option<SocketAddr> {
+        self.remote
     }
 
     /// The header fields.

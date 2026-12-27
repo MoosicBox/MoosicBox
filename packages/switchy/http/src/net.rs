@@ -14,7 +14,10 @@ compile_error!(
     "switchy_http's `native` and `server` need a socket backend: enable `net-switchy`, `net-tokio` or `net-simulator`"
 );
 
-use std::{io, net::SocketAddr};
+use std::{
+    io,
+    net::{IpAddr, SocketAddr},
+};
 
 use switchy_async::socket::Keepalive;
 
@@ -102,6 +105,101 @@ pub async fn connect(host: &str, port: u16) -> io::Result<TcpStream> {
     }
 }
 
+/// Why [`connect_to`] gave no connection.
+pub enum ConnectError {
+    /// No address is allowed. This is the first.
+    Address(IpAddr),
+    /// Resolving or connecting failed.
+    Io(io::Error),
+}
+
+impl From<io::Error> for ConnectError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+/// Connect to `host:port` at an address that is `allowed`. The others hear nothing (but the
+/// simulator's, which has no lookup of its own, may see a connection that closes at once).
+///
+/// # Errors
+///
+/// * If resolving or connecting fails, or no address is allowed
+pub async fn connect_to(
+    host: &str,
+    port: u16,
+    allowed: impl Fn(IpAddr) -> bool + Send,
+) -> Result<TcpStream, ConnectError> {
+    #[cfg(all(feature = "net-switchy", not(feature = "simulator")))]
+    {
+        let found = switchy_async::net::lookup_host((host, port)).await?;
+        let addresses = allowed_of(found.collect(), allowed)?;
+        let stream = TcpStream::connect(&addresses[..]).await?;
+        let _ = stream.set_nodelay(true);
+        Ok(stream)
+    }
+    #[cfg(all(
+        feature = "net-tokio",
+        not(any(feature = "net-switchy", feature = "simulator"))
+    ))]
+    {
+        let host = host.to_owned();
+        let found = switchy_async::task::spawn_blocking(move || {
+            std::net::ToSocketAddrs::to_socket_addrs(&(host.as_str(), port)).map(Iterator::collect)
+        })
+        .await
+        .map_err(io::Error::other)??;
+        let mut last = io::Error::from(io::ErrorKind::AddrNotAvailable);
+        for address in allowed_of(found, allowed)? {
+            match TcpStream::connect(&address.to_string()).await {
+                Ok(stream) => return Ok(stream),
+                Err(error) => last = error,
+            }
+        }
+        Err(last.into())
+    }
+    #[cfg(any(
+        feature = "simulator",
+        not(any(feature = "net-switchy", feature = "net-tokio"))
+    ))]
+    {
+        let stream = connect(host, port).await?;
+        allowed_of(vec![peer_addr(&stream)?], allowed)?;
+        Ok(stream)
+    }
+}
+
+/// Those of `found` that are allowed.
+fn allowed_of(
+    found: Vec<SocketAddr>,
+    allowed: impl Fn(IpAddr) -> bool,
+) -> Result<Vec<SocketAddr>, ConnectError> {
+    let first = found.first().map(SocketAddr::ip);
+    let kept: Vec<_> = (found.into_iter())
+        .filter(|address| allowed(address.ip()))
+        .collect();
+    match first {
+        Some(first) if kept.is_empty() => Err(ConnectError::Address(first)),
+        _ => Ok(kept),
+    }
+}
+
+/// The address at the other end of `stream`.
+///
+/// # Errors
+///
+/// * If the operating system does not know it
+pub fn peer_addr(stream: &TcpStream) -> io::Result<SocketAddr> {
+    #[cfg(all(feature = "net-switchy", not(feature = "simulator")))]
+    {
+        stream.peer_addr()
+    }
+    #[cfg(any(feature = "simulator", not(feature = "net-switchy")))]
+    {
+        switchy_tcp::GenericTcpStream::peer_addr(stream)
+    }
+}
+
 /// Have the operating system ask a silent peer whether it is still there.
 ///
 /// # Errors
@@ -136,5 +234,26 @@ pub async fn accept(listener: &TcpListener) -> io::Result<(TcpStream, SocketAddr
                 switchy_tcp::Error::IO(error) => error,
                 other => io::Error::other(other),
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ConnectError, allowed_of};
+
+    #[test]
+    fn only_allowed_addresses_are_kept() {
+        let found = || {
+            ["10.0.0.1:80", "[::1]:80", "192.0.2.1:80"]
+                .map(|text| text.parse().unwrap())
+                .to_vec()
+        };
+        let kept = allowed_of(found(), |address| !address.is_loopback())
+            .ok()
+            .unwrap();
+        assert_eq!(kept, [found()[0], found()[2]]);
+        let refused = allowed_of(found(), |_| false).err();
+        assert!(matches!(refused, Some(ConnectError::Address(first)) if first == found()[0].ip()));
+        assert!(allowed_of(Vec::new(), |_| false).is_ok());
     }
 }

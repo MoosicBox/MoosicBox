@@ -16,6 +16,9 @@ pub enum Error {
     /// Resolving or connecting to the server failed.
     #[error("connect: {0}")]
     Connect(io::Error),
+    /// The request may not connect to this address, the first that its host has.
+    #[error("connecting to {0} is not allowed")]
+    Address(std::net::IpAddr),
     /// The deadline or connect timeout elapsed.
     #[error("timed out")]
     Timeout,

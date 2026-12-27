@@ -10,7 +10,7 @@ use crate::net::rt::time::Instant;
 use switchy_http_cache::{HttpCache, Lookup, Storage};
 use switchy_http_wire::{Headers, Url};
 
-use super::{Body, Client, Error, Head, Response, within};
+use super::{AddressRule, Body, Client, Error, Head, Response, within};
 
 /// A cache a client keeps responses in, which several clients may share.
 pub type SharedCache = Arc<Mutex<HttpCache<BoxedStorage>>>;
@@ -80,11 +80,12 @@ impl Client {
         headers: &Headers,
         body: Option<&[u8]>,
         deadline: Option<Instant>,
+        addresses: Option<&AddressRule>,
     ) -> Result<Response, Error> {
         let network = |headers: Headers| async move {
             within(
                 deadline,
-                self.exchange(method, url, &headers, body, deadline),
+                self.exchange(method, url, &headers, body, deadline, addresses),
             )
             .await?
         };
@@ -216,6 +217,7 @@ impl Client {
             head,
             body: Body::Memory(Some(body)),
             deadline,
+            remote: None,
             client: self.clone(),
             #[cfg(any(
                 feature = "gzip",

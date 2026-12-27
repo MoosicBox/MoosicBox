@@ -24,7 +24,7 @@ use std::{
     thread,
 };
 
-use switchy_http::native::Client;
+use switchy_http::native::{Client, Error};
 use switchy_http_wire::{
     Headers,
     h2::{Config, Connection, Event, RequestHead, request_head, response_fields},
@@ -324,6 +324,23 @@ fn prior_knowledge_large_bodies_and_uploads() {
         drop(dropped);
         let again = client.get(&format!("{base}/upload")).send().await.unwrap();
         assert_eq!(again.status(), 200);
+        assert_eq!(accepted.load(Ordering::SeqCst), 1);
+    });
+}
+
+#[test]
+fn a_kept_connection_is_used_only_where_its_address_is_allowed() {
+    common::block_on(async {
+        let (port, accepted) = h2c_server(echo_path());
+        let builder = Client::builder().no_proxy().http2_prior_knowledge(true);
+        let client = builder.build().unwrap();
+        let url = format!("http://127.0.0.1:{port}/a");
+        let response = client.get(&url).send().await.unwrap();
+        assert_eq!(response.remote_addr().unwrap().port(), port);
+        let refused = client.get(&url).connect_to(|_| false).send().await;
+        assert!(matches!(refused, Err(Error::Address(_))), "{refused:?}");
+        let allowed = client.get(&url).connect_to(|_| true).send().await.unwrap();
+        assert_eq!(allowed.remote_addr(), response.remote_addr());
         assert_eq!(accepted.load(Ordering::SeqCst), 1);
     });
 }

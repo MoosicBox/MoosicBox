@@ -21,7 +21,7 @@ use std::{
     time::Duration,
 };
 
-use switchy_http::native::{Client, PoolConfig};
+use switchy_http::native::{Client, Error, PoolConfig};
 use switchy_http_wire::{Limits, Parsed, parse_request};
 
 /// A keep-alive server answering every request on every connection, counting
@@ -164,5 +164,90 @@ fn no_idle_connections_kept_when_disabled() {
         fetch_all(&client, &format!("{base}/"), 1).await;
         assert_eq!(connections.load(Ordering::SeqCst), 2);
         assert_eq!(client.open_connections(&base), 0);
+    });
+}
+
+/// The addresses a request may not connect to hear nothing, and it uses no connection to them
+/// that another request opened.
+#[test]
+fn requests_connect_only_to_allowed_addresses() {
+    common::block_on(async {
+        let (base, connections, requests) = keep_alive_server();
+        // (Kept connections take up all places here.)
+        let client = Client::builder()
+            .no_proxy()
+            .pool(PoolConfig {
+                max_connections_per_host: 1,
+                ..PoolConfig::default()
+            })
+            .build()
+            .unwrap();
+        let named = base.replace("127.0.0.1", "localhost");
+        let refused = async |base: &str| {
+            let request = client
+                .get(base)
+                .connect_to(|address| !address.is_loopback());
+            let answer = common::time::timeout(Duration::from_secs(5), request.send()).await;
+            let error = answer.expect("it does not wait").err();
+            assert!(matches!(error, Some(Error::Address(_))), "{error:?}");
+        };
+        refused(&base).await;
+        refused(&named).await;
+        assert_eq!(connections.load(Ordering::SeqCst), 0);
+
+        fetch_all(&client, &base, 1).await;
+        refused(&base).await;
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+
+        fetch_all(&client, &base, 1).await;
+        let opened = connections.load(Ordering::SeqCst);
+        let allowed = client
+            .get(&base)
+            .connect_to(|address| address.is_loopback());
+        let response = allowed.send().await.unwrap();
+        let address = response.remote_addr().unwrap();
+        assert_eq!(format!("http://{address}"), base);
+        assert_eq!(connections.load(Ordering::SeqCst), opened);
+    });
+}
+
+#[test]
+fn redirects_lead_only_to_allowed_addresses() {
+    common::block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 1024]).unwrap();
+            let head = "HTTP/1.1 302 Found\r\nContent-Length: 0";
+            write!(
+                stream,
+                "{head}\r\nLocation: http://127.0.0.2:{port}/\r\n\r\n"
+            )
+            .unwrap();
+        });
+        let client = Client::builder().no_proxy().build().unwrap();
+        let request = client.get(&format!("http://127.0.0.1:{port}/"));
+        let request = request.connect_to(|address| address.to_string() == "127.0.0.1");
+        match request.send().await {
+            Err(Error::Address(address)) => assert_eq!(address.to_string(), "127.0.0.2"),
+            other => panic!("{other:?}"),
+        }
+        server.join().unwrap();
+    });
+}
+
+/// A proxy finds the host, so there is no address to ask about.
+#[test]
+fn proxies_connect_where_they_like() {
+    common::block_on(async {
+        let (proxy, _, requests) = keep_alive_server();
+        let client = Client::builder().proxy(&proxy).unwrap().build().unwrap();
+        let request = client.get("http://origin.test/").connect_to(|_| false);
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.remote_addr(), None);
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
     });
 }
