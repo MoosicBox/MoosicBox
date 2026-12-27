@@ -58,6 +58,15 @@ button fx-click=fx {
 } { "Show Modal If Hidden" }
 ```
 
+`element()` takes a CSS selector, so an ID needs its `#`: `element("my-id")` looks for a `<my-id>`
+tag and does nothing in a browser. This holds for variables too. For a bare ID, use
+`element_by_id(id)`:
+
+```rust
+let id = "my-id";
+button fx-click=fx { element_by_id(id).show(); } { "Show" }
+```
+
 **Available element methods:**
 
 - `element(selector).show()` - Show the element
