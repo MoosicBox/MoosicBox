@@ -89,25 +89,59 @@ pub fn artist_cover_img(host: &str, artist: &ApiArtist, size: u16) -> Containers
     )
 }
 
+/// A section of an artist's page: the artist's albums of one type from one
+/// source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtistSection {
+    /// The source of the albums.
+    pub source: ApiSource,
+    /// The artist's id at that source.
+    pub artist_id: Id,
+    /// The type of the albums.
+    pub album_type: AlbumType,
+}
+
+/// The sections of `artist`'s page, in order: the artist's own source first,
+/// then every other source it's on. Playing the artist plays them, too.
+#[must_use]
+pub fn artist_sections(artist: &ApiArtist) -> Vec<ArtistSection> {
+    std::iter::once((&artist.api_source, &artist.artist_id))
+        .chain(
+            artist
+                .api_sources
+                .iter()
+                .filter(|x| x.source != artist.api_source)
+                .map(|x| (&x.source, &x.id)),
+        )
+        .flat_map(|(source, artist_id)| {
+            [
+                AlbumType::Lp,
+                AlbumType::EpsAndSingles,
+                AlbumType::Compilations,
+            ]
+            .map(|album_type| ArtistSection {
+                source: source.clone(),
+                artist_id: artist_id.clone(),
+                album_type,
+            })
+        })
+        .collect()
+}
+
 /// Renders the artist detail page content.
 ///
 /// Displays artist information and albums grouped by type and source, loaded via `HyperChad`.
 #[must_use]
 pub fn artist_page_content(state: &State, artist: &ApiArtist) -> Containers {
-    fn source_html(
-        artist_id: &Id,
-        source: &ApiSource,
-        album_type: AlbumType,
-        size: u16,
-    ) -> Containers {
+    fn section_html(section: &ArtistSection, size: u16) -> Containers {
         container! {
             div
                 hx-get={
                     "/artists/albums-list"
-                    "?artistId="(artist_id)
+                    "?artistId="(section.artist_id)
                     "&size="(size)
-                    "&source="(source)
-                    "&albumType="(album_type)
+                    "&source="(section.source)
+                    "&albumType="(section.album_type)
                 }
                 hx-trigger="load"
                 hidden=(true)
@@ -131,25 +165,9 @@ pub fn artist_page_content(state: &State, artist: &ApiArtist) -> Containers {
         next,
     };
 
-    // The artist's own source first, then every other source it's on
-    let sources = std::iter::once((&artist.api_source, &artist.artist_id))
-        .chain(
-            artist
-                .api_sources
-                .iter()
-                .filter(|x| x.source != artist.api_source)
-                .map(|x| (&x.source, &x.id)),
-        )
-        .flat_map(|(source, artist_id)| {
-            [
-                AlbumType::Lp,
-                AlbumType::EpsAndSingles,
-                AlbumType::Compilations,
-            ]
-            .into_iter()
-            .map(move |album_type| source_html(artist_id, source, album_type, size))
-        })
-        .flatten()
+    let sections = artist_sections(artist)
+        .iter()
+        .flat_map(|section| section_html(section, size))
         .collect::<Containers>();
 
     artist_layout(
@@ -167,7 +185,7 @@ pub fn artist_page_content(state: &State, artist: &ApiArtist) -> Containers {
             &artist.artist_id,
             &artist.api_source,
         )),
-        &sources,
+        &sections,
     )
 }
 
