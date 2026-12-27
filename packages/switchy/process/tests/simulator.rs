@@ -301,14 +301,20 @@ fn whole_programs_share_nothing_and_end_with_their_threads() {
 /// Its standard streams are its own, and its exit ends it wherever it is called.
 #[test]
 fn a_whole_program_reads_prints_and_exits() {
-    use std::io::{Read as _, Write as _};
+    use std::io::{BufRead as _, Read as _, Write as _};
 
     fn main_of_a_program() -> i32 {
         use switchy_process::IsTerminal as _;
 
         assert!(!switchy_process::stdin().is_terminal());
         assert!(!switchy_process::stdout().is_terminal());
+        // Lines, each by a reader of its own, and the rest.
         let mut line = String::new();
+        switchy_process::stdin().read_line(&mut line).unwrap();
+        assert_eq!(line, "first\n");
+        let second = switchy_process::stdin().lock().lines().next();
+        assert_eq!(second.unwrap().unwrap(), "second");
+        line.clear();
         switchy_process::stdin().read_to_string(&mut line).unwrap();
         switchy_process::println!("heard {line}");
         switchy_process::eprint!("{}", "and complained");
@@ -333,7 +339,7 @@ fn a_whole_program_reads_prints_and_exits() {
                     .spawn()
                     .unwrap();
                 let mut stdin = child.stdin.take().unwrap();
-                stdin.write_all(b"this").unwrap();
+                stdin.write_all(b"first\nsecond\nthis").unwrap();
                 drop(stdin);
                 let output = child.wait_with_output().unwrap();
                 assert_eq!(output.status.code(), Some(3));
