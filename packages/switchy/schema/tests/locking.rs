@@ -4,10 +4,18 @@
 
 mod common;
 
-use std::time::Duration;
+use std::{
+    pin::pin,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use common::{TABLE, applied, creates, postgres, postgres_again, runner, runner_of, sqlite};
-use switchy_database::Database;
+use switchy_async::futures::future::{Either, pending, select};
+use switchy_database::{Database, DatabaseError, Executable};
 use switchy_schema::{
     MigrationError,
     discovery::code::CodeMigration,
@@ -186,5 +194,85 @@ async fn a_slow_migration_keeps_the_lock_on_postgres() {
             );
         }
         slow().rollback(&*db, RollbackStrategy::All).await.unwrap();
+    }
+}
+
+/// Runs its SQL, and then never ends as long as it `hangs`.
+struct Hanging {
+    sql: &'static str,
+    hangs: Arc<AtomicBool>,
+    is_reached: Arc<AtomicBool>,
+}
+
+#[async_trait::async_trait]
+impl Executable for Hanging {
+    async fn execute(&self, db: &dyn Database) -> Result<(), DatabaseError> {
+        db.exec_raw(self.sql).await?;
+        // There are no tables while the checksum is made
+        if self.hangs.load(Ordering::SeqCst) && db.table_exists("t_001").await? {
+            self.is_reached.store(true, Ordering::SeqCst);
+            pending::<()>().await;
+        }
+        Ok(())
+    }
+}
+
+/// Drop what a runner does as soon as its migration is half done.
+async fn cancel(
+    work: impl Future<Output = Result<(), MigrationError>>,
+    is_reached: &AtomicBool,
+    name: &str,
+) {
+    is_reached.store(false, Ordering::SeqCst);
+    let reached = async {
+        while !is_reached.load(Ordering::SeqCst) {
+            switchy_async::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    if let Either::Left((result, _)) = select(pin!(work), pin!(reached)).await {
+        panic!("{name}: it ended before it was cancelled: {result:?}");
+    }
+}
+
+#[switchy_async::test(real_time)]
+async fn a_cancelled_runner_changes_nothing_and_the_next_one_finishes() {
+    let directory = tempfile::tempdir().unwrap();
+    for (name, db) in common::databases(directory.path(), "switchy_schema_cancelled").await {
+        let db = &*db;
+        let hangs = Arc::new(AtomicBool::new(true));
+        let is_reached = Arc::new(AtomicBool::new(false));
+        let hanging = |sql| {
+            Box::new(Hanging {
+                sql,
+                hangs: hangs.clone(),
+                is_reached: is_reached.clone(),
+            })
+        };
+        let runner = quick(runner_of([
+            creates("001"),
+            CodeMigration::new(
+                "002".to_string(),
+                hanging("CREATE TABLE t_002 (id INTEGER)"),
+                Some(hanging("DROP TABLE t_002")),
+            ),
+        ]));
+
+        cancel(runner.run(db), &is_reached, name).await;
+        assert!(!db.table_exists("t_002").await.unwrap(), "{name}");
+        assert_eq!(applied(&runner, db).await, ["001"], "{name}");
+        hangs.store(false, Ordering::SeqCst);
+        runner.run(db).await.unwrap();
+        assert!(db.table_exists("t_002").await.unwrap(), "{name}");
+        assert_eq!(applied(&runner, db).await, ["001", "002"], "{name}");
+
+        hangs.store(true, Ordering::SeqCst);
+        let rollback = runner.rollback(db, RollbackStrategy::All);
+        cancel(rollback, &is_reached, name).await;
+        assert!(db.table_exists("t_002").await.unwrap(), "{name}");
+        assert_eq!(applied(&runner, db).await, ["001", "002"], "{name}");
+        hangs.store(false, Ordering::SeqCst);
+        runner.rollback(db, RollbackStrategy::All).await.unwrap();
+        assert!(!db.table_exists("t_002").await.unwrap(), "{name}");
+        assert_eq!(applied(&runner, db).await.len(), 0, "{name}");
     }
 }

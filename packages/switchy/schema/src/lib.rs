@@ -378,7 +378,7 @@ pub enum MigrationError {
         migrations: Vec<String>,
         /// Who has the lock, and may still be running them
         ///
-        /// `None` if nobody has it.
+        /// `None` if nobody has it, or in a dry run, which doesn't look.
         owner: Option<String>,
     },
 

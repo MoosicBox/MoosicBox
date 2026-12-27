@@ -111,6 +111,8 @@ impl MigrationLock {
         let started = Instant::now();
         let mut seen: Option<(Holder, Instant)> = None;
         let mut failures = 0;
+        let mut takeover_from = None;
+        let mut takeover_error = None;
 
         loop {
             let left = config.timeout.saturating_sub(started.elapsed());
@@ -131,11 +133,17 @@ impl MigrationLock {
                                     });
                                 }
                             }
-                            log::warn!("Taking the migration lock over from {}", holder.owner);
+                            if takeover_from.as_ref() != Some(&holder.owner) {
+                                log::warn!(
+                                    "Trying to take over the migration lock from {}",
+                                    holder.owner
+                                );
+                                takeover_from = Some(holder.owner.clone());
+                            }
                             let takeover = lock.take_over(db, &holder);
                             match timeout(left.max(POLL_INTERVAL), takeover).await {
                                 Ok(Ok(())) | Err(_) => {}
-                                Ok(Err(e)) => error = Some(e),
+                                Ok(Err(e)) => takeover_error = Some(e),
                             }
                         }
                     }
@@ -159,6 +167,9 @@ impl MigrationLock {
             }
 
             if started.elapsed() >= config.timeout {
+                if let Some(error) = takeover_error {
+                    log::warn!("Failed to take over the migration lock: {error:?}");
+                }
                 return Err(MigrationError::Locked {
                     owner: seen.map_or_else(|| "unknown".to_string(), |(x, _)| x.owner),
                 });

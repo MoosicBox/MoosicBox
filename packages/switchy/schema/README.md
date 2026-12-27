@@ -389,7 +389,7 @@ Only one runner at a time changes a database. It has the lock, which is a row in
 table `__switchy_migrations_lock`, and others wait for it:
 
 - After 60 seconds they give up with `MigrationError::Locked`.
-- When a runner crashed, the next one takes the lock over after 10 seconds.
+- When a runner crashed or was cancelled, the next one takes the lock over after 10 seconds.
 - It doesn't when a migration outside of a transaction is in progress. That's a
   `MigrationError::DirtyState` after the 10 seconds, also when the migration is only slow.
   The error names the runner. Only when that's gone, say how it ended with
