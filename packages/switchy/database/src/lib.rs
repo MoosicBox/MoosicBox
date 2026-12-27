@@ -3209,6 +3209,22 @@ pub trait Database: Send + Sync + std::fmt::Debug {
         Ok(vec![self.query_raw_result(query, params).await?])
     }
 
+    /// Whether a transaction covers changes to the schema, so that rolling it
+    /// back undoes them too
+    ///
+    /// Not on `MySQL` and Oracle, which commit before and after each of them, nor
+    /// on `ClickHouse`, which has no transactions.
+    fn has_transactional_ddl(&self) -> bool {
+        true
+    }
+
+    /// Whether a column of unlimited text can be in an index or a key
+    ///
+    /// Not on `MySQL`, Oracle and SQL Server. Their columns need a length for that.
+    fn can_index_text(&self) -> bool {
+        true
+    }
+
     /// Begin a database transaction
     ///
     /// # Errors

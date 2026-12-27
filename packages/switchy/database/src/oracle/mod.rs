@@ -1051,6 +1051,14 @@ macro_rules! impl_database {
 pub(crate) use impl_database;
 
 impl_database!(OracleDatabase, {
+    fn has_transactional_ddl(&self) -> bool {
+        false
+    }
+
+    fn can_index_text(&self) -> bool {
+        false
+    }
+
     async fn begin_transaction(
         &self,
     ) -> Result<Box<dyn crate::DatabaseTransaction>, crate::DatabaseError> {

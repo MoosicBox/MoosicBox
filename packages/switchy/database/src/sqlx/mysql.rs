@@ -514,6 +514,14 @@ async fn mysql_get_column_dependencies(
 #[async_trait]
 #[allow(clippy::significant_drop_tightening)]
 impl Database for MySqlSqlxDatabase {
+    fn has_transactional_ddl(&self) -> bool {
+        false
+    }
+
+    fn can_index_text(&self) -> bool {
+        false
+    }
+
     async fn query(&self, query: &SelectQuery<'_>) -> Result<Vec<crate::Row>, DatabaseError> {
         if query
             .filters

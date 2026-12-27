@@ -962,6 +962,10 @@ impl crate::Database for ClickHouseDatabase {
         introspection::view_definition(self, relation).await
     }
 
+    fn has_transactional_ddl(&self) -> bool {
+        false
+    }
+
     async fn begin_transaction(
         &self,
     ) -> Result<Box<dyn crate::DatabaseTransaction>, DatabaseError> {
