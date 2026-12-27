@@ -308,7 +308,7 @@ fn token_error(error: TokenErrorCode, description: Option<String>) -> HttpRespon
         tags = ["Auth"],
         post,
         path = "/device/code",
-        description = "Start pairing a new device (RFC 8628 device authorization). The device shows the user code and asks for tokens with the device code while a signed-in device approves it. The server's first device is approved at once when it's on the server's network or gives the setup code from the server's log.",
+        description = "Start pairing a new device (RFC 8628 device authorization). The device shows the user code and asks for tokens with the device code while a signed-in device approves it. The server's first device is approved at once when it's on the server's network, and any device that gives the setup code from the server's log.",
         request_body = moosicbox_auth_models::DeviceAuthorizationRequest,
         responses(
             (status = 200, description = "The pairing request", body = moosicbox_auth_models::DeviceAuthorizationResponse),

@@ -11,8 +11,11 @@
 //!
 //! The server's first device needs no approval: while no device is signed in,
 //! a device on the server's own network becomes its owner as soon as it
-//! asks, and so does one anywhere else that gives the one-time setup code the
-//! server logs.
+//! asks.
+//!
+//! The one-time setup code the server logs signs a device in from anywhere,
+//! also once other devices are signed in: a server can't tell when those are
+//! lost.
 //!
 //! A magic link, made by a device that's already signed in or by the server
 //! program's `sign-in-link` command, signs a new device in without a code
@@ -419,7 +422,10 @@ impl DeviceAuth {
             .value("require_sign_in", i64::from(require))
             .execute(&**db)
             .await?;
-        self.inner.require_sign_in.store(require, Ordering::Relaxed);
+        let was_required = self.inner.require_sign_in.swap(require, Ordering::Relaxed);
+        if require && !was_required {
+            self.log_setup_code();
+        }
         Ok(())
     }
 
@@ -433,25 +439,33 @@ impl DeviceAuth {
         read(&self.inner.active_devices).contains(device_id)
     }
 
-    /// Logs the one-time setup code while no device is signed in, so the
-    /// first device can pair from outside the server's network.
+    /// Logs the one-time setup code while the server requires sign-in or no
+    /// device is signed in, so whoever reads the log can always sign in.
     pub fn log_setup_code(&self) {
-        if self.has_devices() {
+        let has_devices = self.has_devices();
+        if has_devices && !self.require_sign_in() {
             return;
         }
         let code = format_code(&lock(&self.inner.setup_code).code);
-        log::info!(
-            "No devices are signed in to this server yet. The first device to pair from this \
-             server's network becomes its owner. To pair the first device from anywhere else, \
-             use the setup code {code}"
-        );
+        if has_devices {
+            log::info!(
+                "To sign a device in without one that's signed in already, use the setup code \
+                 {code} or a link from `moosicbox-server sign-in-link`"
+            );
+        } else {
+            log::info!(
+                "No devices are signed in to this server yet. The first device to pair from this \
+                 server's network becomes its owner. To pair the first device from anywhere \
+                 else, use the setup code {code} or a link from `moosicbox-server sign-in-link`"
+            );
+        }
     }
 
     /// Starts pairing a new device called `name`.
     ///
-    /// While no device is signed in, the request is approved at once, making
-    /// the device the server's owner, when it comes from the server's own
-    /// network or gives the logged setup code. Otherwise it waits for a
+    /// The request is approved at once when it gives the logged setup code or,
+    /// while no device is signed in, comes from the server's own network. The
+    /// first device becomes the server's owner. Otherwise it waits for a
     /// signed-in device to [`approve`](Self::approve) it.
     ///
     /// # Errors
@@ -478,16 +492,16 @@ impl DeviceAuth {
             return Err(PairingError::InvalidName);
         }
 
-        // The setup code only matters until the first device signs in
-        let setup_code_matches = match setup_code.map(normalize_code) {
-            Some(code) if !code.is_empty() && !self.has_devices() => {
-                Some(self.check_setup_code(&code)?)
+        // It works with signed-in devices too, which may all be lost
+        let has_setup_code = match setup_code.map(normalize_code) {
+            Some(code) if !code.is_empty() => {
+                if !self.check_setup_code(&code)? {
+                    return Err(PairingError::WrongSetupCode);
+                }
+                true
             }
-            _ => None,
+            _ => false,
         };
-        if setup_code_matches == Some(false) {
-            return Err(PairingError::WrongSetupCode);
-        }
 
         let now = now();
         let device_code = random_hex(32).map_err(DeviceAuthError::from)?;
@@ -512,9 +526,8 @@ impl DeviceAuth {
             || pairings
                 .values()
                 .any(|pairing| pairing.status == PairingStatus::Approved { owner: true });
-        let becomes_owner = !self.has_devices()
-            && !owner_taken
-            && (origin.local_network || setup_code_matches == Some(true));
+        let owner = !self.has_devices() && !owner_taken;
+        let is_approved = has_setup_code || (owner && origin.local_network);
 
         let user_code = loop {
             let code = random_code().map_err(DeviceAuthError::from)?;
@@ -532,8 +545,8 @@ impl DeviceAuth {
                 expires: now + PAIRING_TTL,
                 interval: POLL_INTERVAL_SECS,
                 last_poll: None,
-                status: if becomes_owner {
-                    PairingStatus::Approved { owner: true }
+                status: if is_approved {
+                    PairingStatus::Approved { owner }
                 } else {
                     PairingStatus::Pending
                 },
@@ -541,8 +554,9 @@ impl DeviceAuth {
         );
         drop(pairings);
 
-        if becomes_owner {
-            log::info!("'{name}' is pairing as this server's owner");
+        if is_approved {
+            let owner = if owner { " as this server's owner" } else { "" };
+            log::info!("'{name}' is pairing{owner}");
         } else {
             log::info!(
                 "'{name}' is waiting to pair with the code {}",
@@ -1462,14 +1476,35 @@ mod tests {
         assert!(auth.devices(None).await.unwrap().devices[0].owner);
         assert!(auth.verify_access_token(&tokens.access_token).is_some());
 
-        // Once a device is signed in, a setup code doesn't skip approval
-        let other = auth
-            .start_pairing("Other phone", Some(&code), REMOTE)
+        assert!(matches!(
+            auth.start_pairing("Other phone", Some(&code), REMOTE),
+            Err(PairingError::WrongSetupCode)
+        ));
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn the_setup_code_signs_in_when_the_only_device_lost_its_sign_in() {
+        let db = config_db().await;
+        let auth = DeviceAuth::init(db.clone(), None, false).await.unwrap();
+        auth.set_require_sign_in(true).await.unwrap();
+        owner(&auth).await;
+        // As after 90 days without use. The server can't know when an app
+        // forgot its tokens, so it still counts as signed in
+        db.delete("auth_refresh_tokens")
+            .execute(&*db)
+            .await
             .unwrap();
-        assert_eq!(
-            rejected(auth.poll(&other.device_code).await),
-            TokenErrorCode::AuthorizationPending
-        );
+
+        let auth = DeviceAuth::init(db, None, false).await.unwrap();
+        assert!(auth.has_devices());
+        let code = lock(&auth.inner.setup_code).code.clone();
+        let pairing = auth.start_pairing("Phone", Some(&code), REMOTE).unwrap();
+        let tokens = auth.poll(&pairing.device_code).await.unwrap();
+
+        assert!(auth.verify_access_token(&tokens.access_token).is_some());
+        let devices = auth.devices(None).await.unwrap().devices;
+        let owners = devices.iter().filter(|device| device.owner).count();
+        assert_eq!((devices.len(), owners), (2, 1));
     }
 
     #[test_log::test(switchy_async::test)]

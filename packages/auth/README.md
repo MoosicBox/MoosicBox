@@ -39,18 +39,22 @@ Pairing follows the OAuth 2.0 Device Authorization Grant (RFC 8628):
    shows, so a stranger's request can't be approved by mistake.
 4. The new device's next token request gets its tokens.
 
-The first device needs no approval. While no device is signed in, a pairing
-request is approved at once, making that device the server's owner, when:
+A pairing request is approved at once, without a signed-in device, when:
 
-* it comes straight from the server's own network (a loopback, private or
-  link-local address, with no `Forwarded`, `X-Forwarded-For` or `X-Real-IP`
-  header and not through the tunnel), or
+* no device is signed in, and it comes straight from the server's own network
+  (a loopback, private or link-local address, with no `Forwarded`,
+  `X-Forwarded-For` or `X-Real-IP` header and not through the tunnel), or
 * it gives the one-time setup code the server logs at startup as
   `setup_code`. Five wrong codes make the server log a new one.
 
-Only one device becomes the owner, even if two ask at once. The same rules
-apply again if every device is signed out, so the owner can't be locked out
-for good.
+The first device becomes the server's owner, and only one does, even if two ask
+at once. That applies again if every device is signed out.
+
+A device counts as signed in until it's signed out on the server, even if its
+app forgot its tokens or they expired. So when all of them are lost, nobody can
+approve a new one. The setup code still works then, as does a link from
+`moosicbox-server sign-in-link`: whoever reads the server's log or files can't
+be locked out. The server logs the code whenever it requires sign-in.
 
 ### Tokens
 

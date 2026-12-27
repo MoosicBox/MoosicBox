@@ -42,8 +42,8 @@ pub struct DeviceAuthorizationRequest {
     /// The name the device goes by in the list of signed-in devices, such as
     /// "Living room laptop".
     pub name: String,
-    /// The one-time setup code from the server's log, which signs in the
-    /// server's first device from anywhere.
+    /// The one-time setup code from the server's log, which signs a device in
+    /// from anywhere, without a signed-in device to approve it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup_code: Option<String>,
 }

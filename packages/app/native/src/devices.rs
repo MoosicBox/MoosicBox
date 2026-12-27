@@ -99,13 +99,17 @@ pub fn device_name() -> String {
 
 /// Starts pairing with the server at `api_url`, replacing a pairing already
 /// in progress. A server with no signed-in devices yet signs this app in
-/// straight away when it's on the server's network.
+/// straight away when it's on the server's network, and any server does with
+/// the `setup_code` from its log.
 ///
 /// # Errors
 ///
 /// * [`RouteError::Reqwest`] if the server can't be reached
 /// * [`RouteError::AppState`] if the new sign-in can't be saved
-pub async fn start_pairing(api_url: &str) -> Result<PairingProgress, RouteError> {
+pub async fn start_pairing(
+    api_url: &str,
+    setup_code: Option<&str>,
+) -> Result<PairingProgress, RouteError> {
     let key = server_key(api_url);
     pairings().remove(&key);
 
@@ -113,7 +117,7 @@ pub async fn start_pairing(api_url: &str) -> Result<PairingProgress, RouteError>
         .post(&format!("{key}{DEVICE_AUTHORIZATION_PATH}"))
         .json(&DeviceAuthorizationRequest {
             name: device_name(),
-            setup_code: None,
+            setup_code: setup_code.map(ToString::to_string),
         })
         .send()
         .await?;
@@ -147,6 +151,48 @@ pub async fn start_pairing(api_url: &str) -> Result<PairingProgress, RouteError>
     Ok(check_pairing(api_url)
         .await?
         .unwrap_or_else(|| PairingProgress::Failed("Pairing was cancelled".to_string())))
+}
+
+/// Whether `value` is a setup code, such as `BCDF-GHJK`, rather than a link.
+fn is_setup_code(value: &str) -> bool {
+    value
+        .chars()
+        .all(|c| c.is_ascii_alphabetic() || c.is_whitespace() || c == '-')
+}
+
+/// Signs this app in to `connection`'s server with `code`, a setup code from
+/// its log or a sign-in link, for someone without a signed-in device.
+///
+/// # Errors
+///
+/// * [`RouteError::Reqwest`] if the server can't be reached
+/// * [`RouteError::AppState`] if the new sign-in can't be saved
+pub async fn sign_in_with_code(
+    connection: Connection,
+    code: &str,
+) -> Result<PairingProgress, RouteError> {
+    let code = code.trim();
+    if code.is_empty() {
+        return Ok(PairingProgress::Failed(
+            "Enter a setup code or a sign-in link".to_string(),
+        ));
+    }
+    if is_setup_code(code) {
+        return start_pairing(&connection.api_url, Some(code)).await;
+    }
+
+    if !code.contains("magicToken=") {
+        return Ok(PairingProgress::Failed(
+            "That's neither a setup code nor a sign-in link".to_string(),
+        ));
+    }
+
+    cancel_pairing(&connection.api_url);
+    match crate::routes::sign_in_with_token(connection, code).await {
+        Ok(_) => Ok(PairingProgress::SignedIn),
+        Err(RouteError::RouteFailed(message)) => Ok(PairingProgress::Failed(message.to_string())),
+        Err(e) => Err(e),
+    }
 }
 
 /// Checks on the pairing with the server at `api_url`, or `None` when there
@@ -304,13 +350,32 @@ pub async fn sign_out(connection: &Connection) -> Result<(), RouteError> {
     signed_in(&connection.api_url, None).await
 }
 
+/// The form of a setup code or a sign-in link.
+#[derive(serde::Deserialize)]
+struct CodeForm {
+    code: String,
+}
+
+/// Pairs with `connection`'s server, with the setup code or sign-in link in
+/// the form of `req` if it has one.
+async fn pair(req: &RouteRequest, connection: Connection) -> Result<PairingProgress, RouteError> {
+    if req.body.as_ref().is_some_and(|body| !body.is_empty()) {
+        let CodeForm { code } = req.parse_form()?;
+        sign_in_with_code(connection, &code).await
+    } else {
+        start_pairing(&connection.api_url, None).await
+    }
+}
+
 /// Handles pairing with a connection's server, named by the `name` query
-/// parameter: `POST` starts, `DELETE` cancels. Answers with the connection's
-/// sign-in state.
+/// parameter: `POST` starts, with a setup code or a sign-in link if the form
+/// has one, `DELETE` cancels, and `GET` asks for such a code. Answers with
+/// the connection's sign-in state.
 ///
 /// # Errors
 ///
 /// * [`RouteError::UnsupportedMethod`] for any other method
+/// * [`RouteError::ParseBody`] if the form is invalid
 /// * [`RouteError::MissingQueryParam`] if `name` is missing
 /// * [`RouteError::RouteFailed`] if there's no connection by that name
 /// * [`RouteError::Reqwest`] if the server can't be reached
@@ -328,7 +393,12 @@ pub async fn connection_pair_route(req: RouteRequest) -> Result<Content, RouteEr
         .ok_or_else(|| RouteError::RouteFailed(format!("No connection named {name}").into()))?;
 
     let state = match req.method {
-        Method::Post => match start_pairing(&connection.api_url).await {
+        Method::Get => {
+            // It would replace the form once it's approved or fails
+            cancel_pairing(&connection.api_url);
+            SignIn::EnterCode
+        }
+        Method::Post => match pair(&req, connection.clone()).await {
             Ok(progress) => SignIn::from(progress),
             Err(RouteError::Reqwest(e)) => {
                 log::debug!("connection_pair_route: {e:?}");
@@ -348,12 +418,14 @@ pub async fn connection_pair_route(req: RouteRequest) -> Result<Content, RouteEr
         .build())
 }
 
-/// Handles setup's pairing step: `POST` pairs again, and `GET` checks
-/// whether the app was approved, moving on to the music step once it is.
+/// Handles setup's pairing step: `POST` pairs again, with a setup code or a
+/// sign-in link if the form has one, and `GET` checks whether the app was
+/// approved, moving on to the music step once it is.
 ///
 /// # Errors
 ///
 /// * [`RouteError::UnsupportedMethod`] for any other method
+/// * [`RouteError::ParseBody`] if the form is invalid
 /// * [`RouteError::MissingConnection`] if setup hasn't chosen a server
 /// * [`RouteError::AppState`] if the new sign-in can't be saved
 pub async fn setup_pair_route(req: RouteRequest) -> Result<Content, RouteError> {
@@ -363,7 +435,7 @@ pub async fn setup_pair_route(req: RouteRequest) -> Result<Content, RouteError> 
         .ok_or(RouteError::MissingConnection)?;
 
     let progress = match req.method {
-        Method::Post => start_pairing(&connection.api_url).await,
+        Method::Post => pair(&req, connection).await,
         Method::Get => check_pairing(&connection.api_url)
             .await
             .map(|progress| progress.unwrap_or(PairingProgress::SignedIn)),
@@ -372,6 +444,23 @@ pub async fn setup_pair_route(req: RouteRequest) -> Result<Content, RouteError> 
 
     Ok(Content::builder()
         .with_fragments(setup_step(progress))
+        .build())
+}
+
+/// Handles setup's step that takes a setup code or a sign-in link, in place
+/// of the pairing step.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the method isn't GET
+#[allow(clippy::unused_async)]
+pub async fn setup_code_route(req: RouteRequest) -> Result<Content, RouteError> {
+    if req.method != Method::Get {
+        return Err(RouteError::UnsupportedMethod);
+    }
+
+    Ok(Content::builder()
+        .with_fragments(setup::enter_code_step())
         .build())
 }
 
@@ -603,6 +692,74 @@ mod tests {
             }
         );
         assert_eq!(SignIn::from(PairingProgress::SignedIn), SignIn::SignedIn);
+    }
+
+    #[test]
+    fn setup_codes_are_told_from_links() {
+        assert!(is_setup_code("BCDF-GHJK"));
+        assert!(is_setup_code("bcdf ghjk"));
+        assert!(!is_setup_code(
+            "http://localhost:8000/auth/magic-token?magicToken=a"
+        ));
+        assert!(!is_setup_code("BCDF-GHJ1"));
+    }
+
+    fn sign_in(code: &str, api_url: String) -> PairingProgress {
+        let connection = Connection {
+            name: "Server".to_string(),
+            api_url,
+            profile: None,
+            token: None,
+        };
+        switchy::unsync::runtime::Builder::new()
+            .build()
+            .unwrap()
+            .block_on(sign_in_with_code(connection, code))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_setup_code_is_sent_to_the_server() {
+        use std::io::{Read as _, Write as _};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = vec![];
+            let mut buffer = [0; 1024];
+            while !request.ends_with(b"}") {
+                let count = socket.read(&mut buffer).unwrap();
+                assert!(count > 0);
+                request.extend_from_slice(&buffer[..count]);
+            }
+            let body =
+                r#"{"error":"invalid_request","error_description":"That setup code isn't right"}"#;
+            let head = "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json";
+            write!(
+                socket,
+                "{head}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            String::from_utf8(request).unwrap()
+        });
+
+        assert_eq!(
+            sign_in(" BCDF-GHJK ", api_url),
+            PairingProgress::Failed("That setup code isn't right".to_string())
+        );
+        let request = server.join().unwrap();
+        assert!(request.starts_with("POST /auth/device/code"), "{request}");
+        assert!(request.contains(r#""setup_code":"BCDF-GHJK""#), "{request}");
+    }
+
+    #[test]
+    fn neither_a_code_nor_a_link_is_not_sent() {
+        for code in ["", "BCDF-GHJ1", "https://example.com"] {
+            let progress = sign_in(code, "http://127.0.0.1:9".to_string());
+            assert!(matches!(progress, PairingProgress::Failed(_)), "{code}");
+        }
     }
 
     #[test]
