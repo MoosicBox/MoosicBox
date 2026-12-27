@@ -29,6 +29,8 @@ use futures::StreamExt as _;
 use moosicbox_music_api::models::{MediaStreamSource, StreamFormat};
 use moosicbox_stream_utils::http_fetcher::HttpFetcher;
 
+use super::track::MediaSourceError;
+
 /// How long before its own expiry a URL is renewed, so a request made with it still has
 /// time to be answered.
 pub const RENEW_MARGIN: Duration = Duration::from_secs(30);
@@ -113,6 +115,27 @@ pub struct UnexpectedStatus {
     pub start: u64,
     /// The status it answered with.
     pub status: u16,
+}
+
+/// Whether reading a source failed because the item isn't there (any more): anything that
+/// caused `error` says so.
+pub(crate) fn is_unavailable(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut next = Some(error);
+    while let Some(error) = next {
+        let source = error.downcast_ref::<MediaSourceError>();
+        let answer = error.downcast_ref::<UnexpectedStatus>();
+        if source.is_some_and(MediaSourceError::is_unavailable)
+            || answer.is_some_and(|answer| matches!(answer.status, 404 | 410 | 451))
+        {
+            return true;
+        }
+        // The source of an I/O error is that of the error it wraps, not the error itself
+        next = error.downcast_ref::<std::io::Error>().map_or_else(
+            || error.source(),
+            |error| error.get_ref().map(|error| error as _),
+        );
+    }
+    false
 }
 
 /// An upstream answer with other bytes than the ones asked for.

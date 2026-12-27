@@ -30,7 +30,7 @@ use crate::{
     dlna,
     files::{
         filename_from_path_str,
-        remote::{SourceRefresher, UnexpectedStatus},
+        remote::{SourceRefresher, is_unavailable},
         shared_run::{DEFAULT_WAIT, SharedRuns},
         track::{
             GetTrackBytesError, MediaSourceError, TrackBytes, get_media_source,
@@ -162,6 +162,7 @@ impl MediaRequestError {
             // Its source doesn't have it to play: other items may play
             Self::Source(error) if error.is_unavailable() => 404,
             Self::Bytes(GetTrackBytesError::IO(error)) if is_unavailable(error) => 404,
+            Self::Bytes(GetTrackBytesError::Pipeline(error)) if is_unavailable(error) => 404,
             Self::Bytes(GetTrackBytesError::RangeNotSatisfiable(_)) => 416,
             Self::Bytes(GetTrackBytesError::Pipeline(error)) => match error.kind {
                 ErrorKind::Unsupported => 400,
@@ -174,17 +175,6 @@ impl MediaRequestError {
             Self::Source(_) | Self::Bytes(_) => 500,
         }
     }
-}
-
-/// Whether reading a remote source failed because the item isn't there (any more).
-fn is_unavailable(error: &std::io::Error) -> bool {
-    let Some(error) = error.get_ref() else {
-        return false;
-    };
-    let source = error.downcast_ref::<MediaSourceError>();
-    let answer = error.downcast_ref::<UnexpectedStatus>();
-    source.is_some_and(MediaSourceError::is_unavailable)
-        || answer.is_some_and(|answer| matches!(answer.status, 404 | 410 | 451))
 }
 
 /// A media request: what was asked for, and its request headers.
@@ -597,8 +587,9 @@ async fn shared_run(
         return Err(match source {
             // Its file can't be decoded
             MediaStreamSource::LocalFilePath { .. } => {
-                PipelineError::new(ErrorKind::Decode, error.clone()).into()
+                PipelineError::new(ErrorKind::Decode, error.message.clone()).into()
             }
+            _ if error.unavailable => GetTrackBytesError::NotFound,
             _ => std::io::Error::other(error.clone()).into(),
         });
     }
@@ -686,11 +677,16 @@ fn limit(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "format-mp3")]
+    use std::io::{Read as _, Write as _};
+
     use moosicbox_music_api::{
         Error as MusicError,
         models::{MediaOrigin, MediaRef, StreamFormat},
     };
     use moosicbox_video_api::Error as VideoError;
+
+    use crate::files::remote::UnexpectedStatus;
 
     use super::*;
 
@@ -768,6 +764,47 @@ mod tests {
             let error = MediaRequestError::from(GetTrackBytesError::from(error));
             assert_eq!(error.status(), status, "{answer}");
         }
+    }
+
+    /// A remote item that turns out to be gone while its shared run reads it is the client's
+    /// to skip, as when it is read directly. A server that fails isn't.
+    #[cfg(feature = "format-mp3")]
+    #[test_log::test(switchy_async::test(real_time))]
+    async fn an_item_gone_during_its_shared_run_is_not_the_servers_failure() {
+        let request = |(id, answer, status): (u64, u16, u16)| async move {
+            let upstream = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/track", upstream.local_addr().unwrap());
+            std::thread::spawn(move || {
+                for mut socket in upstream.incoming().map_while(Result::ok) {
+                    let mut request = vec![];
+                    let mut byte = [0];
+                    while !request.ends_with(b"\r\n\r\n") && socket.read_exact(&mut byte).is_ok() {
+                        request.push(byte[0]);
+                    }
+                    let _ = write!(
+                        socket,
+                        "HTTP/1.1 {answer} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                }
+            });
+            let source = MediaStreamSource::RemoteUrl {
+                url,
+                format: StreamFormat::from_audio_format(AudioFormat::Flac).unwrap(),
+                media: MediaRef::track(id, ApiSource::library()),
+                headers: None,
+                expires_at: None,
+            };
+            // The first byte is waited for, so the run has failed before the answer
+            let range = Some(ByteRange::From { first: 0 });
+            let error = serve_track(&source, AudioFormat::Mp3, None, range, None)
+                .await
+                .err()
+                .unwrap();
+            let error = MediaRequestError::from(error);
+            assert_eq!(error.status(), status, "{answer}: {error}");
+        };
+        let answers = [(1, 404, 404), (2, 410, 404), (3, 503, 500)];
+        futures::future::join_all(answers.map(request)).await;
     }
 
     /// A file that is gone or damaged is the client's to skip, not the server's failure.

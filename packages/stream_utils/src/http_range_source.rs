@@ -37,6 +37,15 @@ type Body = Box<dyn Stream<Item = std::result::Result<Bytes, BoxError>> + Send +
 type Fetch = Pin<Box<dyn Future<Output = std::result::Result<Body, BoxError>> + Send>>;
 type Timer = Pin<Box<dyn Future<Output = ()> + Send>>;
 
+/// Why reading a resource failed. It keeps the cause, so a reader of the pipeline can tell
+/// an answer of the server from a lost connection.
+#[derive(Debug, thiserror::Error)]
+#[error("reading {url}: {source}")]
+struct ReadError {
+    url: String,
+    source: BoxError,
+}
+
 fn timer(duration: Duration) -> Timer {
     Box::pin(switchy_async::time::sleep(duration))
 }
@@ -325,7 +334,7 @@ impl<F: HttpFetcher> HttpRangeSource<F> {
 
     /// Asks for the bytes from the current offset again, unless that failed too often
     /// already, or can't help: fails with `error` then.
-    fn reconnect(&mut self, error: &BoxError) -> Result<()> {
+    fn reconnect(&mut self, error: BoxError) -> Result<()> {
         // The server answered, and then its body broke off (rather than stalled)
         let broke_off = self.body.is_some() && self.stall.is_none();
         self.fetch = None;
@@ -341,9 +350,10 @@ impl<F: HttpFetcher> HttpRangeSource<F> {
             } else {
                 ErrorKind::Unreachable
             };
-            return Err(PipelineError::new(
+            let url = self.url.clone();
+            return Err(PipelineError::from_source(
                 kind,
-                format!("reading {}: {error}", self.url),
+                ReadError { url, source: error },
             ));
         }
         self.consecutive_failures += 1;
@@ -530,7 +540,7 @@ impl<F: HttpFetcher> AsyncSource for HttpRangeSource<F> {
                 Ok(Some(data)) => data,
                 Ok(None) => return Poll::Ready(Ok(Pull::End)),
                 Err(error) => {
-                    self.reconnect(&error)?;
+                    self.reconnect(error)?;
                     continue;
                 }
             };

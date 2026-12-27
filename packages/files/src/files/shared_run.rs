@@ -30,9 +30,10 @@ use futures::StreamExt as _;
 use moosicbox_music_api::models::{MediaStreamSource, StreamFormat};
 use moosicbox_music_models::PlaybackQuality;
 use switchy_async::sync::watch;
+use thiserror::Error;
 
 use super::{
-    remote::SourceRefresher,
+    remote::{SourceRefresher, is_unavailable},
     track_stream::{TranscodeOptions, transcode},
 };
 
@@ -42,13 +43,32 @@ pub const DEFAULT_BUDGET: u64 = 512 * 1024 * 1024;
 /// How long a range beyond the produced region waits for the producer.
 pub const DEFAULT_WAIT: Duration = Duration::from_secs(30);
 
+/// Why a run failed.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("{message}")]
+pub struct RunError {
+    /// What went wrong.
+    pub message: String,
+    /// Whether the item isn't there to play (any more), rather than the run going wrong.
+    pub unavailable: bool,
+}
+
+impl RunError {
+    fn new(error: &(dyn std::error::Error + 'static)) -> Self {
+        Self {
+            message: error.to_string(),
+            unavailable: is_unavailable(error),
+        }
+    }
+}
+
 /// How far a run has got.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Progress {
     /// Bytes produced so far.
     pub produced: u64,
     /// `Some(Ok)` when complete, `Some(Err)` with the error when failed.
-    pub outcome: Option<Result<(), String>>,
+    pub outcome: Option<Result<(), RunError>>,
 }
 
 impl Progress {
@@ -95,7 +115,7 @@ impl SharedRun {
             .send_modify(|progress| progress.produced += len);
     }
 
-    fn finish(&self, outcome: Result<(), String>) {
+    fn finish(&self, outcome: Result<(), RunError>) {
         self.progress
             .send_modify(|progress| progress.outcome = Some(outcome));
     }
@@ -294,14 +314,14 @@ impl SharedRuns {
                             match item.and_then(|chunk| chunk) {
                                 Ok(chunk) => run.append(chunk),
                                 Err(error) => {
-                                    outcome = Err(error.to_string());
+                                    outcome = Err(RunError::new(&error));
                                     break;
                                 }
                             }
                         }
                         outcome
                     }
-                    Err(error) => Err(error.to_string()),
+                    Err(error) => Err(RunError::new(&error)),
                 };
                 if let Err(error) = &outcome {
                     log::error!("Shared transcode run {key} failed: {error}");
@@ -478,7 +498,10 @@ mod tests {
         let run = Arc::new(SharedRun::new());
         let reader = switchy_async::runtime::Handle::current().spawn(collect(run.read(0, None)));
         run.append(Bytes::from_static(b"partial"));
-        run.finish(Err("decoder exploded".to_string()));
+        run.finish(Err(RunError {
+            message: "decoder exploded".to_string(),
+            unavailable: false,
+        }));
         assert_eq!(reader.await.unwrap(), Err("decoder exploded".to_string()));
         assert_eq!(run.progress().complete_len(), None);
     }
