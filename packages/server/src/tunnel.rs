@@ -744,7 +744,7 @@ mod tests {
     }
 
     #[cfg(feature = "sqlite-sqlx")]
-    #[switchy_async::test]
+    #[switchy_async::test(real_time)]
     async fn the_tunnel_stops_using_a_revoked_access_token() {
         const URL: &str = "ws://127.0.0.1:1/ws";
         let config_db = config_db().await;
