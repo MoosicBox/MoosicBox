@@ -113,10 +113,15 @@ before needn't do so again.
   server, signed with the secret key
   (`moosicbox_direct_connection::pairing::DeviceKey`). So no device can take
   another one's key.
+- **The app makes a separate key for each server.** The signature doesn't say
+  which server it's for. If the app used one key everywhere, the operator of one
+  server could give a device the ID that they have on a second one, and use the
+  signature to register the app's key there as their own device. Separate keys
+  also keep servers from finding out that they have the same app.
 - A device has one key, and sending another one replaces it, which the server
   logs as a warning. If an earlier sign-in has the key, it moves to the new one,
-  since both are the same app. So an app can keep its key when it signs in
-  again.
+  since both are the same app. So an app can keep its key for a server when it
+  signs in there again.
 - When the server answers `UnknownDevice` to a device that is still signed in,
   the device sends its key again. That also undoes a replacement by someone who
   got hold of its access token.
@@ -129,11 +134,13 @@ A device can't connect anymore, and its links are closed, once
 
 - someone removes it from the list of devices, or it signs itself out;
 - its refresh token is used twice, which means it was copied;
-- its sign-in expires, 90 days after it last asked for new tokens. The server
-  looks for those when it starts, and every hour. They stay in the list of
-  devices until someone removes them, and count as devices there, so that a
-  server nobody used for long doesn't take the next device on its network for
-  its owner.
+- its sign-in expires, 90 days after it last asked for new tokens. Every server
+  looks for those when it starts, and every hour, whether it takes direct
+  connections or not. They stay in the list of devices, marked as expired, until
+  someone removes them, and count as devices there, so that a server nobody used
+  for long doesn't take the next device on its network for its owner. If only
+  the server's clock was wrong, they're signed in again once it's right, and
+  send their keys again.
 
 New links are refused at once. The ones it has are closed half a second later,
 so that a device that signs itself out over a direct connection gets the answer.

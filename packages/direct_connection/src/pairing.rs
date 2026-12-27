@@ -5,6 +5,9 @@
 //!
 //! It has to reach the server itself for that, such as on its home network. A request through the
 //! tunnel doesn't say which device it's from.
+//!
+//! A device makes a separate key for each server. The signature doesn't say which server it's for,
+//! so with a shared key, one server's operator could use it to register that key at another.
 
 use serde::{Deserialize, Serialize};
 use switchy_p2p::{PeerId, SecretKey, Signature};
@@ -16,7 +19,8 @@ pub const DEVICE_KEY_PATH: &str = "/direct-connection/device-key";
 /// What a device's signature is for, so that it's of no use elsewhere.
 const PROOF: &[u8] = b"moosicbox direct connection device key\0";
 
-/// The key a device connects with, and the proof that it's the device's own.
+/// The key a device connects with, and the proof that it's the device's own. The key is for this
+/// server only.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceKey {
