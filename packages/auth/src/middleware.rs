@@ -29,6 +29,7 @@ use actix_web::{
     dev::{Payload, Service, ServiceRequest, ServiceResponse, Transform, forward_ready},
     error::{ErrorInternalServerError, InternalError},
     http::{self, Method},
+    web::Data,
 };
 use futures::future::LocalBoxFuture;
 
@@ -249,12 +250,15 @@ impl FromRequest for SignedIn {
 /// Request guard for changes that would let others into the server for good,
 /// such as handing out credentials or moving the tunnel.
 ///
-/// Even on a server that doesn't require sign-in, it only lets through
-/// signed-in requests and programs on the server's own machine.
+/// Even on a server that doesn't require sign-in, it only lets signed-in
+/// requests through. A request that looks like it's from the server's own
+/// machine isn't enough, since a proxy there makes any request look like that.
+/// The exception is a server built into an app
+/// ([`DeviceAuth::is_built_in`]), which its app uses without signing in.
 #[derive(Debug, Clone)]
-pub struct SignedInOrLocal;
+pub struct SignedInOrBuiltIn;
 
-impl FromRequest for SignedInOrLocal {
+impl FromRequest for SignedInOrBuiltIn {
     type Error = actix_web::Error;
     type Future = Ready<Result<Self, actix_web::Error>>;
 
@@ -270,11 +274,17 @@ impl FromRequest for SignedInOrLocal {
                 .and_then(|value| value.to_str().ok())
                 .is_some_and(crate::is_internal_auth_secret)
         };
-        ready(if signed_in || internal() || is_local_program(req) {
+        let built_in = || {
+            req.app_data::<Data<DeviceAuth>>()
+                .is_some_and(|auth| auth.is_built_in())
+                && is_local_program(req)
+        };
+        ready(if signed_in || internal() || built_in() {
             Ok(Self)
         } else {
             log::warn!(
-                "Request to '{}' is neither signed in nor from this machine",
+                "Request to '{}' needs a signed-in device, even though this server may not \
+                 require sign-in for the rest",
                 req.path()
             );
             Err(unauthorized())

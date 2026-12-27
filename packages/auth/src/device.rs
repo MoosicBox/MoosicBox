@@ -14,8 +14,8 @@
 //! asks, and so does one anywhere else that gives the one-time setup code the
 //! server logs.
 //!
-//! A magic link, made by a device that's already signed in or on the
-//! server's own machine, signs a new device in without a code
+//! A magic link, made by a device that's already signed in or by the server
+//! program's `sign-in-link` command, signs a new device in without a code
 //! ([`DeviceAuth::sign_in`]).
 //!
 //! # Tokens
@@ -315,6 +315,7 @@ type TokenAction = Box<dyn Fn(&str) + Send + Sync>;
 
 struct Inner {
     db: ConfigDatabase,
+    built_in: bool,
     static_token: Option<String>,
     keys: RwLock<SigningKeys>,
     require_sign_in: AtomicBool,
@@ -350,6 +351,10 @@ impl DeviceAuth {
     /// With a `static_token`, the server always requires sign-in and also
     /// takes that token.
     ///
+    /// `built_in` says that the server is built into an app, so only programs
+    /// on the same machine reach it. They may then do what elsewhere only
+    /// signed-in devices may ([`crate::SignedInOrBuiltIn`]).
+    ///
     /// # Errors
     ///
     /// * [`DeviceAuthError::Database`] or [`DeviceAuthError::DatabaseFetch`]
@@ -361,6 +366,7 @@ impl DeviceAuth {
     pub async fn init(
         db: ConfigDatabase,
         static_token: Option<String>,
+        built_in: bool,
     ) -> Result<Self, DeviceAuthError> {
         let keys = load_signing_keys(&db).await?;
         let require_sign_in = static_token.is_some() || load_require_sign_in(&db).await?;
@@ -369,6 +375,7 @@ impl DeviceAuth {
         Ok(Self {
             inner: Arc::new(Inner {
                 db,
+                built_in,
                 static_token: static_token.filter(|token| !token.is_empty()),
                 keys: RwLock::new(keys),
                 require_sign_in: AtomicBool::new(require_sign_in),
@@ -383,6 +390,13 @@ impl DeviceAuth {
                 on_shared_token_revoked: OnceLock::new(),
             }),
         })
+    }
+
+    /// Whether the server is built into an app, so only programs on the same
+    /// machine reach it.
+    #[must_use]
+    pub fn is_built_in(&self) -> bool {
+        self.inner.built_in
     }
 
     /// Whether the server turns away requests that aren't signed in.
@@ -1302,7 +1316,9 @@ mod tests {
     }
 
     async fn auth() -> DeviceAuth {
-        DeviceAuth::init(config_db().await, None).await.unwrap()
+        DeviceAuth::init(config_db().await, None, false)
+            .await
+            .unwrap()
     }
 
     fn rejected(result: Result<TokenResponse, TokenError>) -> TokenErrorCode {
@@ -1735,7 +1751,9 @@ mod tests {
         assert_eq!(auth.verify_access_token(&tampered), None);
 
         // Another server signs with its own key
-        let other = DeviceAuth::init(config_db().await, None).await.unwrap();
+        let other = DeviceAuth::init(config_db().await, None, false)
+            .await
+            .unwrap();
         let foreign = owner(&other).await;
         assert_eq!(auth.verify_access_token(&foreign.access_token), None);
 
@@ -1745,11 +1763,11 @@ mod tests {
     #[test_log::test(switchy_async::test)]
     async fn sign_in_survives_a_restart() {
         let db = config_db().await;
-        let auth = DeviceAuth::init(db.clone(), None).await.unwrap();
+        let auth = DeviceAuth::init(db.clone(), None, false).await.unwrap();
         let tokens = owner(&auth).await;
         auth.set_require_sign_in(true).await.unwrap();
 
-        let restarted = DeviceAuth::init(db, None).await.unwrap();
+        let restarted = DeviceAuth::init(db, None, false).await.unwrap();
 
         assert!(restarted.require_sign_in());
         assert!(restarted.has_devices());
@@ -1769,7 +1787,7 @@ mod tests {
             .execute(&*db)
             .await
             .unwrap();
-        let auth = DeviceAuth::init(db, Some("static-secret".to_string()))
+        let auth = DeviceAuth::init(db, Some("static-secret".to_string()), false)
             .await
             .unwrap();
         assert!(
@@ -1856,7 +1874,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let auth = DeviceAuth::init(db, None).await.unwrap();
+        let auth = DeviceAuth::init(db, None, false).await.unwrap();
         let revoked = Arc::new(Mutex::new(vec![]));
         auth.on_shared_token_revoked({
             let revoked = revoked.clone();

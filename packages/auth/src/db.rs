@@ -180,7 +180,8 @@ pub async fn take_magic_token(
 
 /// Saves a magic token to the database.
 ///
-/// The token is set to expire in 24 hours from creation.
+/// The token is set to expire in 24 hours from creation. It's committed when this returns,
+/// so a program that then exits, such as the server's `sign-in-link` command, doesn't lose it.
 ///
 /// # Errors
 ///
@@ -190,11 +191,15 @@ pub async fn save_magic_token(
     db: &ConfigDatabase,
     magic_token: &str,
 ) -> Result<(), DatabaseFetchError> {
-    db.insert("magic_tokens")
+    // An insert by itself gives its row back before SQLite commits it
+    let transaction = db.begin_transaction().await?;
+    transaction
+        .insert("magic_tokens")
         .value("magic_token", magic_token)
         .value("expires", DatabaseValue::now().plus_days(1))
-        .execute(&**db)
+        .execute(&*transaction)
         .await?;
+    transaction.commit().await?;
 
     Ok(())
 }
