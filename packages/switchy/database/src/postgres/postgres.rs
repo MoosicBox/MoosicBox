@@ -460,12 +460,52 @@ impl std::fmt::Debug for PostgresDatabase {
     }
 }
 
+/// The connection of a transaction. If the transaction hasn't ended when the last user of the
+/// connection is gone, the connection is closed instead of going back to the pool, and the server
+/// rolls the transaction back.
+struct TransactionClient {
+    /// Only taken on drop.
+    client: Option<deadpool_postgres::Object>,
+    ended: bool,
+}
+
+impl TransactionClient {
+    /// Runs the `COMMIT` or `ROLLBACK` that ends the transaction.
+    async fn end(&mut self, statement: &str) -> Result<(), PostgresDatabaseError> {
+        self.execute(statement, &[]).await?;
+        self.ended = true;
+        Ok(())
+    }
+}
+
+impl Deref for TransactionClient {
+    type Target = deadpool_postgres::Object;
+
+    fn deref(&self) -> &Self::Target {
+        self.client
+            .as_ref()
+            .expect("a transaction's connection is only taken on drop")
+    }
+}
+
+impl Drop for TransactionClient {
+    fn drop(&mut self) {
+        if !self.ended
+            && let Some(client) = self.client.take()
+        {
+            log::debug!("Closing a PostgreSQL connection left inside a transaction");
+            drop(deadpool_postgres::Object::take(client));
+        }
+    }
+}
+
 /// `PostgreSQL` database transaction
 ///
 /// Represents an active transaction on a `PostgreSQL` connection. Provides ACID guarantees
-/// for a series of database operations. Must be explicitly committed or rolled back.
+/// for a series of database operations. A transaction that is dropped without a commit or a
+/// rollback closes its connection, so the server rolls it back.
 pub struct PostgresTransaction {
-    client: Arc<Mutex<deadpool_postgres::Object>>,
+    client: Arc<Mutex<TransactionClient>>,
     committed: Arc<Mutex<bool>>,
     rolled_back: Arc<Mutex<bool>>,
 }
@@ -477,11 +517,12 @@ impl PostgresTransaction {
     ///
     /// * If the transaction could not be started via `BEGIN`
     pub async fn new(client: deadpool_postgres::Object) -> Result<Self, PostgresDatabaseError> {
-        // Start the transaction with raw SQL
-        client
-            .execute("BEGIN", &[])
-            .await
-            .map_err(PostgresDatabaseError::Postgres)?;
+        // Before `BEGIN`, as this may be cancelled when the server has already run it
+        let client = TransactionClient {
+            client: Some(client),
+            ended: false,
+        };
+        client.execute("BEGIN", &[]).await?;
 
         Ok(Self {
             client: Arc::new(Mutex::new(client)),
@@ -1501,7 +1542,7 @@ impl Database for PostgresTransaction {
 
 struct PostgresSavepoint {
     name: String,
-    client: Arc<Mutex<deadpool_postgres::Object>>,
+    client: Arc<Mutex<TransactionClient>>,
     released: Arc<Mutex<bool>>,
     rolled_back: Arc<Mutex<bool>>,
     // Share parent transaction state for consistency
@@ -1611,12 +1652,7 @@ impl crate::DatabaseTransaction for PostgresTransaction {
         }
         drop(rolled_back);
 
-        self.client
-            .lock()
-            .await
-            .execute("COMMIT", &[])
-            .await
-            .map_err(PostgresDatabaseError::Postgres)?;
+        self.client.lock().await.end("COMMIT").await?;
         *committed = true;
         drop(committed);
         Ok(())
@@ -1633,12 +1669,7 @@ impl crate::DatabaseTransaction for PostgresTransaction {
         }
         drop(committed);
 
-        self.client
-            .lock()
-            .await
-            .execute("ROLLBACK", &[])
-            .await
-            .map_err(PostgresDatabaseError::Postgres)?;
+        self.client.lock().await.end("ROLLBACK").await?;
         *rolled_back = true;
         drop(rolled_back);
         Ok(())
