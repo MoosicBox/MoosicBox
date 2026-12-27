@@ -3640,8 +3640,8 @@ mod tests {
     use super::*;
     use crate::postgres::postgres::PostgresDatabase;
 
-    fn get_postgres_test_url() -> Option<String> {
-        std::env::var("POSTGRES_TEST_URL").ok()
+    fn get_postgres_test_url() -> String {
+        std::env::var("POSTGRES_TEST_URL").expect("POSTGRES_TEST_URL names the server to test on")
     }
 
     fn create_pool(url: &str) -> Result<Pool, deadpool_postgres::CreatePoolError> {
@@ -3668,10 +3668,9 @@ mod tests {
 
     #[cfg(feature = "raw-sql")]
     #[switchy_async::test(no_simulator)]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_table_exists() {
-        let Some(url) = get_postgres_test_url() else {
-            return;
-        };
+        let url = get_postgres_test_url();
 
         let pool = create_pool(&url).expect("Failed to create pool");
         let db = PostgresDatabase::new(pool);
@@ -3695,10 +3694,9 @@ mod tests {
 
     #[cfg(feature = "raw-sql")]
     #[switchy_async::test(no_simulator)]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_list_tables() {
-        let Some(url) = get_postgres_test_url() else {
-            return;
-        };
+        let url = get_postgres_test_url();
 
         let pool = create_pool(&url).expect("Failed to create pool");
         let db = PostgresDatabase::new(pool);
@@ -3754,10 +3752,9 @@ mod tests {
 
     #[cfg(feature = "raw-sql")]
     #[switchy_async::test(no_simulator)]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_column_metadata() {
-        let Some(url) = get_postgres_test_url() else {
-            return;
-        };
+        let url = get_postgres_test_url();
 
         let pool = create_pool(&url).expect("Failed to create pool");
         let db = PostgresDatabase::new(pool);
@@ -3805,10 +3802,9 @@ mod tests {
 
     #[cfg(feature = "raw-sql")]
     #[switchy_async::test(no_simulator)]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_constraints() {
-        let Some(url) = get_postgres_test_url() else {
-            return;
-        };
+        let url = get_postgres_test_url();
 
         let pool = create_pool(&url).expect("Failed to create pool");
         let db = PostgresDatabase::new(pool);
@@ -3855,10 +3851,9 @@ mod tests {
 
     #[cfg(feature = "raw-sql")]
     #[switchy_async::test(no_simulator)]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_type_mapping() {
-        let Some(url) = get_postgres_test_url() else {
-            return;
-        };
+        let url = get_postgres_test_url();
 
         let pool = create_pool(&url).expect("Failed to create pool");
         let db = PostgresDatabase::new(pool);
@@ -3916,10 +3911,9 @@ mod tests {
 
     #[cfg(feature = "raw-sql")]
     #[switchy_async::test(no_simulator)]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_default_values() {
-        let Some(url) = get_postgres_test_url() else {
-            return;
-        };
+        let url = get_postgres_test_url();
 
         let pool = create_pool(&url).expect("Failed to create pool");
         let db = PostgresDatabase::new(pool);
@@ -3968,10 +3962,9 @@ mod tests {
 
     #[cfg(feature = "raw-sql")]
     #[switchy_async::test(no_simulator)]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_transaction_isolation() {
-        let Some(url) = get_postgres_test_url() else {
-            return;
-        };
+        let url = get_postgres_test_url();
 
         let pool = create_pool(&url).expect("Failed to create pool");
         let db = PostgresDatabase::new(pool);
@@ -4019,10 +4012,9 @@ mod tests {
     }
 
     #[switchy_async::test(no_simulator)]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_savepoint_basic() {
-        let Some(url) = get_postgres_test_url() else {
-            return;
-        };
+        let url = get_postgres_test_url();
 
         let pool = create_pool(&url).expect("Failed to create pool");
         let db = PostgresDatabase::new(pool);
@@ -4042,10 +4034,9 @@ mod tests {
     }
 
     #[switchy_async::test(no_simulator)]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_savepoint_rollback() {
-        let Some(url) = get_postgres_test_url() else {
-            return;
-        };
+        let url = get_postgres_test_url();
 
         let pool = create_pool(&url).expect("Failed to create pool");
         let db = PostgresDatabase::new(pool);
@@ -4065,10 +4056,9 @@ mod tests {
     }
 
     #[switchy_async::test(no_simulator)]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_savepoint_double_release() {
-        let Some(url) = get_postgres_test_url() else {
-            return;
-        };
+        let url = get_postgres_test_url();
 
         let pool = create_pool(&url).expect("Failed to create pool");
         let db = PostgresDatabase::new(pool);
@@ -4098,10 +4088,9 @@ mod tests {
     }
 
     #[switchy_async::test(no_simulator)]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_savepoint_after_transaction_commit() {
-        let Some(url) = get_postgres_test_url() else {
-            return;
-        };
+        let url = get_postgres_test_url();
 
         let pool = create_pool(&url).expect("Failed to create pool");
         let db = PostgresDatabase::new(pool);
@@ -4123,10 +4112,9 @@ mod tests {
     }
 
     #[switchy_async::test(no_simulator)]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_savepoint_after_transaction_rollback() {
-        let Some(url) = get_postgres_test_url() else {
-            return;
-        };
+        let url = get_postgres_test_url();
 
         let pool = create_pool(&url).expect("Failed to create pool");
         let db = PostgresDatabase::new(pool);
@@ -4148,10 +4136,9 @@ mod tests {
     }
 
     #[switchy_async::test(no_simulator)]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_savepoint_invalid_name() {
-        let Some(url) = get_postgres_test_url() else {
-            return;
-        };
+        let url = get_postgres_test_url();
 
         let pool = create_pool(&url).expect("Failed to create pool");
         let db = PostgresDatabase::new(pool);

@@ -246,10 +246,10 @@ mod sqlite_sqlx_savepoint_tests {
 }
 
 // ===== POSTGRES RAW BACKEND TESTS =====
-#[cfg(all(feature = "postgres-raw", not(feature = "postgres-sqlx")))]
+#[cfg(feature = "postgres-raw")]
 mod postgres_savepoint_tests {
     use super::*;
-    use switchy_database::postgres::postgres::PostgresDatabase;
+    use switchy_database::{Database as _, postgres::postgres::PostgresDatabase};
 
     struct PostgresSavepointTests;
 
@@ -257,10 +257,13 @@ mod postgres_savepoint_tests {
         type DatabaseType = PostgresDatabase;
 
         async fn get_database(&self) -> Option<Arc<Self::DatabaseType>> {
-            let url = std::env::var("POSTGRES_TEST_URL").ok()?;
+            let url = std::env::var("POSTGRES_TEST_URL")
+                .expect("POSTGRES_TEST_URL names the server to test on");
 
             let mut cfg = deadpool_postgres::Config::new();
             cfg.url = Some(url.clone());
+            // The tests over sqlx have tables of the same names, and may run at the same time
+            cfg.options = Some("-c search_path=savepoints_raw".to_string());
 
             let pool = if url.contains("sslmode=require") {
                 let connector = native_tls::TlsConnector::builder()
@@ -278,47 +281,59 @@ mod postgres_savepoint_tests {
                 .ok()?
             };
 
-            Some(Arc::new(PostgresDatabase::new(pool)))
+            let db = PostgresDatabase::new(pool);
+            // Fails if another test creates it at this moment, which is as good
+            let _ = db
+                .exec_raw("CREATE SCHEMA IF NOT EXISTS savepoints_raw")
+                .await;
+            Some(Arc::new(db))
         }
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_nested_savepoints_three_levels() {
         let suite = PostgresSavepointTests;
         suite.test_nested_savepoints_three_levels().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_rollback_to_middle_savepoint() {
         let suite = PostgresSavepointTests;
         suite.test_rollback_to_middle_savepoint().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_release_savepoints_out_of_order() {
         let suite = PostgresSavepointTests;
         suite.test_release_savepoints_out_of_order().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_savepoint_with_data_operations() {
         let suite = PostgresSavepointTests;
         suite.test_savepoint_with_data_operations().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_commit_with_unreleased_savepoints() {
         let suite = PostgresSavepointTests;
         suite.test_commit_with_unreleased_savepoints().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_savepoint_name_validation() {
         let suite = PostgresSavepointTests;
         suite.test_savepoint_name_validation().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_sequential_savepoints_different_transactions() {
         let suite = PostgresSavepointTests;
         suite
@@ -327,6 +342,7 @@ mod postgres_savepoint_tests {
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_concurrent_savepoints_with_isolation() {
         let suite = PostgresSavepointTests;
         suite.test_concurrent_savepoints_with_isolation().await;
@@ -354,50 +370,58 @@ mod postgres_sqlx_savepoint_tests {
         type DatabaseType = PostgresSqlxDatabase;
 
         async fn get_database(&self) -> Option<Arc<Self::DatabaseType>> {
-            let url = std::env::var("POSTGRES_TEST_URL").ok()?;
-            let pool = PgPool::connect(&url).await.ok()?;
+            let url = std::env::var("POSTGRES_TEST_URL")
+                .expect("POSTGRES_TEST_URL names the server to test on");
+            let pool = PgPool::connect(&url).await.unwrap();
             let pool = Arc::new(Mutex::new(pool));
             Some(Arc::new(PostgresSqlxDatabase::new(pool)))
         }
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_sqlx_nested_savepoints_three_levels() {
         let suite = PostgresSqlxSavepointTests;
         suite.test_nested_savepoints_three_levels().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_sqlx_rollback_to_middle_savepoint() {
         let suite = PostgresSqlxSavepointTests;
         suite.test_rollback_to_middle_savepoint().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_sqlx_release_savepoints_out_of_order() {
         let suite = PostgresSqlxSavepointTests;
         suite.test_release_savepoints_out_of_order().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_sqlx_savepoint_with_data_operations() {
         let suite = PostgresSqlxSavepointTests;
         suite.test_savepoint_with_data_operations().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_sqlx_commit_with_unreleased_savepoints() {
         let suite = PostgresSqlxSavepointTests;
         suite.test_commit_with_unreleased_savepoints().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_sqlx_savepoint_name_validation() {
         let suite = PostgresSqlxSavepointTests;
         suite.test_savepoint_name_validation().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_sqlx_sequential_savepoints_different_transactions() {
         let suite = PostgresSqlxSavepointTests;
         suite
@@ -406,6 +430,7 @@ mod postgres_sqlx_savepoint_tests {
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn test_postgres_sqlx_concurrent_savepoints_with_isolation() {
         let suite = PostgresSqlxSavepointTests;
         suite.test_concurrent_savepoints_with_isolation().await;
@@ -433,50 +458,58 @@ mod mysql_sqlx_savepoint_tests {
         type DatabaseType = MySqlSqlxDatabase;
 
         async fn get_database(&self) -> Option<Arc<Self::DatabaseType>> {
-            let url = std::env::var("MYSQL_TEST_URL").ok()?;
-            let pool = MySqlPool::connect(&url).await.ok()?;
+            let url = std::env::var("MYSQL_TEST_URL")
+                .expect("MYSQL_TEST_URL names the server to test on");
+            let pool = MySqlPool::connect(&url).await.unwrap();
             let pool = Arc::new(Mutex::new(pool));
             Some(Arc::new(MySqlSqlxDatabase::new(pool)))
         }
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_sqlx_nested_savepoints_three_levels() {
         let suite = MysqlSqlxSavepointTests;
         suite.test_nested_savepoints_three_levels().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_sqlx_rollback_to_middle_savepoint() {
         let suite = MysqlSqlxSavepointTests;
         suite.test_rollback_to_middle_savepoint().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_sqlx_release_savepoints_out_of_order() {
         let suite = MysqlSqlxSavepointTests;
         suite.test_release_savepoints_out_of_order().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_sqlx_savepoint_with_data_operations() {
         let suite = MysqlSqlxSavepointTests;
         suite.test_savepoint_with_data_operations().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_sqlx_commit_with_unreleased_savepoints() {
         let suite = MysqlSqlxSavepointTests;
         suite.test_commit_with_unreleased_savepoints().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_sqlx_savepoint_name_validation() {
         let suite = MysqlSqlxSavepointTests;
         suite.test_savepoint_name_validation().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_sqlx_sequential_savepoints_different_transactions() {
         let suite = MysqlSqlxSavepointTests;
         suite
@@ -485,12 +518,14 @@ mod mysql_sqlx_savepoint_tests {
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_sqlx_concurrent_savepoints_with_isolation() {
         let suite = MysqlSqlxSavepointTests;
         suite.test_concurrent_savepoints_with_isolation().await;
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn test_mysql_sqlx_savepoint_after_failed_operation() {
         let suite = MysqlSqlxSavepointTests;
         suite.test_savepoint_after_failed_operation().await;

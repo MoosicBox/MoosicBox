@@ -1727,10 +1727,10 @@ mod tests {
         feature = "raw-sql"
     ))]
     #[test_log::test(tokio::test)]
+    #[ignore = "needs the server POSTGRES_TEST_URL"]
     async fn postgres_options_are_applied() {
-        let Ok(url) = std::env::var("POSTGRES_TEST_URL") else {
-            return;
-        };
+        let url = std::env::var("POSTGRES_TEST_URL")
+            .expect("POSTGRES_TEST_URL names the server to test on");
         let target = ConnectionTarget::from_url(&url).unwrap();
         let options = ConnectOptions::new()
             .read_only()
@@ -1761,10 +1761,10 @@ mod tests {
     /// Requires `MYSQL_TEST_URL`, e.g. `mysql://root@127.0.0.1:3306/test`.
     #[cfg(all(feature = "mysql-sqlx", feature = "raw-sql"))]
     #[test_log::test(tokio::test)]
+    #[ignore = "needs the server MYSQL_TEST_URL"]
     async fn mysql_options_are_applied() {
-        let Ok(url) = std::env::var("MYSQL_TEST_URL") else {
-            return;
-        };
+        let url =
+            std::env::var("MYSQL_TEST_URL").expect("MYSQL_TEST_URL names the server to test on");
         let target = ConnectionTarget::from_url(&url).unwrap();
         let rw = init_with_options(&target, &ConnectOptions::new())
             .await

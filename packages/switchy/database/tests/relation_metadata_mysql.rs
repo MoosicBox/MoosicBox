@@ -1,7 +1,7 @@
 //! `MySQL`/`MariaDB` relation introspection, lossless decoding and result metadata tests.
 //!
-//! Requires `MYSQL_TEST_URL` (e.g. `mysql://user:pass@127.0.0.1:3306/testdb`); tests
-//! are skipped when it is unset. The user must be able to create a second database
+//! Requires `MYSQL_TEST_URL` (e.g. `mysql://user:pass@127.0.0.1:3306/testdb`); the
+//! tests are ignored unless asked for. The user must be able to create a second database
 //! named `<db>_relmeta_other`.
 
 #![cfg(all(feature = "mysql-sqlx", feature = "schema", feature = "raw-sql"))]
@@ -19,8 +19,8 @@ use switchy_database::{
 };
 
 async fn get_database() -> Option<MySqlSqlxDatabase> {
-    let url = std::env::var("MYSQL_TEST_URL").ok()?;
-    let pool = MySqlPool::connect(&url).await.ok()?;
+    let url = std::env::var("MYSQL_TEST_URL").expect("MYSQL_TEST_URL names the server to test on");
+    let pool = MySqlPool::connect(&url).await.unwrap();
     Some(MySqlSqlxDatabase::new(Arc::new(Mutex::new(pool))))
 }
 
@@ -36,6 +36,7 @@ async fn current_database(db: &MySqlSqlxDatabase) -> String {
 }
 
 #[test_log::test(tokio::test)]
+#[ignore = "needs the server MYSQL_TEST_URL"]
 async fn mysql_reports_enum_values_and_generated_columns() {
     let Some(db) = get_database().await else {
         return;
@@ -87,6 +88,7 @@ async fn mysql_reports_enum_values_and_generated_columns() {
 }
 
 #[test_log::test(tokio::test)]
+#[ignore = "needs the server MYSQL_TEST_URL"]
 async fn mysql_lists_schemas_relations_and_views_across_databases() {
     let Some(db) = get_database().await else {
         return;
@@ -293,6 +295,7 @@ async fn mysql_lists_schemas_relations_and_views_across_databases() {
 }
 
 #[test_log::test(tokio::test)]
+#[ignore = "needs the server MYSQL_TEST_URL"]
 async fn mysql_decodes_every_column_type_without_errors() {
     let Some(db) = get_database().await else {
         return;
@@ -429,6 +432,7 @@ async fn mysql_decodes_every_column_type_without_errors() {
 }
 
 #[test_log::test(tokio::test)]
+#[ignore = "needs the server MYSQL_TEST_URL"]
 async fn mysql_binds_new_value_variants() {
     let Some(db) = get_database().await else {
         return;
@@ -552,6 +556,7 @@ async fn mysql_binds_new_value_variants() {
 }
 
 #[test_log::test(tokio::test)]
+#[ignore = "needs the server MYSQL_TEST_URL"]
 async fn mysql_query_raw_result_reports_columns_positionally() {
     let Some(db) = get_database().await else {
         return;
@@ -620,6 +625,7 @@ async fn mysql_query_raw_result_reports_columns_positionally() {
 }
 
 #[test_log::test(tokio::test)]
+#[ignore = "needs the server MYSQL_TEST_URL"]
 async fn mysql_lists_triggers_sequences_and_roles() {
     let Some(db) = get_database().await else {
         return;
@@ -685,6 +691,7 @@ async fn mysql_lists_triggers_sequences_and_roles() {
 }
 
 #[test_log::test(tokio::test)]
+#[ignore = "needs the server MYSQL_TEST_URL"]
 async fn mysql_lists_stored_routines() {
     use switchy_database::schema::RoutineKind;
     let Some(db) = get_database().await else {
@@ -716,6 +723,7 @@ async fn mysql_lists_stored_routines() {
 }
 
 #[test_log::test(tokio::test)]
+#[ignore = "needs the server MYSQL_TEST_URL"]
 async fn mysql_reports_column_details_composite_keys_and_unique_indexes() {
     use switchy_database::schema::ForeignKeyScope;
 
