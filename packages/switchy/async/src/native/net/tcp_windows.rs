@@ -1,25 +1,38 @@
 //! TCP sockets on Windows.
 //!
-//! Reads and writes are overlapped operations on the runtime's completion port. Connecting and
-//! accepting run the `std` calls on the blocking pool (one thread per accept or connect in
-//! flight); an accept whose future was dropped keeps its connection for the next `accept`.
+//! Reads and writes are overlapped operations on the runtime's completion port. Connecting runs the
+//! `std` call on the blocking pool (one thread per connect in flight). A listener does not block:
+//! the system signals an event when a connection comes, and a wait of the thread pool on that event
+//! wakes who accepts. It holds no thread, and dropping it frees its port at once.
 
 use std::{
-    fmt,
-    future::Future as _,
-    io,
+    ffi::c_void,
+    fmt, io,
     mem::ManuallyDrop,
     net::{self, SocketAddr},
-    os::windows::io::{AsRawSocket, FromRawSocket, IntoRawSocket, OwnedSocket, RawSocket},
+    os::windows::io::{
+        AsRawHandle, AsRawSocket, AsSocket, BorrowedSocket, FromRawHandle, FromRawSocket,
+        IntoRawSocket, OwnedHandle, OwnedSocket, RawSocket,
+    },
     pin::Pin,
+    ptr,
     sync::{Arc, Mutex, PoisonError},
-    task::{Context, Poll, ready},
+    task::{Context, Poll, Waker, ready},
+};
+
+use windows_sys::Win32::{
+    Foundation::{HANDLE, INVALID_HANDLE_VALUE},
+    Networking::WinSock::{FD_ACCEPT, SOCKET, WSAEVENT, WSAEventSelect, WSAGetLastError},
+    System::Threading::{
+        CreateEventW, INFINITE, RegisterWaitForSingleObject, UnregisterWaitEx,
+        WT_EXECUTEINWAITTHREAD,
+    },
 };
 
 use super::addr::{ToSocketAddrs, resolve};
 use crate::{
     native::{
-        task::{JoinHandle, spawn_blocking},
+        task::spawn_blocking,
         windows_io::{OverlappedIo, Owner},
     },
     shared::io::{AsyncRead, AsyncWrite, ReadBuf},
@@ -141,6 +154,15 @@ impl AsRawSocket for TcpStream {
     }
 }
 
+impl AsSocket for TcpStream {
+    fn as_socket(&self) -> BorrowedSocket<'_> {
+        match self.io.owner() {
+            Owner::Socket(socket) => socket.as_socket(),
+            Owner::Handle(_) => unreachable!("a TCP stream owns a socket"),
+        }
+    }
+}
+
 impl AsyncRead for TcpStream {
     fn poll_read(
         self: Pin<&mut Self>,
@@ -249,12 +271,105 @@ impl AsyncWrite for OwnedWriteHalf {
     }
 }
 
-type Accepted = io::Result<(net::TcpStream, SocketAddr)>;
+/// Has the system signal `event` for `events` of `socket`; none for no events.
+fn select_events(socket: &impl AsRawSocket, event: HANDLE, events: u32) -> io::Result<()> {
+    let socket = SOCKET::try_from(socket.as_raw_socket()).map_err(io::Error::other)?;
+    // SAFETY: `socket` is live, and so is `event` where it is not null.
+    let failed = unsafe { WSAEventSelect(socket, event as WSAEVENT, events.cast_signed()) } != 0;
+    if failed {
+        // SAFETY: reads this thread's last socket error.
+        return Err(io::Error::from_raw_os_error(unsafe { WSAGetLastError() }));
+    }
+    Ok(())
+}
+
+/// Who waits for a connection.
+#[derive(Default)]
+struct Waiting(Mutex<Option<Waker>>);
+
+/// The thread pool's wait on an event, which wakes who waits each time the event is signalled.
+struct EventWait {
+    wait: HANDLE,
+    waiting: Arc<Waiting>,
+    /// Resets itself. (Dropped after the wait, which `drop` ends.)
+    event: OwnedHandle,
+}
+
+// SAFETY: a wait handle may be used from any thread; the rest is `Send` itself.
+unsafe impl Send for EventWait {}
+// SAFETY: as above, and only `drop` uses the handle.
+unsafe impl Sync for EventWait {}
+
+impl EventWait {
+    fn new() -> io::Result<Self> {
+        // SAFETY: an unnamed event that resets itself, not signalled, owned here.
+        let event = unsafe { CreateEventW(ptr::null(), 0, 0, ptr::null()) };
+        if event.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: a new handle that nothing else owns.
+        let event = unsafe { OwnedHandle::from_raw_handle(event) };
+        let waiting = Arc::new(Waiting::default());
+        let mut wait = ptr::null_mut();
+        // SAFETY: `waiting` and the event live until `drop` has ended the wait and its callbacks.
+        let registered = unsafe {
+            RegisterWaitForSingleObject(
+                &raw mut wait,
+                event.as_raw_handle(),
+                Some(signalled),
+                Arc::as_ptr(&waiting).cast(),
+                INFINITE,
+                WT_EXECUTEINWAITTHREAD,
+            )
+        };
+        if registered == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self {
+            wait,
+            waiting,
+            event,
+        })
+    }
+
+    fn wake_later(&self, waker: &Waker) {
+        let mut waiting = self
+            .waiting
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match &mut *waiting {
+            Some(known) => known.clone_from(waker),
+            None => *waiting = Some(waker.clone()),
+        }
+    }
+}
+
+impl Drop for EventWait {
+    fn drop(&mut self) {
+        // SAFETY: ends the wait we registered. This call returns only when no callback runs any
+        // more, so none sees `waiting` after it is gone.
+        unsafe { UnregisterWaitEx(self.wait, INVALID_HANDLE_VALUE) };
+    }
+}
+
+unsafe extern "system" fn signalled(waiting: *mut c_void, _timed_out: bool) {
+    // SAFETY: `EventWait` keeps it alive while callbacks may run.
+    let waiting = unsafe { &*waiting.cast::<Waiting>() };
+    let waker = waiting
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    if let Some(waker) = waker {
+        waker.wake();
+    }
+}
 
 /// A TCP socket listening for connections.
 pub struct TcpListener {
-    listener: Arc<net::TcpListener>,
-    in_flight: Mutex<Option<JoinHandle<Accepted>>>,
+    listener: net::TcpListener,
+    wait: EventWait,
 }
 
 impl fmt::Debug for TcpListener {
@@ -274,17 +389,16 @@ impl TcpListener {
         Self::from_std(net::TcpListener::bind(&addrs[..])?)
     }
 
-    /// Wraps a std listener (left blocking: accepts run on the blocking pool).
+    /// Wraps a std listener, which no longer blocks.
     ///
     /// # Errors
     ///
-    /// * The OS error setting it blocking
+    /// * The OS error waiting for its connections
     pub fn from_std(listener: net::TcpListener) -> io::Result<Self> {
-        listener.set_nonblocking(false)?;
-        Ok(Self {
-            listener: Arc::new(listener),
-            in_flight: Mutex::new(None),
-        })
+        let wait = EventWait::new()?;
+        // (This also makes it non-blocking.)
+        select_events(&listener, wait.event.as_raw_handle(), FD_ACCEPT)?;
+        Ok(Self { listener, wait })
     }
 
     /// Waits for a connection.
@@ -296,23 +410,23 @@ impl TcpListener {
         std::future::poll_fn(|cx| self.poll_accept(cx)).await
     }
 
-    /// Polls for a connection.
+    /// Polls for a connection. Only the task that polled last is woken.
     ///
     /// # Errors
     ///
     /// * The OS error
     pub fn poll_accept(&self, cx: &mut Context<'_>) -> Poll<io::Result<(TcpStream, SocketAddr)>> {
-        let mut in_flight = self
-            .in_flight
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let handle = in_flight.get_or_insert_with(|| {
-            let listener = Arc::clone(&self.listener);
-            spawn_blocking(move || listener.accept())
-        });
-        let result = ready!(Pin::new(handle).poll(cx));
-        *in_flight = None;
-        let (stream, addr) = result.map_err(io::Error::from)??;
+        // First, so that a connection that comes meanwhile wakes. The event is signalled again only
+        // after a call of `accept`, also for a connection that waits already.
+        self.wait.wake_later(cx.waker());
+        let (stream, addr) = match self.listener.accept() {
+            Ok(accepted) => accepted,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Poll::Pending,
+            Err(e) => return Poll::Ready(Err(e)),
+        };
+        // A connection inherits the event and that it does not block.
+        select_events(&stream, ptr::null_mut(), 0)?;
+        stream.set_nonblocking(false)?;
         Poll::Ready(TcpStream::from_std(stream).map(|stream| (stream, addr)))
     }
 
