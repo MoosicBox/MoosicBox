@@ -255,6 +255,19 @@ pub trait Migration<'a>: Send + Sync + 'a {
         Ok(())
     }
 
+    /// Whether the migration is run in one transaction with its record
+    ///
+    /// Such a migration is either done or never happened: when it fails, or the
+    /// process is stopped half way, the database rolls it back and the next run
+    /// starts it again. It can't begin or commit a transaction itself, nor do what
+    /// the database only does outside of one, such as changing `SQLite`'s journal
+    /// mode.
+    ///
+    /// The default implementation returns `false`.
+    fn is_transactional(&self) -> bool {
+        false
+    }
+
     /// Calculate the checksum for the up migration
     ///
     /// # Errors

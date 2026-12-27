@@ -12,6 +12,10 @@ This guide provides comprehensive procedures for recovering from migration failu
 
 ## Common Failure Scenarios
 
+These are about migrations that aren't
+[transactional](README.md#transactional-migrations). Transactional ones are rolled
+back when they're interrupted or fail, and run again next time.
+
 ### 1. Network Interruption During Migration
 
 **Symptoms:**

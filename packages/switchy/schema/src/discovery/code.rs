@@ -221,6 +221,7 @@ pub struct CodeMigration<'a> {
     id: String,
     up_sql: Box<dyn Executable + 'a>,
     down_sql: Option<Box<dyn Executable + 'a>>,
+    transactional: bool,
 }
 
 impl<'a> CodeMigration<'a> {
@@ -241,7 +242,16 @@ impl<'a> CodeMigration<'a> {
             id,
             up_sql,
             down_sql,
+            transactional: false,
         }
+    }
+
+    /// Set whether the migration is run in one transaction with its record: see
+    /// [`Migration::is_transactional`]
+    #[must_use]
+    pub const fn with_transactional(mut self, transactional: bool) -> Self {
+        self.transactional = transactional;
+        self
     }
 }
 
@@ -261,6 +271,10 @@ impl<'a> Migration<'a> for CodeMigration<'a> {
             down_sql.execute(db).await?;
         }
         Ok(())
+    }
+
+    fn is_transactional(&self) -> bool {
+        self.transactional
     }
 
     async fn up_checksum(&self) -> Result<bytes::Bytes> {

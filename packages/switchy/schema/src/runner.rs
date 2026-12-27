@@ -575,8 +575,10 @@ impl<'a> MigrationRunner<'a> {
     ///
     /// # Limitations
     ///
-    /// * Transaction support is not available in `switchy_database` yet
-    /// * Each migration runs independently without transaction isolation
+    /// * Each migration runs independently, and only in a transaction when it says so
+    ///   with [`is_transactional`](crate::migration::Migration::is_transactional).
+    ///   Another one that's stopped half way stays in progress, which is an error
+    ///   from then on
     pub async fn run(&self, db: &dyn Database) -> Result<()> {
         // Ensure the version tracking table exists
         self.version_tracker.ensure_table_exists(db).await?;
@@ -642,53 +644,14 @@ impl<'a> MigrationRunner<'a> {
 
             // Execute migration (unless dry run)
             if !self.dry_run {
-                // Calculate checksums and record migration as started
-                let up_checksum = migration.up_checksum().await?;
-                let down_checksum = migration.down_checksum().await?;
-                if up_checksum.len() != 32 {
-                    return Err(crate::MigrationError::InvalidChecksum(format!(
-                        "Expected 32 bytes for up_checksum, got {}",
-                        up_checksum.len()
-                    )));
-                }
-                if down_checksum.len() != 32 {
-                    return Err(crate::MigrationError::InvalidChecksum(format!(
-                        "Expected 32 bytes for down_checksum, got {}",
-                        down_checksum.len()
-                    )));
-                }
-                self.version_tracker
-                    .record_migration_started(db, &migration_id, &up_checksum, &down_checksum)
-                    .await?;
-
-                match migration.up(db).await {
+                match self.apply(db, &**migration).await {
                     Ok(()) => {
-                        // Update migration status as completed
-                        self.version_tracker
-                            .update_migration_status(
-                                db,
-                                &migration_id,
-                                MigrationStatus::Completed,
-                                None,
-                            )
-                            .await?;
-
                         // Call after hook
                         if let Some(ref hook) = self.hooks.after_migration {
                             hook(&migration_id);
                         }
                     }
                     Err(e) => {
-                        // Update migration status as failed
-                        self.version_tracker
-                            .update_migration_status(
-                                db,
-                                &migration_id,
-                                MigrationStatus::Failed,
-                                Some(e.to_string()),
-                            )
-                            .await?;
-
                         // Call error hook
                         if let Some(ref hook) = self.hooks.on_error {
                             hook(&migration_id, &e);
@@ -701,6 +664,70 @@ impl<'a> MigrationRunner<'a> {
         }
 
         Ok(())
+    }
+
+    /// Run one migration and record how it went
+    ///
+    /// A [transactional](crate::migration::Migration::is_transactional) one is only
+    /// recorded once it's done: until then, neither it nor its record exist for
+    /// anyone else, or after a crash.
+    async fn apply(
+        &self,
+        db: &dyn Database,
+        migration: &(dyn crate::migration::Migration<'a> + 'a),
+    ) -> Result<()> {
+        if !migration.is_transactional() {
+            return self.apply_recorded(db, migration).await;
+        }
+
+        let tx = db.begin_transaction().await?;
+        match self.apply_recorded(&*tx, migration).await {
+            Ok(()) => Ok(tx.commit().await?),
+            Err(e) => {
+                if let Err(rollback) = tx.rollback().await {
+                    log::error!("Failed to roll back {}: {rollback:?}", migration.id());
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Record one migration as started, run it, and record how it went
+    async fn apply_recorded(
+        &self,
+        db: &dyn Database,
+        migration: &(dyn crate::migration::Migration<'a> + 'a),
+    ) -> Result<()> {
+        let id = migration.id();
+        let up_checksum = migration.up_checksum().await?;
+        let down_checksum = migration.down_checksum().await?;
+        self.version_tracker
+            .record_migration_started(db, id, &up_checksum, &down_checksum)
+            .await?;
+
+        let result = migration.up(db).await;
+        let (status, reason) = match &result {
+            Ok(()) => (MigrationStatus::Completed, None),
+            // The transaction this is in is about to be rolled back
+            Err(_) if migration.is_transactional() => return result,
+            Err(e) => (MigrationStatus::Failed, Some(e.to_string())),
+        };
+        self.version_tracker
+            .update_migration_status(db, id, status, reason)
+            .await?;
+        result
+    }
+
+    /// Undo one migration and remove its record
+    async fn revert(
+        &self,
+        db: &dyn Database,
+        migration: &(dyn crate::migration::Migration<'a> + 'a),
+    ) -> Result<()> {
+        migration.down(db).await?;
+        self.version_tracker
+            .remove_migration(db, migration.id())
+            .await
     }
 
     /// Apply the execution strategy to filter migrations
@@ -847,13 +874,22 @@ impl<'a> MigrationRunner<'a> {
 
             // Execute rollback (unless dry run)
             if !self.dry_run {
-                match migration.down(db).await {
+                let result = if migration.is_transactional() {
+                    let tx = db.begin_transaction().await?;
+                    match self.revert(&*tx, &**migration).await {
+                        Ok(()) => tx.commit().await.map_err(Into::into),
+                        Err(e) => {
+                            if let Err(rollback) = tx.rollback().await {
+                                log::error!("Failed to roll back {migration_id}: {rollback:?}");
+                            }
+                            Err(e)
+                        }
+                    }
+                } else {
+                    self.revert(db, &**migration).await
+                };
+                match result {
                     Ok(()) => {
-                        // Remove migration record
-                        self.version_tracker
-                            .remove_migration(db, &migration_id)
-                            .await?;
-
                         // Call after hook
                         if let Some(ref hook) = self.hooks.after_migration {
                             hook(&migration_id);
@@ -987,50 +1023,7 @@ impl<'a> MigrationRunner<'a> {
                         ))
                     })?;
 
-                // Calculate checksums and re-run the single migration
-                let up_checksum = migration.up_checksum().await?;
-                let down_checksum = migration.down_checksum().await?;
-                if up_checksum.len() != 32 {
-                    return Err(crate::MigrationError::InvalidChecksum(format!(
-                        "Expected 32 bytes for up_checksum, got {}",
-                        up_checksum.len()
-                    )));
-                }
-                if down_checksum.len() != 32 {
-                    return Err(crate::MigrationError::InvalidChecksum(format!(
-                        "Expected 32 bytes for down_checksum, got {}",
-                        down_checksum.len()
-                    )));
-                }
-                self.version_tracker
-                    .record_migration_started(db, migration_id, &up_checksum, &down_checksum)
-                    .await?;
-
-                match migration.up(db).await {
-                    Ok(()) => {
-                        self.version_tracker
-                            .update_migration_status(
-                                db,
-                                migration_id,
-                                MigrationStatus::Completed,
-                                None,
-                            )
-                            .await?;
-                    }
-                    Err(e) => {
-                        self.version_tracker
-                            .update_migration_status(
-                                db,
-                                migration_id,
-                                MigrationStatus::Failed,
-                                Some(e.to_string()),
-                            )
-                            .await?;
-                        return Err(e);
-                    }
-                }
-
-                Ok(())
+                self.apply(db, &**migration).await
             }
             Some(_) => Err(crate::MigrationError::Validation(format!(
                 "Migration '{migration_id}' is not in failed state"

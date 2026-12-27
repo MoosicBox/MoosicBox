@@ -24,11 +24,18 @@ static POSTGRES_CONFIG_MIGRATIONS_DIR: include_dir::Dir =
 static POSTGRES_LIBRARY_MIGRATIONS_DIR: include_dir::Dir =
     include_dir::include_dir!("$CARGO_MANIFEST_DIR/server/library/postgres");
 
+/// The line in an `up.sql` that has the migration run in one transaction with its
+/// record, so that it's rolled back and run again when it's stopped half way.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+const TRANSACTIONAL: &str = "-- transactional";
+
 /// Load migrations from an embedded directory
 ///
 /// Scans the provided directory for migration subdirectories containing `up.sql` and
 /// optionally `down.sql` files, and returns a `CodeMigrationSource` with all discovered
 /// migrations sorted by directory name (which includes timestamps).
+///
+/// One whose `up.sql` has the line [`TRANSACTIONAL`] is run in a transaction.
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 #[must_use]
 fn load_migrations_from_dir(dir: &include_dir::Dir) -> CodeMigrationSource<'static> {
@@ -60,12 +67,15 @@ fn load_migrations_from_dir(dir: &include_dir::Dir) -> CodeMigrationSource<'stat
             }
 
             if let Some(up_sql) = up_sql_content {
-                source.add_migration(switchy_schema::discovery::code::CodeMigration::new(
+                let migration = switchy_schema::discovery::code::CodeMigration::new(
                     dir_name.to_string(),
                     Box::new(up_sql.to_string()) as Box<dyn switchy_database::Executable>,
                     down_sql_content
                         .map(|s| Box::new(s.to_string()) as Box<dyn switchy_database::Executable>),
-                ));
+                );
+                source.add_migration(
+                    migration.with_transactional(up_sql.lines().any(|line| line == TRANSACTIONAL)),
+                );
             }
         }
     }

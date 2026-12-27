@@ -359,9 +359,18 @@ switchy-migrate mark-all-completed --drop --include-failed -d DATABASE_URL
 The system tracks four migration states:
 
 - **Pending**: Migration not yet executed
-- **In Progress**: Migration currently running (may indicate crash)
+- **In Progress**: Migration currently running (may indicate crash). A
+  [transactional](#transactional-migrations) one never shows as this
 - **Completed**: Migration executed successfully
 - **Failed**: Migration failed with recorded error
+
+### Transactional Migrations
+
+A migration whose `is_transactional()` is true, such as
+`CodeMigration::new(...).with_transactional(true)`, runs in one transaction with
+its record. When it fails, or the process is stopped half way, the database rolls
+back both, and the next run starts it again: there's nothing to recover. Such a
+migration can't begin or commit a transaction itself.
 
 ### Recovery Workflows
 
