@@ -1340,6 +1340,58 @@ pub fn array_type_sql(element: &crate::schema::DataType) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// Raw query parameters
+// ---------------------------------------------------------------------------
+
+/// Write the parameters of a raw query that can't be bound (`Now`, `NowPlus`) into its text, and
+/// renumber the others. Text inside quotes and comments stays as it is.
+#[cfg(feature = "raw-sql")]
+#[must_use]
+pub fn transform_query_for_params(
+    query: &str,
+    params: &[DatabaseValue],
+    interval_to_string: impl Fn(&crate::sql_interval::SqlInterval) -> String,
+) -> (String, Vec<DatabaseValue>) {
+    static PLACEHOLDER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"--[^\n]*|(?s:/\*.*?\*/)|'[^']*'|"[^"]*"|\$(\d+)"#).unwrap()
+    });
+
+    if !params
+        .iter()
+        .any(|param| matches!(param, DatabaseValue::Now | DatabaseValue::NowPlus(_)))
+    {
+        return (query.to_string(), params.to_vec());
+    }
+
+    let mut bound = Vec::new();
+    let placeholders = params
+        .iter()
+        .map(|param| match param {
+            DatabaseValue::Now => "NOW()".to_string(),
+            DatabaseValue::NowPlus(interval) => {
+                bound.push(DatabaseValue::String(interval_to_string(interval)));
+                format!("(NOW() + ${}::interval)", bound.len())
+            }
+            other => {
+                bound.push(other.clone());
+                format!("${}", bound.len())
+            }
+        })
+        .collect::<Vec<_>>();
+
+    // All in one pass, so that `$1` isn't found in `$10` or in what was already written
+    let query = PLACEHOLDER.replace_all(query, |found: &regex::Captures<'_>| {
+        found
+            .get(1)
+            .and_then(|number| number.as_str().parse::<usize>().ok())
+            .and_then(|number| placeholders.get(number.checked_sub(1)?))
+            .map_or_else(|| found[0].to_string(), Clone::clone)
+    });
+
+    (query.into_owned(), bound)
+}
+
+// ---------------------------------------------------------------------------
 // SQL literal rendering for value variants without dedicated handling
 // ---------------------------------------------------------------------------
 
@@ -1384,6 +1436,50 @@ pub fn extended_value_literal(value: &DatabaseValue) -> Option<String> {
         DatabaseValue::Array(array) | DatabaseValue::ArrayOpt(Some(array)) => array_literal(array),
         DatabaseValue::Other { text, .. } => format!("'{}'", escape_literal(text)),
         _ => return None,
+    })
+}
+
+/// Render the default of a column, for `CREATE TABLE` and `ALTER TABLE`.
+///
+/// Returns `None` for [`DatabaseValue::NowPlus`], which can't be a default.
+#[cfg(feature = "schema")]
+#[must_use]
+pub fn default_literal(value: &DatabaseValue) -> Option<String> {
+    fn float(value: f64, text: String) -> String {
+        if value.is_finite() {
+            text
+        } else {
+            format!("'{value}'::float8")
+        }
+    }
+
+    Some(match value {
+        value if value.is_null() => "NULL".to_string(),
+        DatabaseValue::String(x) | DatabaseValue::StringOpt(Some(x)) => {
+            format!("'{}'", escape_literal(x))
+        }
+        DatabaseValue::Bool(x) | DatabaseValue::BoolOpt(Some(x)) => {
+            if *x { "TRUE" } else { "FALSE" }.to_string()
+        }
+        DatabaseValue::Int8(x) | DatabaseValue::Int8Opt(Some(x)) => x.to_string(),
+        DatabaseValue::Int16(x) | DatabaseValue::Int16Opt(Some(x)) => x.to_string(),
+        DatabaseValue::Int32(x) | DatabaseValue::Int32Opt(Some(x)) => x.to_string(),
+        DatabaseValue::Int64(x) | DatabaseValue::Int64Opt(Some(x)) => x.to_string(),
+        DatabaseValue::UInt8(x) | DatabaseValue::UInt8Opt(Some(x)) => x.to_string(),
+        DatabaseValue::UInt16(x) | DatabaseValue::UInt16Opt(Some(x)) => x.to_string(),
+        DatabaseValue::UInt32(x) | DatabaseValue::UInt32Opt(Some(x)) => x.to_string(),
+        DatabaseValue::UInt64(x) | DatabaseValue::UInt64Opt(Some(x)) => x.to_string(),
+        DatabaseValue::Real64(x) | DatabaseValue::Real64Opt(Some(x)) => float(*x, x.to_string()),
+        DatabaseValue::Real32(x) | DatabaseValue::Real32Opt(Some(x)) => {
+            float(f64::from(*x), x.to_string())
+        }
+        #[cfg(feature = "decimal")]
+        DatabaseValue::Decimal(x) | DatabaseValue::DecimalOpt(Some(x)) => x.to_string(),
+        #[cfg(feature = "uuid")]
+        DatabaseValue::Uuid(x) | DatabaseValue::UuidOpt(Some(x)) => format!("'{x}'"),
+        DatabaseValue::Now => "NOW()".to_string(),
+        DatabaseValue::DateTime(x) => format!("timestamp '{}'", x.and_utc().to_rfc3339()),
+        other => return extended_value_literal(other),
     })
 }
 

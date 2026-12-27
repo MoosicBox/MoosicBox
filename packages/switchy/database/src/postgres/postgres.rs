@@ -1958,100 +1958,10 @@ async fn postgres_exec_create_table(
 
         if let Some(default) = &column.default {
             query.push_str(" DEFAULT ");
-
-            match default {
-                DatabaseValue::Null
-                | DatabaseValue::StringOpt(None)
-                | DatabaseValue::BoolOpt(None)
-                | DatabaseValue::Int8Opt(None)
-                | DatabaseValue::Int16Opt(None)
-                | DatabaseValue::Int32Opt(None)
-                | DatabaseValue::Int64Opt(None)
-                | DatabaseValue::UInt8Opt(None)
-                | DatabaseValue::UInt16Opt(None)
-                | DatabaseValue::UInt32Opt(None)
-                | DatabaseValue::UInt64Opt(None)
-                | DatabaseValue::Real64Opt(None)
-                | DatabaseValue::Real32Opt(None) => {
-                    query.push_str("NULL");
-                }
-                #[cfg(feature = "decimal")]
-                DatabaseValue::DecimalOpt(None) => {
-                    query.push_str("NULL");
-                }
-                #[cfg(feature = "uuid")]
-                DatabaseValue::UuidOpt(None) => {
-                    query.push_str("NULL");
-                }
-                DatabaseValue::StringOpt(Some(x)) | DatabaseValue::String(x) => {
-                    query.push('\'');
-                    query.push_str(x);
-                    query.push('\'');
-                }
-                DatabaseValue::BoolOpt(Some(x)) | DatabaseValue::Bool(x) => {
-                    query.push_str(if *x { "TRUE" } else { "FALSE" });
-                }
-                DatabaseValue::Int8Opt(Some(x)) | DatabaseValue::Int8(x) => {
-                    query.push_str(&x.to_string());
-                }
-                DatabaseValue::Int16Opt(Some(x)) | DatabaseValue::Int16(x) => {
-                    query.push_str(&x.to_string());
-                }
-                DatabaseValue::Int32Opt(Some(x)) | DatabaseValue::Int32(x) => {
-                    query.push_str(&x.to_string());
-                }
-                DatabaseValue::Int64Opt(Some(x)) | DatabaseValue::Int64(x) => {
-                    query.push_str(&x.to_string());
-                }
-                DatabaseValue::UInt8Opt(Some(x)) | DatabaseValue::UInt8(x) => {
-                    query.push_str(&x.to_string());
-                }
-                DatabaseValue::UInt16Opt(Some(x)) | DatabaseValue::UInt16(x) => {
-                    query.push_str(&x.to_string());
-                }
-                DatabaseValue::UInt32Opt(Some(x)) | DatabaseValue::UInt32(x) => {
-                    query.push_str(&x.to_string());
-                }
-                DatabaseValue::UInt64Opt(Some(x)) | DatabaseValue::UInt64(x) => {
-                    query.push_str(&x.to_string());
-                }
-                DatabaseValue::Real64Opt(Some(x)) | DatabaseValue::Real64(x) => {
-                    query.push_str(&x.to_string());
-                }
-                DatabaseValue::Real32Opt(Some(x)) | DatabaseValue::Real32(x) => {
-                    query.push_str(&x.to_string());
-                }
-                #[cfg(feature = "decimal")]
-                DatabaseValue::DecimalOpt(Some(x)) | DatabaseValue::Decimal(x) => {
-                    query.push_str(&x.to_string());
-                }
-                #[cfg(feature = "uuid")]
-                DatabaseValue::Uuid(u) | DatabaseValue::UuidOpt(Some(u)) => {
-                    query.push('\'');
-                    query.push_str(&u.to_string());
-                    query.push('\'');
-                }
-                DatabaseValue::NowPlus(_) => {
-                    // This should never be reached - NowPlus is transformed to (NOW() + $N::interval)
-                    unreachable!(
-                        "NowPlus must be transformed to (NOW() + $N::interval), not used as direct parameter"
-                    )
-                }
-                DatabaseValue::Now => {
-                    query.push_str("NOW()");
-                }
-                DatabaseValue::DateTime(x) => {
-                    query.push_str("timestamp '");
-                    query.push_str(&x.and_utc().to_rfc3339());
-                    query.push('\'');
-                }
-                other => {
-                    query.push_str(
-                        &crate::postgres_common::extended_value_literal(other)
-                            .unwrap_or_else(|| "NULL".to_string()),
-                    );
-                }
-            }
+            query.push_str(
+                &crate::postgres_common::default_literal(default)
+                    .ok_or(PostgresDatabaseError::InvalidRequest)?,
+            );
         }
     }
 
@@ -2357,35 +2267,11 @@ pub(crate) async fn postgres_exec_alter_table(
 
                 let nullable_str = if *nullable { "" } else { " NOT NULL" };
                 let default_str = match default {
-                    Some(val) => {
-                        let val_str = match val {
-                            crate::DatabaseValue::String(s) => format!("'{s}'"),
-                            crate::DatabaseValue::Int64(n) => n.to_string(),
-                            crate::DatabaseValue::UInt64(n) => n.to_string(),
-                            crate::DatabaseValue::Bool(b) => b.to_string(),
-                            crate::DatabaseValue::Real64(r) => r.to_string(),
-                            crate::DatabaseValue::Real32(r) => r.to_string(),
-                            crate::DatabaseValue::Null => "NULL".to_string(),
-                            crate::DatabaseValue::Now => "CURRENT_TIMESTAMP".to_string(),
-                            #[cfg(feature = "decimal")]
-                            crate::DatabaseValue::Decimal(d)
-                            | crate::DatabaseValue::DecimalOpt(Some(d)) => {
-                                format!("'{d}'")
-                            }
-                            #[cfg(feature = "uuid")]
-                            crate::DatabaseValue::Uuid(u)
-                            | crate::DatabaseValue::UuidOpt(Some(u)) => {
-                                format!("'{u}'")
-                            }
-                            _ => {
-                                log::error!(
-                                    "Unsupported default value type for ALTER TABLE ADD COLUMN: {val:?}"
-                                );
-                                return Err(PostgresDatabaseError::InvalidRequest);
-                            }
-                        };
-                        format!(" DEFAULT {val_str}")
-                    }
+                    Some(default) => format!(
+                        " DEFAULT {}",
+                        crate::postgres_common::default_literal(default)
+                            .ok_or(PostgresDatabaseError::InvalidRequest)?
+                    ),
                     None => String::new(),
                 };
 
@@ -2484,75 +2370,32 @@ pub(crate) async fn postgres_exec_alter_table(
                     crate::schema::DataType::Custom(type_name) => type_name.clone(),
                 };
 
-                // Change data type
-                let alter_type_sql = format!(
-                    "ALTER TABLE {} ALTER COLUMN \"{}\" TYPE {} USING \"{}\"::{}",
-                    statement.table_name, name, type_str, name, type_str
+                // One statement, so that a failure leaves the column as it was. The server drops
+                // the old default first, as it may not fit the new type.
+                let column = format!("ALTER COLUMN \"{name}\"");
+                let mut changes = vec![format!(
+                    "{column} TYPE {type_str} USING \"{name}\"::{type_str}"
+                )];
+                if let Some(nullable) = new_nullable {
+                    let change = if *nullable { "DROP" } else { "SET" };
+                    changes.push(format!("{column} {change} NOT NULL"));
+                }
+                if let Some(default) = new_default {
+                    let default = crate::postgres_common::default_literal(default)
+                        .ok_or(PostgresDatabaseError::InvalidRequest)?;
+                    changes.push(format!("{column} DROP DEFAULT"));
+                    changes.push(format!("{column} SET DEFAULT {default}"));
+                }
+                let sql = format!(
+                    "ALTER TABLE {} {}",
+                    statement.table_name,
+                    changes.join(", ")
                 );
 
                 client
-                    .execute_raw(&alter_type_sql, &[] as &[&str])
+                    .execute_raw(&sql, &[] as &[&str])
                     .await
                     .map_err(PostgresDatabaseError::Postgres)?;
-
-                // Change nullable constraint if specified
-                if let Some(nullable) = new_nullable {
-                    let nullable_sql = if *nullable {
-                        format!(
-                            "ALTER TABLE {} ALTER COLUMN \"{}\" DROP NOT NULL",
-                            statement.table_name, name
-                        )
-                    } else {
-                        format!(
-                            "ALTER TABLE {} ALTER COLUMN \"{}\" SET NOT NULL",
-                            statement.table_name, name
-                        )
-                    };
-
-                    client
-                        .execute_raw(&nullable_sql, &[] as &[&str])
-                        .await
-                        .map_err(PostgresDatabaseError::Postgres)?;
-                }
-
-                // Change default value if specified
-                if let Some(default) = new_default {
-                    let default_str = match default {
-                        crate::DatabaseValue::String(s) => format!("'{s}'"),
-                        crate::DatabaseValue::Int64(n) => n.to_string(),
-                        crate::DatabaseValue::UInt64(n) => n.to_string(),
-                        crate::DatabaseValue::Bool(b) => b.to_string(),
-                        crate::DatabaseValue::Real64(r) => r.to_string(),
-                        crate::DatabaseValue::Real32(r) => r.to_string(),
-                        crate::DatabaseValue::Null => "NULL".to_string(),
-                        crate::DatabaseValue::Now => "CURRENT_TIMESTAMP".to_string(),
-                        #[cfg(feature = "decimal")]
-                        crate::DatabaseValue::Decimal(d)
-                        | crate::DatabaseValue::DecimalOpt(Some(d)) => {
-                            format!("'{d}'")
-                        }
-                        #[cfg(feature = "uuid")]
-                        crate::DatabaseValue::Uuid(u) | crate::DatabaseValue::UuidOpt(Some(u)) => {
-                            format!("'{u}'")
-                        }
-                        _ => {
-                            log::error!(
-                                "Unsupported default value type for MODIFY COLUMN: {default:?}"
-                            );
-                            return Err(PostgresDatabaseError::InvalidRequest);
-                        }
-                    };
-
-                    let default_sql = format!(
-                        "ALTER TABLE {} ALTER COLUMN \"{}\" SET DEFAULT {}",
-                        statement.table_name, name, default_str
-                    );
-
-                    client
-                        .execute_raw(&default_sql, &[] as &[&str])
-                        .await
-                        .map_err(PostgresDatabaseError::Postgres)?;
-                }
             }
         }
     }
@@ -3053,18 +2896,9 @@ async fn delete(
         .map(|x| x.name().to_string())
         .collect::<Vec<_>>();
 
-    // For LIMIT queries, we need to duplicate the filter parameters
-    // since they appear twice in the query (main WHERE and subquery WHERE)
     let filters = bexprs_to_params_opt(filters);
-    let all_filters = if limit.is_some() {
-        let mut all = filters.clone();
-        all.extend(filters);
-        all
-    } else {
-        filters
-    };
 
-    let rows = client.query_raw(&statement, all_filters).await?;
+    let rows = client.query_raw(&statement, filters).await?;
 
     to_rows(&column_names, rows).await
 }
@@ -3798,45 +3632,7 @@ fn postgres_transform_query_for_params(
     query: &str,
     params: &[DatabaseValue],
 ) -> (String, Vec<DatabaseValue>) {
-    let mut transformed_query = query.to_string();
-    let mut output_params = Vec::new();
-    let mut param_counter = 1;
-
-    for (i, param) in params.iter().enumerate() {
-        let old_placeholder = format!("${}", i + 1);
-
-        match param {
-            DatabaseValue::Now => {
-                // NOW() cannot be parameterized - replace in SQL
-                transformed_query = transformed_query.replace(&old_placeholder, "NOW()");
-            }
-            DatabaseValue::NowPlus(interval) => {
-                // Transform to (NOW() + $N::interval) with interval as parameter
-                let new_placeholder = format!("${param_counter}");
-                transformed_query = transformed_query.replace(
-                    &old_placeholder,
-                    &format!("(NOW() + {new_placeholder}::interval)"),
-                );
-
-                // Add interval string as regular string parameter
-                let interval_string = postgres_interval_to_string(interval);
-                output_params.push(DatabaseValue::String(interval_string));
-                param_counter += 1;
-            }
-            other => {
-                // Regular parameter - renumber if needed
-                if param_counter != i + 1 {
-                    let new_placeholder = format!("${param_counter}");
-                    transformed_query =
-                        transformed_query.replace(&old_placeholder, &new_placeholder);
-                }
-                output_params.push(other.clone());
-                param_counter += 1;
-            }
-        }
-    }
-
-    (transformed_query, output_params)
+    crate::postgres_common::transform_query_for_params(query, params, postgres_interval_to_string)
 }
 
 #[cfg(all(test, feature = "schema"))]
