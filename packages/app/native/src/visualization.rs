@@ -26,7 +26,7 @@ use switchy::unsync::{
     futures::FutureExt, sync::RwLock as AsyncRwLock, task::JoinHandle, util::CancellationToken,
 };
 
-use crate::STATE;
+use crate::{RENDERER, STATE};
 
 /// How long to wait before asking again for a visualization that failed,
 /// doubling after each failure up to [`MAX_RETRY_DELAY`]. Visualizations
@@ -203,8 +203,6 @@ async fn visualization_updated(
     progress_percent: f32,
     visualization: &[u8],
 ) {
-    use crate::RENDERER;
-
     static BUFFER_WIDTH: f32 = 2.0f32;
 
     log::trace!("visualization_updated");
@@ -580,7 +578,8 @@ fn visualization_query(media: &MediaRef, max: usize) -> String {
 
 async fn tick_visualization() {
     let Some(current_track) = CURRENT_TRACK.read().unwrap().clone() else {
-        moosicbox_assert::die_or_panic!("Current track not set");
+        // Nothing plays since the tick began
+        return;
     };
     let (visualization_width, visualization_height) = get_dimensions();
 
@@ -693,6 +692,28 @@ pub async fn check_visualization_update() {
         }
     } else {
         drop(session);
+        clear().await;
+    }
+}
+
+/// Takes the visualization away, as there's no session.
+async fn clear() {
+    if CURRENT_TRACK.write().unwrap().take().is_none() {
+        return;
+    }
+    INTERVAL.write().unwrap().take();
+    CANCEL_INTERVAL.read().unwrap().cancel();
+    reset_canvas();
+
+    let Some(renderer) = RENDERER.get() else {
+        return;
+    };
+    let update = canvas::CanvasUpdate {
+        target: "visualization".to_string(),
+        canvas_actions: vec![CanvasAction::Clear],
+    };
+    if let Err(e) = renderer.render_canvas(update).await {
+        log::error!("Failed to clear the visualization: {e:?}");
     }
 }
 

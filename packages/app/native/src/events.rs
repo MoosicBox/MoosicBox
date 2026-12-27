@@ -5,7 +5,7 @@
 //! These handlers update the UI in response to state changes and manage the current
 //! playback session selection.
 
-use hyperchad::renderer::View;
+use hyperchad::renderer::{Renderer, View};
 use moosicbox_app_native_ui::state::State;
 use moosicbox_audio_zone_models::ApiAudioZoneWithSession;
 use moosicbox_music_models::api::ApiTrack;
@@ -20,37 +20,58 @@ use crate::{RENDERER, STATE, STATE_LOCK, convert_state};
 
 /// Handles updates to the current playback sessions.
 ///
-/// This function is called when the list of active playback sessions changes. It updates
-/// the current session ID if a matching session exists, or selects the first available
-/// session if no current session is set. The change reaches the page as
-/// fragments; the current page is never reloaded.
+/// This function is called when the list of active playback sessions changes. The current
+/// session stays current while it exists; when it's gone, the next one becomes current
+/// ([`session_to_show`]), and without any, the player is emptied. The change reaches the
+/// page as fragments; the current page is never reloaded.
 pub async fn current_sessions_updated(sessions: Vec<ApiSession>) {
     log::trace!("current_sessions_updated: {sessions:?}");
 
     let session_id = *STATE.current_session_id.read().await;
 
-    #[allow(clippy::collapsible_else_if)]
-    if let Some(session_id) = session_id {
-        if let Some(session) = sessions.into_iter().find(|x| x.session_id == session_id) {
-            log::debug!("current_sessions_updated: setting current_session_id to matching session");
-            set_current_session(session).await;
-        } else {
-            log::debug!(
-                "current_sessions_updated: no matching session with session_id={session_id}"
-            );
-            STATE.current_session_id.write().await.take();
-            update_playlist_sessions().await;
-        }
+    if let Some(session) = session_to_show(sessions, session_id) {
+        log::debug!(
+            "current_sessions_updated: session {session_id:?} was current, now {}",
+            session.session_id
+        );
+        set_current_session(session).await;
     } else {
-        if let Some(first) = sessions.into_iter().next() {
-            log::debug!("current_sessions_updated: setting current_session_id to first session");
-            set_current_session(first).await;
-        } else {
-            log::debug!("current_sessions_updated: no sessions");
-            STATE.current_session_id.write().await.take();
-            update_playlist_sessions().await;
-        }
+        log::debug!("current_sessions_updated: no sessions");
+        STATE.current_session_id.write().await.take();
+        empty_player().await;
+        update_playlist_sessions().await;
     }
+}
+
+/// The session to have as the current one: the `current` one while it exists, else the one
+/// after it, else the first.
+fn session_to_show(sessions: Vec<ApiSession>, current: Option<u64>) -> Option<ApiSession> {
+    // Sessions are listed in the order they were made, which is that of their ids
+    let index = current
+        .and_then(|current| sessions.iter().position(|x| x.session_id >= current))
+        .unwrap_or(0);
+    sessions.into_iter().nth(index)
+}
+
+/// Shows that there's no session, so nothing plays.
+async fn empty_player() {
+    let Some(renderer) = RENDERER.get() else {
+        return;
+    };
+    let state = convert_state(&STATE).await;
+    let view = View::builder()
+        .with_fragments(moosicbox_app_native_ui::player_emptied(&state))
+        .build();
+    if let Err(e) = renderer.render(view).await {
+        log::error!("Failed to empty the player: {e:?}");
+    }
+    if let Err(e) = renderer.emit_event("unplay-track".to_string(), None).await {
+        log::error!("Failed to emit event: {e:?}");
+    }
+    show_signal_path(renderer.as_ref()).await;
+
+    #[cfg(feature = "_canvas")]
+    crate::visualization::check_visualization_update().await;
 }
 
 /// Handles updates to the connection list.
@@ -276,6 +297,22 @@ pub async fn set_current_session(session: ApiSession) {
     crate::visualization::check_visualization_update().await;
 }
 
+/// Shows how the current session's audio gets to its player.
+async fn show_signal_path(renderer: &dyn Renderer) {
+    let path = crate::routes::current_signal_path_snapshot().await;
+    let dot = moosicbox_app_native_ui::signal_path::signal_path_dot(path.live, path.quality);
+    let popover = moosicbox_app_native_ui::signal_path::signal_path_popover_content(&path);
+    let modal = moosicbox_app_native_ui::signal_path::signal_path_modal_content(&path);
+    let view = View::builder()
+        .with_fragments(dot)
+        .with_fragments(popover)
+        .with_fragments(modal)
+        .build();
+    if let Err(e) = renderer.render(view).await {
+        log::error!("Failed to render signal path update: {e:?}");
+    }
+}
+
 async fn handle_session_update(state: &State, update: &ApiUpdateSession, session: &ApiSession) {
     let Some(renderer) = RENDERER.get() else {
         return;
@@ -306,18 +343,7 @@ async fn handle_session_update(state: &State, update: &ApiUpdateSession, session
         || update.volume.is_some()
         || update.quality.is_some()
     {
-        let path = crate::routes::current_signal_path_snapshot().await;
-        let dot = moosicbox_app_native_ui::signal_path::signal_path_dot(path.live, path.quality);
-        let popover = moosicbox_app_native_ui::signal_path::signal_path_popover_content(&path);
-        let modal = moosicbox_app_native_ui::signal_path::signal_path_modal_content(&path);
-        let view = View::builder()
-            .with_fragments(dot)
-            .with_fragments(popover)
-            .with_fragments(modal)
-            .build();
-        if let Err(e) = renderer.render(view).await {
-            log::error!("Failed to render signal path update: {e:?}");
-        }
+        show_signal_path(renderer.as_ref()).await;
     }
 
     if update.position.is_some() || update.playlist.is_some() || update.repeat.is_some() {

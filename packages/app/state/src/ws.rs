@@ -583,6 +583,7 @@ impl AppState {
                         {
                             state.note_sessions(&payload.payload).await;
                             (*state.current_sessions.write().await).clone_from(&payload.payload);
+                            state.drop_players_without_session().await;
                             // A session that's gone isn't waiting for audio
                             state.buffering_sessions.write().await.retain(|id| {
                                 payload.payload.iter().any(|x| x.session_id == *id)

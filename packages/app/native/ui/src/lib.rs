@@ -1649,6 +1649,8 @@ pub fn session_updated(
             log::debug!("session_updated: rendering current progress");
             let seek = update.seek.or(session.seek).unwrap_or_default();
             partials.extend(player_current_progress(seek, item, is_loading(state)));
+        } else {
+            partials.extend(container! { div #player-current-progress {} });
         }
     }
     if let Some(repeat) = update.repeat {
@@ -1665,6 +1667,30 @@ pub fn session_updated(
     }
 
     partials
+}
+
+/// Renders the player once there's no session: nothing playing, and nothing
+/// queued.
+#[must_use]
+pub fn player_emptied(state: &State) -> Containers {
+    let playback = state.player.playback.as_ref();
+    let volume = playback.map_or(1.0, |x| x.volume);
+
+    [
+        player_current_item_from_state(state, CURRENT_ALBUM_SIZE),
+        player_play_button_from_state(state),
+        player_current_progress_from_state(state),
+        repeat_button(playback.map_or_default(|x| x.repeat)),
+        shuffle_button(playback.is_some_and(|x| x.shuffle)),
+        mute_button(FOOTER_ICON_SIZE, volume),
+        volume_slider_value(FOOTER_ICON_SIZE, volume),
+        play_queue::play_queue_content(state),
+        now_playing::now_playing_track(state),
+        lyrics::lyrics_slot(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// Renders the footer section containing the player controls.
