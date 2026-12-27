@@ -177,7 +177,98 @@ pub fn save_bytes_to_file(
         writer.seek(std::io::SeekFrom::Start(start))?;
     }
 
-    writer.write_all(bytes)
+    writer.write_all(bytes)?;
+    writer.flush()
+}
+
+/// Where a file is written before it's renamed to `path`: hidden, beside it, and never used twice.
+fn partial_path(path: &Path) -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    let mut name = std::ffi::OsString::from(".");
+    name.push(path.file_name().unwrap_or_default());
+    name.push(format!(
+        ".{}-{}.partial",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    path.with_file_name(name)
+}
+
+/// Whether `name` is one that [`partial_path`] gives.
+fn is_partial_name(name: &str) -> bool {
+    let is_number = |x: &str| !x.is_empty() && x.bytes().all(|x| x.is_ascii_digit());
+
+    name.strip_prefix('.')
+        .and_then(|x| x.strip_suffix(".partial"))
+        .and_then(|x| x.rsplit_once('.'))
+        .and_then(|(_, id)| id.split_once('-'))
+        .is_some_and(|(process, number)| is_number(process) && is_number(number))
+}
+
+/// Removes the partial files that a crash left in `folder`.
+///
+/// Another process may be writing one, so only those that nothing was written to for
+/// [`PARTIAL_MAX_AGE`] go.
+fn remove_old_partials(folder: &Path, now: std::time::SystemTime) {
+    // The folder may not be there yet
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        if entry.file_name().to_str().is_some_and(is_partial_name)
+            && entry.metadata().is_ok_and(|x| {
+                x.is_file()
+                    && x.modified()
+                        .is_ok_and(|x| now.duration_since(x).is_ok_and(|x| x > PARTIAL_MAX_AGE))
+            })
+        {
+            log::debug!("Removing leftover {}", entry.path().display());
+            if let Err(e) = std::fs::remove_file(entry.path()) {
+                log::warn!("Can't remove leftover {}: {e}", entry.path().display());
+            }
+        }
+    }
+}
+
+/// How long a partial file can go without a write before it counts as left over.
+const PARTIAL_MAX_AGE: std::time::Duration = std::time::Duration::from_hours(1);
+
+/// A file that's written beside its target, and removed unless it's finished.
+struct PartialFile {
+    path: PathBuf,
+}
+
+impl PartialFile {
+    fn new(target: &Path) -> Self {
+        if let Some(folder) = target.parent() {
+            remove_old_partials(folder, switchy_time::now());
+        }
+        Self {
+            path: partial_path(target),
+        }
+    }
+
+    /// Puts the file, which is written whole, in the place of `target`.
+    fn finish(self, target: &Path) -> std::io::Result<()> {
+        // So that a power failure doesn't leave the name without the bytes. Not every file
+        // system can.
+        if let Err(e) = switchy_fs::sync::OpenOptions::new()
+            .write(true)
+            .open(&self.path)
+            .and_then(|x| x.sync_all())
+        {
+            log::debug!("Failed to sync {}: {e}", self.path.display());
+        }
+        switchy_fs::sync::rename(&self.path, target)
+    }
+}
+
+impl Drop for PartialFile {
+    fn drop(&mut self) {
+        // It's gone when it was finished
+        let _ = switchy_fs::sync::remove_file(&self.path);
+    }
 }
 
 /// Errors that can occur when saving a byte stream to a file.
@@ -579,7 +670,8 @@ pub async fn fetch_bytes_from_remote_url(
 
 /// Downloads bytes from a remote URL and saves them to a file.
 ///
-/// Creates parent directories if they don't exist.
+/// Creates parent directories if they don't exist. The file appears once it's whole: until then
+/// the bytes are in a hidden file beside it, which is removed when the download fails.
 ///
 /// # Errors
 ///
@@ -593,7 +685,9 @@ pub async fn fetch_and_save_bytes_from_remote_url(
 ) -> Result<PathBuf, FetchAndSaveBytesFromRemoteUrlError> {
     log::debug!("Saving bytes to file: {}", file_path.display());
     let stream = fetch_bytes_from_remote_url(client, url, headers).await?;
-    save_bytes_stream_to_file(stream, file_path, None).await?;
+    let partial = PartialFile::new(file_path);
+    save_bytes_stream_to_file(stream, &partial.path, None).await?;
+    partial.finish(file_path)?;
     Ok(file_path.to_path_buf())
 }
 
@@ -641,7 +735,9 @@ pub async fn search_for_cover(
             moosicbox_audiotags::MimeType::Bmp => save_path.join(format!("{filename}.bmp")),
             moosicbox_audiotags::MimeType::Gif => save_path.join(format!("{filename}.gif")),
         };
-        save_bytes_to_file(tag_cover.data, &cover_file_path, None)?;
+        let partial = PartialFile::new(&cover_file_path);
+        save_bytes_to_file(tag_cover.data, &partial.path, None)?;
+        partial.finish(&cover_file_path)?;
         return Ok(Some(cover_file_path));
     }
 
@@ -690,6 +786,99 @@ mod tests {
             SaveBytesStreamToFileError::Read { bytes_read: 11, .. }
         ));
         assert_eq!(std::fs::read(&path).unwrap(), vec![3; 11]);
+    }
+
+    /// Answers one request with `body`, saying that it's `length` bytes long.
+    fn serve(body: &'static [u8], length: usize) -> String {
+        use std::io::{BufRead as _, BufReader};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/cover.jpg", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            while lines.next().is_some_and(|x| !x.unwrap().is_empty()) {}
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n"
+            )
+            .unwrap();
+            stream.write_all(body).unwrap();
+        });
+        url
+    }
+
+    #[test_log::test(switchy_async::test(no_simulator))]
+    async fn a_download_replaces_a_file_only_when_it_is_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("covers").join("cover.jpg");
+        let client = switchy_http::Client::new();
+        let files = || {
+            std::fs::read_dir(path.parent().unwrap())
+                .unwrap()
+                .map(|x| x.unwrap().file_name())
+                .collect::<Vec<_>>()
+        };
+
+        fetch_and_save_bytes_from_remote_url(&client, &path, &serve(b"whole", 5), None)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"whole");
+        assert_eq!(files(), ["cover.jpg"]);
+
+        // The connection ends in the middle
+        fetch_and_save_bytes_from_remote_url(&client, &path, &serve(b"ha", 4), None)
+            .await
+            .unwrap_err();
+        assert_eq!(std::fs::read(&path).unwrap(), b"whole");
+        assert_eq!(files(), ["cover.jpg"]);
+    }
+
+    #[test_log::test]
+    fn a_new_file_removes_what_a_crash_left_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let hours_ago = |x| std::time::SystemTime::now() - std::time::Duration::from_hours(x);
+        for (name, modified) in [
+            (".cover.jpg.12-3.partial", hours_ago(2)),
+            (".being written.jpg.12-4.partial", hours_ago(0)),
+            // Not ours
+            ("cover.jpg.12-3.partial", hours_ago(2)),
+            (".cover.jpg.partial", hours_ago(2)),
+            (".cover.jpg.a-3.partial", hours_ago(2)),
+            (".cover.jpg.12-.partial", hours_ago(2)),
+            ("song.flac", hours_ago(2)),
+        ] {
+            std::fs::File::create(dir.path().join(name))
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+        }
+        assert!(is_partial_name(
+            partial_path(Path::new("a/b.jpg"))
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+        ));
+
+        let _partial = PartialFile::new(&dir.path().join("new.jpg"));
+
+        let mut left = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|x| x.unwrap().file_name())
+            .collect::<Vec<_>>();
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                ".being written.jpg.12-4.partial",
+                ".cover.jpg.12-.partial",
+                ".cover.jpg.a-3.partial",
+                ".cover.jpg.partial",
+                "cover.jpg.12-3.partial",
+                "song.flac",
+            ]
+        );
     }
 
     #[test_log::test]
