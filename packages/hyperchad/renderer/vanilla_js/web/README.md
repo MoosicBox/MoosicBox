@@ -347,7 +347,6 @@ onAttrValue('data-type', 'modal', ({ element, attr }) => {
 ### Utility Functions
 
 - `splitHtml(html: string)` - Split HTML and style content
-- `decodeHtml(html: string)` - Decode HTML entities
 - `processElement(element: HTMLElement)` - Process element and children
 - `handleError<T>(type: string, func: () => T)` - Error handling wrapper
 

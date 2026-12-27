@@ -194,18 +194,6 @@ describe('core', () => {
             });
         });
 
-        describe('decodeHtml()', () => {
-            it('decodes HTML entities', async () => {
-                const { decodeHtml } = await import('../../src/core');
-
-                const result = decodeHtml(
-                    '&lt;div&gt;Hello &amp; World&lt;/div&gt;',
-                );
-
-                expect(result).toBe('<div>Hello & World</div>');
-            });
-        });
-
         describe('htmlToStyle()', () => {
             it('creates style element with v-id attribute', async () => {
                 const { htmlToStyle } = await import('../../src/core');

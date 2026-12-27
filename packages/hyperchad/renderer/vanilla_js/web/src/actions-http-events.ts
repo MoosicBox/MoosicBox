@@ -178,10 +178,9 @@ for (const attr of HTTP_TRIGGER_ATTRS) {
             if (!(element instanceof HTMLElement)) return;
             const action = element.getAttribute(attr);
             if (!action) return;
-            const decodedAction = decodeURIComponent(action);
 
             handleError(`http-event:${attr}`, () =>
-                evaluate(decodedAction, {
+                evaluate(action, {
                     element,
                     event,
                     value: context,

@@ -1,5 +1,5 @@
 import { evaluate } from './actions';
-import { handleError, decodeHtml, createEventDelegator, onAttr } from './core';
+import { handleError, createEventDelegator, onAttr } from './core';
 
 // fx-drop makes an element draggable and a place to drop others like it.
 // Dropping one on another runs the target's actions with the dragged
@@ -29,9 +29,7 @@ createEventDelegator('drop', 'v-ondrop', (element, attr, event) => {
     const value = dragged;
     dragged = undefined;
     if (!value || value === element.id) return;
-    handleError('ondrop', () =>
-        evaluate(decodeHtml(attr), { element, event, value }),
-    );
+    handleError('ondrop', () => evaluate(attr, { element, event, value }));
 });
 
 document.addEventListener('dragend', () => {

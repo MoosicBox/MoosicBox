@@ -1,5 +1,5 @@
 import { evaluate } from './actions';
-import { handleError, decodeHtml } from './core';
+import { handleError } from './core';
 
 document.addEventListener('click', (event: MouseEvent) => {
     // Find all elements with v-onclickoutside attribute
@@ -12,7 +12,7 @@ document.addEventListener('click', (event: MouseEvent) => {
             const attr = element.getAttribute('v-onclickoutside');
             if (attr) {
                 handleError('onclickoutside', () =>
-                    evaluate(decodeHtml(attr), {
+                    evaluate(attr, {
                         element: element as HTMLElement,
                         event,
                     }),

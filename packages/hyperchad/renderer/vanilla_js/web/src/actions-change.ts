@@ -1,16 +1,12 @@
 import { evaluate } from './actions';
-import { handleError, decodeHtml, createEventDelegator } from './core';
+import { handleError, createEventDelegator } from './core';
 
 createEventDelegator('input', 'v-onchange', (element, attr, event) => {
     const value = (event.target as HTMLInputElement).value;
-    handleError('oninput', () =>
-        evaluate(decodeHtml(attr), { element, event, value }),
-    );
+    handleError('oninput', () => evaluate(attr, { element, event, value }));
 });
 
 createEventDelegator('change', 'v-onchange', (element, attr, event) => {
     const value = (event.target as HTMLInputElement).value;
-    handleError('onchange', () =>
-        evaluate(decodeHtml(attr), { element, event, value }),
-    );
+    handleError('onchange', () => evaluate(attr, { element, event, value }));
 });

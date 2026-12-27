@@ -133,7 +133,7 @@ export function onAttr(attr: string, handler: Handler<'onAttr'>): void {
         const value = element.getAttribute(attr);
         if (value) {
             handleError(`attr:${attr}`, () =>
-                handler({ element, attr: decodeHtml(value) }),
+                handler({ element, attr: value }),
             );
         }
     });
@@ -146,7 +146,7 @@ export function onAttrValue(
 ): void {
     onAttr(attr, ({ element, attr: attrValue }) => {
         if (attrValue === value) {
-            handler({ element, attr: decodeHtml(attr) });
+            handler({ element, attr });
         }
     });
 }
@@ -231,12 +231,6 @@ export function splitHtml(html: string): {
     return { html };
 }
 
-export function decodeHtml(html: string) {
-    const txt = document.createElement('textarea');
-    txt.innerHTML = html;
-    return txt.value;
-}
-
 let processedElements = new WeakSet<HTMLElement>();
 
 export function clearProcessedElements() {
@@ -280,9 +274,7 @@ onElement(({ element }) => {
         if (!attr) continue;
 
         attrHandlers[key].forEach((handler) => {
-            handleError(`attr:${key}`, () =>
-                handler({ element, attr: decodeHtml(attr) }),
-            );
+            handleError(`attr:${key}`, () => handler({ element, attr }));
         });
     }
 });

@@ -1,5 +1,5 @@
 import { evaluate } from './actions';
-import { handleError, decodeHtml, createEventDelegator } from './core';
+import { handleError, createEventDelegator } from './core';
 
 let mousePos: { x: number; y: number } | undefined;
 const intervals: Set<ReturnType<typeof setInterval>> = new Set();
@@ -28,7 +28,7 @@ createEventDelegator('mousedown', 'v-onmousedown', (element, attr, event) => {
                 pos.clientY = mousePos.y;
             }
             handleError('onmousedown', () =>
-                evaluate(decodeHtml(attr), {
+                evaluate(attr, {
                     element,
                     event: pos as unknown as Event,
                 }),

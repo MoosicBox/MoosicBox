@@ -93,29 +93,6 @@ describe('actions-click', () => {
         expect(clicked).toBe(true);
     });
 
-    it('handles URI-encoded action values', async () => {
-        const encodedAction = encodeURIComponent(
-            'window.__value = "hello world"',
-        );
-
-        await import('../../src/core');
-        await import('../../src/actions');
-        await import('../../src/actions-click');
-
-        const btn = document.createElement('button');
-        btn.id = 'btn';
-        btn.setAttribute('v-onclick', encodedAction);
-        btn.textContent = 'Click me';
-        document.body.appendChild(btn);
-
-        btn.dispatchEvent(
-            new MouseEvent('click', { bubbles: true, cancelable: true }),
-        );
-
-        const value = (window as unknown as Record<string, string>).__value;
-        expect(value).toBe('hello world');
-    });
-
     it('provides element in context', async () => {
         await import('../../src/core');
         await import('../../src/actions');
