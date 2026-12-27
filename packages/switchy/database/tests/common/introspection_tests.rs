@@ -138,9 +138,14 @@ pub trait IntrospectionTestSuite {
     async fn get_database(&self) -> Option<Arc<Self::DatabaseType>>;
 
     /// Create the standard test schema using schema builder API
+    ///
+    /// The tests share its tables on a server. Two of them can't create a table at the same time
+    /// there, even with `IF NOT EXISTS`, so they take turns, also when each is its own process.
     async fn create_test_schema(&self, db: &Self::DatabaseType) {
-        // Use schema builder API for backend compatibility
-        let _ = create_standard_test_schema(db).await;
+        let path = concat!(env!("CARGO_TARGET_TMPDIR"), "/introspection_tests.lock");
+        let lock = std::fs::File::create(path).unwrap();
+        lock.lock().unwrap();
+        create_standard_test_schema(db).await.unwrap();
     }
 
     /// Test table existence detection
