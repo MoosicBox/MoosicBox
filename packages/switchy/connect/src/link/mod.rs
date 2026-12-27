@@ -49,7 +49,8 @@
 //! When the current route fails, the link moves to the best remaining one at
 //! once; with none left it redials (backing off from
 //! [`RECONNECT_BACKOFF_MIN`] to [`RECONNECT_BACKOFF_MAX`]), and closes only
-//! when nothing comes back within [`RoutePolicy::reconnect_window`]. Backends that could
+//! when nothing comes back within [`RoutePolicy::reconnect_window`], or the peer answers
+//! that it no longer has the link (it was restarted, say). Backends that could
 //! reach the peer but have no route are redialed every [`REDIAL_INTERVAL`],
 //! so a better way that becomes available is found.
 //!

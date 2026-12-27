@@ -1879,7 +1879,10 @@ impl LinkInner {
 
     /// The link has no route left: the dialer redials with backoff, the
     /// acceptor waits for it; either closes the link when nothing comes back
-    /// within the policy's [`RoutePolicy::reconnect_window`].
+    /// within the policy's [`RoutePolicy::reconnect_window`], and the dialer
+    /// at once when the peer answers that it no longer has the link (it was
+    /// restarted, say): no redial could bring it back, and what waits for a
+    /// route on it could be using a new link.
     ///
     /// Every channel a redial brings up joins the link (the first as its
     /// current route, later ones as standbys or closed as redundant with
@@ -2006,16 +2009,47 @@ impl LinkInner {
             if lock(&inner.state).current.is_some() {
                 break;
             }
+            if attempt.found_link_unknown() && inner.close_forgotten() {
+                return false;
+            }
         }
         true
     }
 
+    /// Close the link because the peer no longer has it; `false` (leaving it
+    /// as it is) when it has a route.
+    fn close_forgotten(&self) -> bool {
+        let reason = {
+            let state = lock(&self.state);
+            state.last_reason.clone().unwrap_or(CloseReason::Reset)
+        };
+        log::debug!("link={}: the peer no longer has it", self.stable_id);
+        self.close_if(reason, LINK_LOST, b"the peer lost the link", |state| {
+            state.current.is_none()
+        })
+    }
+
     /// Close the link: every route with `code`, and the link with `reason`.
     pub fn close(&self, reason: CloseReason, code: u64, message: &[u8]) {
+        self.close_if(reason, code, message, |_| true);
+    }
+
+    /// Close the link as [`Self::close`] does if its state is as `wanted`
+    /// says; whether it is closed now.
+    fn close_if(
+        &self,
+        reason: CloseReason,
+        code: u64,
+        message: &[u8],
+        wanted: impl FnOnce(&State) -> bool,
+    ) -> bool {
         let (routes, opened) = {
             let mut state = lock(&self.state);
             if state.closed.is_some() {
-                return;
+                return true;
+            }
+            if !wanted(&state) {
+                return false;
             }
             state.closed = Some(reason.clone());
             state.current = None;
@@ -2050,6 +2084,7 @@ impl LinkInner {
         if let Some(registry) = self.registry.upgrade() {
             registry.remove(self);
         }
+        true
     }
 
     /// Open a stream on the current route, waiting for one while the link
@@ -2346,7 +2381,12 @@ pub async fn dial_channel(
         may_create,
         capabilities: dialer.capabilities,
     };
-    match timeout(HANDSHAKE_TIMEOUT, link_handshake(session.as_ref(), hello)).await {
+    match timeout(
+        HANDSHAKE_TIMEOUT,
+        link_handshake(session.as_ref(), hello, attempt),
+    )
+    .await
+    {
         Ok(Ok((control, capabilities))) => {
             dial.ended = true;
             Ok(Joined {
@@ -2434,10 +2474,12 @@ impl Drop for DialRecord<'_> {
 
 /// The dialer's side of a channel's link handshake: send `hello` on a new
 /// control stream and read the acceptor's answer: the control stream and
-/// the acceptor's capabilities.
+/// the acceptor's capabilities. `attempt` hears when the acceptor does not
+/// have the link.
 async fn link_handshake(
     session: &dyn Session,
     hello: Control,
+    attempt: &Attempt,
 ) -> Result<((BoxSendStream, BoxRecvStream), u32), ConnectError> {
     let (mut send, mut recv) = session.open_bi().await.map_err(|reason| {
         ConnectError::handshake(format!("link handshake: {reason}"), Some(reason))
@@ -2454,10 +2496,13 @@ async fn link_handshake(
         Ok(Some(Control::Ack {
             status: AckStatus::UnknownLink,
             ..
-        })) => Err(ConnectError::handshake(
-            "the peer no longer has this link",
-            None,
-        )),
+        })) => {
+            attempt.link_is_unknown();
+            Err(ConnectError::handshake(
+                "the peer no longer has this link",
+                None,
+            ))
+        }
         Ok(Some(Control::Ack {
             status: AckStatus::Busy,
             ..

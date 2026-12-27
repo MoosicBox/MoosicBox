@@ -508,9 +508,6 @@ impl Backend for FakeBackend {
                     .cloned()
             })
             .ok_or_else(|| ConnectError::dial(format!("{}: no such host", self.name)))?;
-        if listener.id != addr.id {
-            return Err(ConnectError::handshake("wrong peer", None));
-        }
         if !lock(&listener.protocols)
             .iter()
             .any(|accepted| accepted == protocol)
@@ -545,7 +542,9 @@ impl Backend for FakeBackend {
         Ok(Channel::Session(Box::new(FakeSession {
             route,
             side: 0,
-            peer: addr.id,
+            // Whoever is at the address: comparing it with who was meant is
+            // the connector's to do.
+            peer: listener.id,
             protocol: protocol.to_vec(),
         })))
     }

@@ -447,6 +447,8 @@ struct AttemptState {
     /// How a redial failed so far; `None` once it did more than fail (and
     /// for a connect, which is never coalesced).
     failure: Option<Failure>,
+    /// The peer answered that it does not have the link.
+    link_unknown: bool,
 }
 
 impl Attempt {
@@ -465,6 +467,7 @@ impl Attempt {
                 finished: false,
                 held: link.filter(|link| hub.failing(*link)).map(|_| Vec::new()),
                 failure: link.map(|_| Failure::default()),
+                link_unknown: false,
             }),
         };
         attempt.record(ConnectorEvent::ConnectStarted {
@@ -505,6 +508,17 @@ impl Attempt {
 
     fn state(&self) -> MutexGuard<'_, AttemptState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The peer (whose identity the channel proved) answered this attempt's
+    /// hello that it does not have the link.
+    pub fn link_is_unknown(&self) {
+        self.state().link_unknown = true;
+    }
+
+    /// Whether the peer answered this attempt that it does not have the link.
+    pub fn found_link_unknown(&self) -> bool {
+        self.state().link_unknown
     }
 
     /// Record that `backend` was not tried, and why.

@@ -78,7 +78,8 @@ Every piece the builder wires stays reachable (`Node::connector`,
   candidate must win before the link moves. A move is make-before-break:
   new streams go to the new route while open ones finish on the old. When
   the current route fails, the link moves at once; with none left it
-  redials, and closes only after `reconnect_window`.
+  redials, and closes only after `reconnect_window`, or once the peer
+  answers that it no longer has the link (it was restarted, say).
 - **Throttling.** Each side meters what it sends; a relay's rate limit
   shows as a throughput plateau with a rising round trip, and the link
   moves off the throttled route. Either side's evidence counts.

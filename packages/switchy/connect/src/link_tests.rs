@@ -15,6 +15,7 @@ use switchy_p2p::TransportLimits;
 use crate::backend::{Backend, Channel};
 use crate::link::{
     Connector, ConnectorConfig, Link, LinkEvent, MAX_PENDING_LINKS, RECONNECT_WINDOW,
+    REDIAL_INTERVAL,
 };
 use crate::policy::{Criterion, RoutePolicy};
 use crate::test_backend::{Clock, FakeBackend, FakeNet, RouteSpec};
@@ -33,7 +34,18 @@ impl Host {
         backends: &[(&str, RouteSpec)],
         policy: RoutePolicy,
     ) -> Self {
-        let secret = SecretKey::generate();
+        Self::with_secret(net, name, SecretKey::generate(), backends, policy)
+    }
+
+    /// A host with identity `secret`; it takes the place of an earlier one
+    /// of its `name` on the backends it has.
+    fn with_secret(
+        net: &Arc<FakeNet>,
+        name: &str,
+        secret: SecretKey,
+        backends: &[(&str, RouteSpec)],
+        policy: RoutePolicy,
+    ) -> Self {
         let fakes: BTreeMap<String, Arc<FakeBackend>> = backends
             .iter()
             .map(|(backend, spec)| {
@@ -541,6 +553,95 @@ async fn the_link_closes_when_nothing_comes_back() {
     timeout(RECONNECT_WINDOW * 2, accepted.closed())
         .await
         .expect("the acceptor gives up too");
+}
+
+/// A peer that was restarted does not have the link any more: the link closes
+/// when the first redial hears so, not after the reconnect window, and what
+/// waits on it can dial a new one.
+#[test_log::test(switchy_async::test)]
+async fn a_link_the_restarted_peer_does_not_have_closes_at_once() {
+    let _clock = Clock::drive();
+    let net = FakeNet::new();
+    let backends = [("one", RouteSpec::direct(20))];
+    let policy = RoutePolicy::default();
+    let secret = SecretKey::generate();
+    let a = Host::new(&net, "a", &backends, policy.clone());
+    let b = Host::with_secret(&net, "b", secret.clone(), &backends, policy.clone());
+    let (link, _accepted) = connect(&a, &b).await;
+
+    let restarted = Host::with_secret(&net, "b", secret, &backends, policy);
+    a.backend("one").routes()[0].fail();
+    let waiting = timeout(Duration::from_secs(2), link.open_bi())
+        .await
+        .expect("a stream does not wait for a link that is gone");
+    assert!(waiting.is_err());
+    assert_eq!(
+        timeout(Duration::from_secs(1), link.closed())
+            .await
+            .expect("closes at once"),
+        CloseReason::TimedOut
+    );
+
+    let (link, accepted) = connect(&a, &restarted).await;
+    round_trip(&link, &accepted, b"a new link").await;
+}
+
+/// The same answer leaves a link alone that still has a route (it came from
+/// another process with the peer's identity, say).
+#[test_log::test(switchy_async::test)]
+async fn a_link_with_a_route_outlives_an_answer_that_it_is_unknown() {
+    let _clock = Clock::drive();
+    let net = FakeNet::new();
+    let (one, two) = (
+        ("one", RouteSpec::direct(20)),
+        ("two", RouteSpec::direct(40)),
+    );
+    let policy = RoutePolicy::default();
+    let secret = SecretKey::generate();
+    let a = Host::new(&net, "a", &[one.clone(), two.clone()], policy.clone());
+    let b = Host::with_secret(
+        &net,
+        "b",
+        secret.clone(),
+        &[one, two.clone()],
+        policy.clone(),
+    );
+    let (link, accepted) = connect(&a, &b).await;
+    sleep(Duration::from_secs(2)).await;
+    assert_eq!(a.backend("two").live_routes().len(), 1);
+
+    let other = Host::with_secret(&net, "b", secret, &[two], policy);
+    let dialed = a.backend("two").routes().len();
+    a.backend("two").routes()[0].fail();
+    sleep(REDIAL_INTERVAL * 3).await;
+    assert!(
+        a.backend("two").routes().len() > dialed,
+        "the other process was never asked"
+    );
+    assert!(link.close_reason().is_none());
+    round_trip(&link, &accepted, b"still there").await;
+    drop(other);
+}
+
+/// Only the link's own peer can say that it is gone: another host answering
+/// at its address cannot.
+#[test_log::test(switchy_async::test)]
+async fn another_host_cannot_say_that_a_link_is_gone() {
+    let _clock = Clock::drive();
+    let net = FakeNet::new();
+    let backends = [("one", RouteSpec::direct(20))];
+    let policy = RoutePolicy::default();
+    let a = Host::new(&net, "a", &backends, policy.clone());
+    let b = Host::new(&net, "b", &backends, policy.clone());
+    let (link, _accepted) = connect(&a, &b).await;
+
+    let _other = Host::new(&net, "b", &backends, policy);
+    a.backend("one").routes()[0].fail();
+    assert!(
+        timeout(RECONNECT_WINDOW / 2, link.closed()).await.is_err(),
+        "another host's answer closed the link"
+    );
+    assert!(a.backend("one").routes().len() > 1, "it was never asked");
 }
 
 #[test_log::test(switchy_async::test)]
