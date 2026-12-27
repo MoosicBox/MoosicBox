@@ -487,8 +487,7 @@ pub trait Expression: Send + Sync + Debug {
         self.values().map(|x| {
             x.into_iter()
                 .filter(|value| {
-                    // Use the builder's notion of NULL (which values render inline as
-                    // `NULL`), not the broader inherent `DatabaseValue::is_null`.
+                    // These are written into the SQL
                     !Expression::is_null(*value)
                         && !matches!(value, DatabaseValue::Now | DatabaseValue::NowPlus(_))
                 })
@@ -836,62 +835,7 @@ impl Expression for DatabaseValue {
     }
 
     fn is_null(&self) -> bool {
-        #[cfg(all(not(feature = "decimal"), not(feature = "uuid")))]
-        {
-            matches!(
-                self,
-                Self::Null
-                    | Self::BoolOpt(None)
-                    | Self::Real64Opt(None)
-                    | Self::Real32Opt(None)
-                    | Self::StringOpt(None)
-                    | Self::Int64Opt(None)
-                    | Self::UInt64Opt(None)
-            )
-        }
-        #[cfg(all(feature = "decimal", not(feature = "uuid")))]
-        {
-            matches!(
-                self,
-                Self::Null
-                    | Self::BoolOpt(None)
-                    | Self::Real64Opt(None)
-                    | Self::Real32Opt(None)
-                    | Self::StringOpt(None)
-                    | Self::Int64Opt(None)
-                    | Self::UInt64Opt(None)
-                    | Self::DecimalOpt(None)
-            )
-        }
-        #[cfg(all(not(feature = "decimal"), feature = "uuid"))]
-        {
-            matches!(
-                self,
-                Self::Null
-                    | Self::BoolOpt(None)
-                    | Self::Real64Opt(None)
-                    | Self::Real32Opt(None)
-                    | Self::StringOpt(None)
-                    | Self::Int64Opt(None)
-                    | Self::UInt64Opt(None)
-                    | Self::UuidOpt(None)
-            )
-        }
-        #[cfg(all(feature = "decimal", feature = "uuid"))]
-        {
-            matches!(
-                self,
-                Self::Null
-                    | Self::BoolOpt(None)
-                    | Self::Real64Opt(None)
-                    | Self::Real32Opt(None)
-                    | Self::StringOpt(None)
-                    | Self::Int64Opt(None)
-                    | Self::UInt64Opt(None)
-                    | Self::DecimalOpt(None)
-                    | Self::UuidOpt(None)
-            )
-        }
+        Self::is_null(self)
     }
 }
 

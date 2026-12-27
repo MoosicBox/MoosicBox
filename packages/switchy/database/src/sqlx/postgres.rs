@@ -188,7 +188,6 @@ impl<T: Expression + ?Sized> ToSql for T {
                 }
             }
             ExpressionType::Gt(value) => {
-                assert!(!value.right.is_null(), "Invalid > comparison with NULL");
                 format!(
                     "({} > {})",
                     value.left.to_sql(index),
@@ -210,7 +209,6 @@ impl<T: Expression + ?Sized> ToSql for T {
                 )
             }
             ExpressionType::Lt(value) => {
-                assert!(!value.right.is_null(), "Invalid < comparison with NULL");
                 format!(
                     "({} < {})",
                     value.left.to_sql(index),
@@ -236,7 +234,6 @@ impl<T: Expression + ?Sized> ToSql for T {
                     .join(" AND ")
             ),
             ExpressionType::Gte(value) => {
-                assert!(!value.right.is_null(), "Invalid >= comparison with NULL");
                 format!(
                     "({} >= {})",
                     value.left.to_sql(index),
@@ -244,7 +241,6 @@ impl<T: Expression + ?Sized> ToSql for T {
                 )
             }
             ExpressionType::Lte(value) => {
-                assert!(!value.right.is_null(), "Invalid <= comparison with NULL");
                 format!(
                     "({} <= {})",
                     value.left.to_sql(index),
@@ -407,17 +403,7 @@ impl<T: Expression + ?Sized> ToSql for T {
                 )
             }
             ExpressionType::DatabaseValue(value) => match value {
-                DatabaseValue::Null
-                | DatabaseValue::BoolOpt(None)
-                | DatabaseValue::StringOpt(None)
-                | DatabaseValue::Int64Opt(None)
-                | DatabaseValue::UInt64Opt(None)
-                | DatabaseValue::Real64Opt(None)
-                | DatabaseValue::Real32Opt(None) => "NULL".to_string(),
-                #[cfg(feature = "decimal")]
-                DatabaseValue::DecimalOpt(None) => "NULL".to_string(),
-                #[cfg(feature = "uuid")]
-                DatabaseValue::UuidOpt(None) => "NULL".to_string(),
+                value if value.is_null() => "NULL".to_string(),
                 DatabaseValue::Now => "NOW()".to_string(),
                 DatabaseValue::NowPlus(_) => {
                     // This should never be reached - NowPlus is transformed to (NOW() + $N::interval)
@@ -3289,25 +3275,8 @@ where
     for value in values.unwrap_or_default() {
         let param_type = param_types.get(index);
         query = match &**value {
-            DatabaseValue::Null
-            | DatabaseValue::StringOpt(None)
-            | DatabaseValue::BoolOpt(None)
-            | DatabaseValue::Int8Opt(None)
-            | DatabaseValue::Int16Opt(None)
-            | DatabaseValue::Int32Opt(None)
-            | DatabaseValue::Int64Opt(None)
-            | DatabaseValue::UInt8Opt(None)
-            | DatabaseValue::UInt16Opt(None)
-            | DatabaseValue::UInt32Opt(None)
-            | DatabaseValue::UInt64Opt(None)
-            | DatabaseValue::Real64Opt(None)
-            | DatabaseValue::Real32Opt(None)
-            | DatabaseValue::Now
-            | DatabaseValue::NowPlus(_) => continue,
-            #[cfg(feature = "decimal")]
-            DatabaseValue::DecimalOpt(None) => continue,
-            #[cfg(feature = "uuid")]
-            DatabaseValue::UuidOpt(None) => continue,
+            DatabaseValue::Now | DatabaseValue::NowPlus(_) => continue,
+            value if value.is_null() => continue,
             DatabaseValue::String(value) | DatabaseValue::StringOpt(Some(value)) => {
                 query.bind(value)
             }

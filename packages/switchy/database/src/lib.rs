@@ -610,11 +610,8 @@ impl DatabaseValue {
 
     /// Returns `true` if this value represents SQL `NULL`
     ///
-    /// This includes [`DatabaseValue::Null`] and every `*Opt(None)` variant.
-    ///
-    /// Note: this is broader than the query builder's
-    /// [`Expression::is_null`](crate::query::Expression::is_null), which decides
-    /// which values are rendered inline as `NULL` rather than bound as parameters.
+    /// This includes [`DatabaseValue::Null`] and every `*Opt(None)` variant. The query builder
+    /// renders exactly these values inline as `NULL` rather than binding them as parameters.
     #[must_use]
     pub const fn is_null(&self) -> bool {
         match self {

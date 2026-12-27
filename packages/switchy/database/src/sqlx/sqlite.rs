@@ -220,7 +220,6 @@ impl<T: Expression + ?Sized> ToSql for T {
                 }
             }
             ExpressionType::Gt(value) => {
-                assert!(!value.right.is_null(), "Invalid > comparison with NULL");
                 format!(
                     "({} > {})",
                     value.left.to_sql(index),
@@ -242,7 +241,6 @@ impl<T: Expression + ?Sized> ToSql for T {
                 )
             }
             ExpressionType::Lt(value) => {
-                assert!(!value.right.is_null(), "Invalid < comparison with NULL");
                 format!(
                     "({} < {})",
                     value.left.to_sql(index),
@@ -268,7 +266,6 @@ impl<T: Expression + ?Sized> ToSql for T {
                     .join(" AND ")
             ),
             ExpressionType::Gte(value) => {
-                assert!(!value.right.is_null(), "Invalid >= comparison with NULL");
                 format!(
                     "({} >= {})",
                     value.left.to_sql(index),
@@ -276,7 +273,6 @@ impl<T: Expression + ?Sized> ToSql for T {
                 )
             }
             ExpressionType::Lte(value) => {
-                assert!(!value.right.is_null(), "Invalid <= comparison with NULL");
                 format!(
                     "({} <= {})",
                     value.left.to_sql(index),
@@ -438,23 +434,7 @@ impl<T: Expression + ?Sized> ToSql for T {
                 )
             }
             ExpressionType::DatabaseValue(value) => match value {
-                DatabaseValue::Null
-                | DatabaseValue::BoolOpt(None)
-                | DatabaseValue::StringOpt(None)
-                | DatabaseValue::Int8Opt(None)
-                | DatabaseValue::Int16Opt(None)
-                | DatabaseValue::Int32Opt(None)
-                | DatabaseValue::Int64Opt(None)
-                | DatabaseValue::UInt8Opt(None)
-                | DatabaseValue::UInt16Opt(None)
-                | DatabaseValue::UInt32Opt(None)
-                | DatabaseValue::UInt64Opt(None)
-                | DatabaseValue::Real64Opt(None)
-                | DatabaseValue::Real32Opt(None) => "NULL".to_string(),
-                #[cfg(feature = "decimal")]
-                DatabaseValue::DecimalOpt(None) => "NULL".to_string(),
-                #[cfg(feature = "uuid")]
-                DatabaseValue::UuidOpt(None) => "NULL".to_string(),
+                value if value.is_null() => "NULL".to_string(),
                 DatabaseValue::Now => "strftime('%Y-%m-%dT%H:%M:%f', 'now')".to_string(),
                 DatabaseValue::NowPlus(interval) => {
                     let modifiers = format_sqlite_interval_sqlx(interval);
@@ -1500,24 +1480,9 @@ where
                 DatabaseValue::String(value) | DatabaseValue::StringOpt(Some(value)) => {
                     query = query.bind(value);
                 }
-                DatabaseValue::Null
-                | DatabaseValue::StringOpt(None)
-                | DatabaseValue::BoolOpt(None)
-                | DatabaseValue::Int8Opt(None)
-                | DatabaseValue::Int16Opt(None)
-                | DatabaseValue::Int32Opt(None)
-                | DatabaseValue::Int64Opt(None)
-                | DatabaseValue::UInt8Opt(None)
-                | DatabaseValue::UInt16Opt(None)
-                | DatabaseValue::UInt32Opt(None)
-                | DatabaseValue::UInt64Opt(None)
-                | DatabaseValue::Real64Opt(None)
-                | DatabaseValue::Real32Opt(None)
-                | DatabaseValue::Now => (),
-                #[cfg(feature = "decimal")]
-                DatabaseValue::DecimalOpt(None) => (),
-                #[cfg(feature = "uuid")]
-                DatabaseValue::UuidOpt(None) => (),
+                DatabaseValue::Now | DatabaseValue::NowPlus(_) => (),
+                // `to_sql` renders these as `NULL`
+                value if value.is_null() => (),
                 DatabaseValue::Bool(value) | DatabaseValue::BoolOpt(Some(value)) => {
                     query = query.bind(value);
                 }
@@ -1564,7 +1529,6 @@ where
                 DatabaseValue::Uuid(value) | DatabaseValue::UuidOpt(Some(value)) => {
                     query = query.bind(value.to_string());
                 }
-                DatabaseValue::NowPlus(_interval) => (),
                 DatabaseValue::DateTime(value) => {
                     query = query.bind(value);
                 }
@@ -1572,15 +1536,7 @@ where
                     query = query.bind(value.as_slice());
                 }
                 other => {
-                    // Null-like values were inlined as NULL unless the query builder
-                    // emitted a placeholder for them.
-                    if other.is_null() {
-                        if !crate::query::Expression::is_null(other) {
-                            query = query.bind(Option::<String>::None);
-                        }
-                    } else {
-                        query = query.bind(crate::sqlite_common::sqlite_text_for_value(other));
-                    }
+                    query = query.bind(crate::sqlite_common::sqlite_text_for_value(other));
                 }
             }
         }
