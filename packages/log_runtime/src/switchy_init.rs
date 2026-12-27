@@ -5,7 +5,7 @@
 //! of the `log` and `tracing` crates reach the same sinks.
 
 use switchy_log::filter::Filter;
-use switchy_log::fmt::FmtLayer;
+use switchy_log::fmt::{Clock, FmtLayer};
 use switchy_log::registry::{Layer, Registry};
 use switchy_process::IsTerminal as _;
 
@@ -124,6 +124,7 @@ pub fn init(config: InitConfig<'_>) -> Result<LoggingHandle, InitError> {
     if config.sinks.stderr {
         layers.push(Box::new(
             FmtLayer::new(switchy_process::stderr)
+                .with_timer(Clock(switchy_time::now))
                 .with_ansi(switchy_process::stderr().is_terminal())
                 .with_target(config.with_target),
         ));
@@ -133,6 +134,7 @@ pub fn init(config: InitConfig<'_>) -> Result<LoggingHandle, InitError> {
         guards.push(guard);
         layers.push(Box::new(
             FmtLayer::new(writer)
+                .with_timer(Clock(switchy_time::now))
                 .with_ansi(false)
                 .with_target(config.with_target),
         ));

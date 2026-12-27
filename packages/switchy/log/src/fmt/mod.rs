@@ -19,7 +19,7 @@ use crate::field::Fields;
 use crate::level::LevelFilter;
 use crate::registry::{Layer, Scope};
 use crate::span::SpanData;
-pub use time::{FormatTime, SystemTime};
+pub use time::{Clock, FormatTime, SystemTime};
 
 /// Where formatted lines go. Each call receives one whole line, newline included.
 pub trait MakeWriter: Send + Sync + 'static {

@@ -15,7 +15,18 @@ pub struct SystemTime;
 
 impl FormatTime for SystemTime {
     fn format_time(&self, out: &mut String) {
-        let (seconds, nanos) = unix_time(std::time::SystemTime::now());
+        Clock(std::time::SystemTime::now).format_time(out);
+    }
+}
+
+/// The clock this function reads, such as `switchy_time::now`, which is a simulation run's in
+/// one.
+#[derive(Debug, Clone, Copy)]
+pub struct Clock(pub fn() -> std::time::SystemTime);
+
+impl FormatTime for Clock {
+    fn format_time(&self, out: &mut String) {
+        let (seconds, nanos) = unix_time((self.0)());
         write_timestamp(out, seconds, nanos);
     }
 }
