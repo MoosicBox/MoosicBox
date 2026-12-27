@@ -351,6 +351,26 @@ fn a_task_spawned_from_another_thread_wakes_the_executor() {
 }
 
 #[test]
+fn blocking_work_spawned_from_another_thread_starts_as_the_executor_waits() {
+    for seed in 0..50 {
+        let (value, _) = run(seed, |runtime| {
+            let handle = runtime.handle();
+            runtime.block_on(async move {
+                let (inner, outer) = (handle.clone(), handle);
+                let work = outer.spawn_blocking(move || {
+                    thread::sleep(Duration::from_millis(5));
+                    let (tx, rx) = mpsc::channel::<u32>();
+                    drop(inner.spawn_blocking(move || tx.send(7).unwrap()));
+                    rx.recv().unwrap()
+                });
+                work.await.unwrap()
+            })
+        });
+        assert_eq!(value, 7, "seed {seed}");
+    }
+}
+
+#[test]
 fn a_task_can_spawn_onto_another_runtime_and_drive_it() {
     for seed in 0..5 {
         let (value, _) = run(seed, |runtime| {

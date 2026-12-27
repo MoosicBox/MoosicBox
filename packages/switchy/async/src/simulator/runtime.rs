@@ -1232,8 +1232,6 @@ impl Spawner {
 
         let task = Task::new(runtime, false, wrapped);
         self.inner_spawn(&task);
-        // Wake the executor if it waits for work: the spawn may come from another thread.
-        task.runtime.notify();
 
         JoinHandle {
             rx,
@@ -1309,8 +1307,6 @@ impl Spawner {
         let task = Task::new(runtime, false, wrapped);
         task.local.store(true, Ordering::SeqCst);
         self.inner_spawn(&task);
-        // Wake the executor if it waits for work: the spawn may come from another thread.
-        task.runtime.notify();
 
         JoinHandle {
             rx,
@@ -1345,6 +1341,8 @@ impl Spawner {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(task.clone());
+        // Wake the executor if it waits for work: the spawn may come from another thread.
+        task.runtime.notify();
     }
 }
 
