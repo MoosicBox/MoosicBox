@@ -288,6 +288,12 @@ pub fn scan(
             Err(e) => scanner.findings.push((1, format!("cannot parse: {e}"))),
         }
         let mut lines = scanner.findings;
+        // Never silently: what it holds would go unscanned.
+        for (line, name) in &module.missing {
+            if !scanner.lines.covered(*line, *line) {
+                lines.push((*line, format!("module {name}: its file is not found")));
+            }
+        }
         lines.sort();
         lines.dedup();
         findings.extend(lines.into_iter().map(|(line, what)| Finding {
@@ -379,6 +385,8 @@ struct SourceFile {
     module: Vec<String>,
     source: String,
     syntax: Result<syn::File, String>,
+    /// The modules it declares whose files are not where they should be, with their lines.
+    missing: Vec<(usize, String)>,
 }
 
 /// The crate's compiled files and every module's names.
@@ -497,7 +505,8 @@ impl CrateTree {
         }
         let mut seen = BTreeSet::new();
         for root in roots {
-            tree.load_file(src, &root, Vec::new(), features, &mut seen)?;
+            let dirs = Dirs::of(&root, false);
+            tree.load_file(src, &root, &dirs, Vec::new(), features, &mut seen)?;
         }
         Ok(tree)
     }
@@ -506,6 +515,7 @@ impl CrateTree {
         &mut self,
         src: &Path,
         path: &Path,
+        dirs: &Dirs,
         module: Vec<String>,
         features: &BTreeSet<String>,
         seen: &mut BTreeSet<PathBuf>,
@@ -522,32 +532,40 @@ impl CrateTree {
         let syntax = syn::parse_file(&source).map_err(|e| e.to_string());
         let mut children = Vec::new();
         if let Ok(file) = &syntax {
-            let dir = module_dir(path);
-            self.index_items(&file.items, &module, &dir, features, &mut children);
+            self.index_items(&file.items, &module, dirs, features, &mut children);
+        }
+        let mut missing = Vec::new();
+        let mut found = Vec::new();
+        for child in children {
+            if child.file.is_file() {
+                found.push(child);
+            } else {
+                missing.push((child.line, child.module.join("::")));
+            }
         }
         self.files.push(SourceFile {
             relative,
             module,
             source,
             syntax,
+            missing,
         });
-        for (file, module) in children {
-            if file.is_file() {
-                self.load_file(src, &file, module, features, seen)?;
-            }
+        for child in found {
+            let dirs = Dirs::of(&child.file, child.by_path);
+            self.load_file(src, &child.file, &dirs, child.module, features, seen)?;
         }
         Ok(())
     }
 
-    /// Record the names `items` (in `module`, whose child files live in `dir`) define and
+    /// Record the names `items` (in `module`, whose child files live in `dirs`) define and
     /// import, and the files of the modules they declare.
     fn index_items(
         &mut self,
         items: &[Item],
         module: &[String],
-        dir: &Path,
+        dirs: &Dirs,
         features: &BTreeSet<String>,
-        children: &mut Vec<(PathBuf, Vec<String>)>,
+        children: &mut Vec<Child>,
     ) {
         for item in items {
             if !compiled(item_attrs(item), features) {
@@ -578,28 +596,40 @@ impl CrateTree {
                     child.push(name.clone());
                     let path_attr = path_attribute(&item_mod.attrs);
                     if let Some((_, inner)) = &item_mod.content {
-                        let inner_dir = path_attr.map_or_else(|| dir.join(&name), |p| dir.join(p));
-                        self.index_items(inner, &child, &inner_dir, features, children);
+                        // Within a block, `path` attributes are relative to its directory too.
+                        let inner_dir = path_attr
+                            .map_or_else(|| dirs.modules.join(&name), |p| dirs.paths.join(p));
+                        let inner_dirs = Dirs {
+                            modules: inner_dir.clone(),
+                            paths: inner_dir,
+                        };
+                        self.index_items(inner, &child, &inner_dirs, features, children);
                     } else {
+                        let by_path = path_attr.is_some();
                         let file = path_attr.map_or_else(
                             || {
-                                let flat = dir.join(format!("{name}.rs"));
+                                let flat = dirs.modules.join(format!("{name}.rs"));
                                 if flat.is_file() {
                                     flat
                                 } else {
-                                    dir.join(&name).join("mod.rs")
+                                    dirs.modules.join(&name).join("mod.rs")
                                 }
                             },
-                            |p| dir.join(p),
+                            |p| dirs.paths.join(p),
                         );
-                        children.push((file, child));
+                        children.push(Child {
+                            file,
+                            module: child,
+                            by_path,
+                            line: item_mod.ident.span().start().line,
+                        });
                     }
                 }
                 Item::Macro(item_macro) if item_macro.ident.is_none() => {
                     // A macro wrapping items (`inject_yields_mod! { mod name; }`) declares
                     // them here.
                     if let Some(inner) = wrapped_items(&item_macro.mac.tokens) {
-                        self.index_items(&inner, module, dir, features, children);
+                        self.index_items(&inner, module, dirs, features, children);
                     }
                 }
                 other => {
@@ -721,17 +751,42 @@ fn wrapped_items(tokens: &TokenStream) -> Option<Vec<Item>> {
         .then_some(file.items)
 }
 
-/// The directory a module file's child modules live in.
-fn module_dir(path: &Path) -> PathBuf {
-    let dir = path.parent().unwrap_or_else(|| Path::new("")).to_path_buf();
-    match path.file_name().and_then(|n| n.to_str()) {
-        Some("lib.rs" | "main.rs" | "mod.rs") => dir,
-        _ => dir.join(
-            path.file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or_default(),
-        ),
+/// Where the files of the modules a module declares are.
+struct Dirs {
+    /// Those named after their module.
+    modules: PathBuf,
+    /// What `path` attributes are relative to.
+    paths: PathBuf,
+}
+
+impl Dirs {
+    /// Those of the module in `file`. One a `path` attribute named (`by_path`) has its modules
+    /// beside it, as `mod.rs` does.
+    fn of(file: &Path, by_path: bool) -> Self {
+        let dir = file.parent().unwrap_or_else(|| Path::new("")).to_path_buf();
+        let modules = match file.file_name().and_then(|n| n.to_str()) {
+            Some("lib.rs" | "main.rs" | "mod.rs") => dir.clone(),
+            _ if by_path => dir.clone(),
+            _ => dir.join(
+                file.file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or_default(),
+            ),
+        };
+        Self {
+            modules,
+            paths: dir,
+        }
     }
+}
+
+/// A module declared to be in a file of its own.
+struct Child {
+    file: PathBuf,
+    module: Vec<String>,
+    /// Whether a `path` attribute names the file.
+    by_path: bool,
+    line: usize,
 }
 
 fn path_attribute(attrs: &[Attribute]) -> Option<String> {
@@ -1520,6 +1575,33 @@ mod tests {
             &[],
         );
         assert_eq!(findings, ["src/a.rs:1: uses std::fs::read"]);
+    }
+
+    #[test]
+    fn modules_at_a_path_are_read_with_their_own() {
+        let read = "fn f() { std::fs::read(\"x\"); }";
+        let findings = scan_crate(
+            &[
+                ("lib.rs", "mod a;\nmod gone;"),
+                (
+                    "a.rs",
+                    "#[path = \"a/b.rs\"]\nmod b;\nmod block { #[path = \"d.rs\"] mod d; }",
+                ),
+                ("a/b.rs", "mod c;"),
+                ("a/c.rs", read),
+                ("a/block/d.rs", read),
+            ],
+            &Rules::default(),
+            &[],
+        );
+        assert_eq!(
+            findings,
+            [
+                "src/a/block/d.rs:1: uses std::fs::read",
+                "src/a/c.rs:1: uses std::fs::read",
+                "src/lib.rs:2: module gone: its file is not found",
+            ]
+        );
     }
 
     #[test]
