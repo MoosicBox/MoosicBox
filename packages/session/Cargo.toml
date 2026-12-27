@@ -38,16 +38,21 @@ thiserror  = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 actix-web = { workspace = true, features = ["macros"] }
+futures = { workspace = true }
 moosicbox_schema = { workspace = true, features = ["sqlite"] }
 moosicbox_video_models = { workspace = true }
 pretty_assertions = { workspace = true }
 serial_test = { workspace = true }
 switchy_async = { workspace = true, features = ["macros", "tokio"] }
+switchy_database = { workspace = true, features = ["raw-sql"] }
 switchy_database_connection = { workspace = true, features = [
     "sqlite-rusqlite",
+    "sqlite-sqlx",
 ] }
 switchy_time = { workspace = true, features = ["simulator", "std"] }
+tempfile = { workspace = true }
 test-log = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt"] }
 
 [features]
 default = ["all-formats", "api", "events", "openapi"]

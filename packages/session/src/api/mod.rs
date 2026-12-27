@@ -275,7 +275,7 @@ pub async fn session_playlist_endpoint(
     query: web::Query<GetSessionPlaylist>,
     db: LibraryDatabase,
 ) -> Result<Json<Option<ApiSessionPlaylist>>> {
-    let playlist = crate::get_session_playlist(&db, query.session_playlist_id)
+    let playlist = crate::db::get_playlist(&db, query.session_playlist_id)
         .await
         .map_err(ErrorInternalServerError)?
         .map(Into::into);

@@ -44,9 +44,11 @@ use moosicbox_audio_zone::models::{AudioZone, Player};
 use moosicbox_json_utils::database::DatabaseFetchError;
 use moosicbox_media_models::ApiMediaItem;
 use moosicbox_session_models::{
-    CreateSession, PlaybackTarget, Session, SessionPlaylist, SetSessionAudioZone, UpdateSession,
+    CreateSession, PlaybackTarget, Session, SessionPlaylist, UpdateSession,
 };
 use switchy_database::{config::ConfigDatabase, profiles::LibraryDatabase};
+
+use crate::db::{Updated, Updater};
 
 mod db;
 
@@ -124,18 +126,6 @@ pub async fn get_session_audio_zone(
     moosicbox_audio_zone::get_zone(config_db, audio_zone_id).await
 }
 
-/// Sets the audio zone configuration for a session.
-///
-/// # Errors
-///
-/// * If a database error occurs
-pub async fn set_session_audio_zone(
-    db: &LibraryDatabase,
-    set_session_audio_zone: &SetSessionAudioZone,
-) -> Result<(), DatabaseFetchError> {
-    crate::db::set_session_audio_zone(db, set_session_audio_zone).await
-}
-
 /// Checks whether a session is currently playing.
 ///
 /// # Errors
@@ -181,7 +171,10 @@ pub async fn create_session(
     crate::db::create_session(db, session).await
 }
 
-/// Updates an existing session with new settings.
+/// Updates an existing session with new settings: all of them or, if it fails, none.
+///
+/// Returns the target the session played on until now, if this moves it to another one. That
+/// its history or schedules couldn't be kept up to date is only logged.
 ///
 /// # Errors
 ///
@@ -189,19 +182,54 @@ pub async fn create_session(
 pub async fn update_session(
     db: &LibraryDatabase,
     session: &UpdateSession,
-) -> Result<(), DatabaseFetchError> {
-    crate::db::update_session(db, session).await?;
+) -> Result<Option<PlaybackTarget>, DatabaseFetchError> {
+    let updated = crate::db::update_session(db, session, Updater::User).await?;
+    after_update(db, session).await;
 
-    if session.playing.is_some() || session.position.is_some() || session.playlist.is_some() {
-        record_current_item(db, session.session_id).await?;
+    Ok(match updated {
+        Updated::MovedFrom(target) => Some(target),
+        Updated::InPlace | Updated::Left => None,
+    })
+}
+
+/// [`update_session`] with what a player tells of itself. That never moves the session: it
+/// is ignored if the session has left the player since.
+///
+/// Returns whether the session was updated.
+///
+/// # Errors
+///
+/// * If a database error occurs
+pub async fn update_session_from_player(
+    db: &LibraryDatabase,
+    session: &UpdateSession,
+) -> Result<bool, DatabaseFetchError> {
+    if crate::db::update_session(db, session, Updater::Player).await? == Updated::Left {
+        return Ok(false);
+    }
+    after_update(db, session).await;
+
+    Ok(true)
+}
+
+/// Keeps the history and the schedules of a session up to date with an update of it. The
+/// update is made already, so what fails here is no error of it.
+async fn after_update(db: &LibraryDatabase, session: &UpdateSession) {
+    let id = session.session_id;
+    if (session.playing.is_some() || session.position.is_some() || session.playlist.is_some())
+        && let Err(e) = record_current_item(db, id).await
+    {
+        log::error!("Failed to add what session {id} plays to the history: {e:?}");
     }
 
-    if schedule::on_session_updated(db, session).await? {
-        #[cfg(feature = "events")]
-        trigger_schedules_updated();
+    match schedule::on_session_updated(db, session).await {
+        Ok(true) => {
+            #[cfg(feature = "events")]
+            trigger_schedules_updated();
+        }
+        Ok(false) => {}
+        Err(e) => log::error!("Failed to update the schedules of session {id}: {e:?}"),
     }
-
-    Ok(())
 }
 
 /// Tells the schedules-updated listeners that a session's schedules changed.

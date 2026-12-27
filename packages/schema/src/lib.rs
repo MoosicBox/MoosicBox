@@ -982,6 +982,80 @@ mod tests {
     }
 }
 
+/// Sessions that say themselves where they play, that only `audio_zone_sessions` says it of, or
+/// that say nothing.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+#[cfg(test)]
+mod audio_zone_sessions_fixtures {
+    use pretty_assertions::assert_eq;
+    use switchy_database::{Database, query::FilterableQuery as _, query::SortDirection};
+
+    pub const PREVIOUS_MIGRATION: &str = "2026-12-26-190000_create_scan_issues";
+
+    pub async fn seed(db: &dyn Database) {
+        db.exec_raw(
+            "
+            INSERT INTO session_playlists (id) VALUES (1), (2), (3), (4), (5);
+            INSERT INTO sessions
+                (id, session_playlist_id, name, playback_target, audio_zone_id, output_id)
+            VALUES
+                (1, 1, 'created in zone 1', NULL, 1, NULL),
+                (2, 2, 'moved from zone 1 to 2', 'AUDIO_ZONE', 2, NULL),
+                (3, 3, 'moved from zone 1 to an output', 'CONNECTION_OUTPUT', 1, 'phone'),
+                (4, 4, 'in zone 3 by the table only', NULL, NULL, NULL),
+                (5, 5, 'nowhere', NULL, NULL, NULL);
+            INSERT INTO audio_zone_sessions (audio_zone_id, session_id)
+                VALUES (1, 1), (1, 2), (1, 3), (3, 4);
+            ",
+        )
+        .await
+        .unwrap();
+    }
+
+    pub async fn check(db: &dyn Database) {
+        assert!(!db.table_exists("audio_zone_sessions").await.unwrap());
+        let sessions = db
+            .select("sessions")
+            .columns(&["id", "playback_target", "audio_zone_id"])
+            .sort("id", SortDirection::Asc)
+            .execute(db)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row.get("playback_target")
+                        .and_then(|x| x.as_str().map(ToString::to_string)),
+                    row.get("audio_zone_id").and_then(|x| x.as_u64()),
+                )
+            })
+            .collect::<Vec<_>>();
+        let zone = |id| (Some("AUDIO_ZONE".to_string()), Some(id));
+        assert_eq!(
+            sessions,
+            [
+                zone(1),
+                zone(2),
+                (Some("CONNECTION_OUTPUT".to_string()), None),
+                zone(3),
+                (None, None),
+            ]
+        );
+    }
+
+    /// Rolled back, the table has the zones the sessions are in.
+    pub async fn check_rolled_back(db: &dyn Database) {
+        let zone = db
+            .select("audio_zone_sessions")
+            .where_eq("session_id", 2)
+            .execute(db)
+            .await
+            .unwrap();
+        assert_eq!(zone.len(), 1);
+        assert_eq!(zone[0].get("audio_zone_id").unwrap().as_u64(), Some(2));
+    }
+}
+
 /// Download task rows for the download task quality migration's tests, on sqlite and
 /// `PostgreSQL` alike.
 #[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
@@ -2098,6 +2172,7 @@ mod track_identity_fixtures {
 #[cfg(feature = "sqlite")]
 #[cfg(test)]
 mod sqlite_tests {
+    use crate::audio_zone_sessions_fixtures as zones;
     use crate::media_items_fixtures as items;
     use crate::track_identity_fixtures as identity;
     use crate::video_library_fixtures as fixtures;
@@ -2127,6 +2202,30 @@ mod sqlite_tests {
             ";
 
     use super::*;
+
+    #[test_log::test(switchy_async::test)]
+    #[serial_test::serial]
+    async fn session_zones_are_kept_with_the_sessions() {
+        let db = switchy_database_connection::init_sqlite_rusqlite(None).unwrap();
+        migrate_library_sqlite_until(&*db, Some(zones::PREVIOUS_MIGRATION))
+            .await
+            .unwrap();
+        zones::seed(&*db).await;
+
+        migrate_library_sqlite_until(&*db, None).await.unwrap();
+        zones::check(&*db).await;
+
+        let migrations = get_sqlite_library_migrations().await.unwrap();
+        let migration = migrations
+            .iter()
+            .find(|migration| migration.id() == "2026-12-27-120000_drop_audio_zone_sessions")
+            .unwrap();
+        assert!(migration.is_transactional());
+        migration.down(&*db).await.unwrap();
+        zones::check_rolled_back(&*db).await;
+        migration.up(&*db).await.unwrap();
+        zones::check(&*db).await;
+    }
 
     #[test_log::test(switchy_async::test)]
     #[serial_test::serial]
@@ -3184,6 +3283,7 @@ mod sqlite_tests {
 #[cfg(feature = "postgres")]
 #[cfg(test)]
 mod postgres_tests {
+    use crate::audio_zone_sessions_fixtures as zones;
     use crate::media_items_fixtures as items;
     use crate::track_identity_fixtures as identity;
     use crate::video_library_fixtures as fixtures;
@@ -3252,6 +3352,33 @@ mod postgres_tests {
                     id: Id::String((*id).to_string()),
                 })
             })
+    }
+
+    #[test_log::test(tokio::test)]
+    #[serial_test::serial]
+    async fn session_zones_are_kept_with_the_sessions() {
+        let Some(db) = fresh_database("moosicbox_schema_session_zones").await else {
+            return;
+        };
+
+        migrate_library_postgres_until(&*db, Some(zones::PREVIOUS_MIGRATION))
+            .await
+            .unwrap();
+        zones::seed(&*db).await;
+
+        migrate_library_postgres_until(&*db, None).await.unwrap();
+        zones::check(&*db).await;
+
+        let migrations = get_postgres_library_migrations().await.unwrap();
+        let migration = migrations
+            .iter()
+            .find(|migration| migration.id() == "2026-12-27-120000_drop_audio_zone_sessions")
+            .unwrap();
+        assert!(migration.is_transactional());
+        migration.down(&*db).await.unwrap();
+        zones::check_rolled_back(&*db).await;
+        migration.up(&*db).await.unwrap();
+        zones::check(&*db).await;
     }
 
     #[test_log::test(tokio::test)]
