@@ -400,8 +400,9 @@ struct Inner {
     require_sign_in: AtomicBool,
     /// The signed-in devices, and what each may do.
     active_devices: watch::Sender<BTreeMap<String, DeviceRights>>,
-    /// Held while a device is signed out or its rights change, so that two of
-    /// those at once can't leave none with full rights.
+    /// Held while a device is signed out, its rights change or expired
+    /// sign-ins are looked for, so that two of those at once can't leave none
+    /// with full rights, or bring a device back that was just signed out.
     changing_devices: switchy_async::sync::Mutex<()>,
     /// What the shared tokens that were given other rights may do, by ID.
     shared_token_rights: RwLock<BTreeMap<String, DeviceRights>>,
@@ -538,21 +539,37 @@ impl DeviceAuth {
     /// that their refresh tokens expired. They have to sign in again. Until they're signed out,
     /// they stay in the list of devices.
     ///
+    /// Devices whose sign-in only looked expired, since the clock was wrong for a while, are signed
+    /// in again.
+    ///
     /// # Errors
     ///
     /// * [`DeviceAuthError::Database`] or [`DeviceAuthError::Parse`] if the devices can't be read
     pub async fn end_expired_sign_ins(&self) -> Result<(), DeviceAuthError> {
-        let (_, expired) = load_devices(&self.inner.db).await?;
-        for id in expired.iter().filter(|id| self.is_active(id)) {
-            log::info!("The sign-in of device {id} expired");
-        }
-        // Expired first, so that `has_devices` stays true
+        let _changing = self.inner.changing_devices.lock().await;
+        let (valid, expired) = load_devices(&self.inner.db).await?;
+        // Each device is in one of the two at any time, so that `has_devices` stays true
         write(&self.inner.expired_devices).extend(expired.iter().cloned());
         self.inner.active_devices.send_if_modified(|devices| {
-            let count = devices.len();
-            devices.retain(|id, _| !expired.contains(id));
-            devices.len() != count
+            let mut changed = false;
+            devices.retain(|id, _| {
+                let keep = !expired.contains(id);
+                if !keep {
+                    log::info!("The sign-in of device {id} expired");
+                    changed = true;
+                }
+                keep
+            });
+            for (id, rights) in valid {
+                devices.entry(id).or_insert_with_key(|id| {
+                    log::info!("The sign-in of device {id} is good again");
+                    changed = true;
+                    rights
+                });
+            }
+            changed
         });
+        *write(&self.inner.expired_devices) = expired;
         Ok(())
     }
 
@@ -1037,6 +1054,7 @@ impl DeviceAuth {
             "A refresh token for device {device_id} was used twice, which means it was copied, so \
              the device is signed out"
         );
+        let _changing = self.inner.changing_devices.lock().await;
         // Even the last one with full rights: this is no mistake
         self.sign_out_device(device_id).await?;
         Ok(())
@@ -1474,6 +1492,7 @@ impl DeviceAuth {
         Ok(self.sign_out_device(device_id).await?)
     }
 
+    /// Signs a device out, which takes holding `changing_devices`.
     async fn sign_out_device(&self, device_id: &str) -> Result<bool, DeviceAuthError> {
         let db = &self.inner.db;
         let revoked = db
@@ -1711,6 +1730,7 @@ mod tests {
     use switchy_schema_test_utils::MigrationTestBuilder;
 
     use super::*;
+    use switchy_async::time::timeout;
 
     const LAN: PairingOrigin = PairingOrigin {
         address: Some(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20))),
@@ -2445,6 +2465,79 @@ mod tests {
         let auth = DeviceAuth::init(db, None, false).await.unwrap();
         assert!(auth.revoke_device(&tokens.device_id).await.unwrap());
         assert!(!auth.has_devices());
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn a_sign_in_is_good_again_once_the_clock_is_right() {
+        let db = config_db().await;
+        let auth = DeviceAuth::init(db.clone(), None, false).await.unwrap();
+        owner(&auth).await;
+        let tokens = paired(&auth, "Display").await;
+        let id = tokens.device_id.as_str();
+        let set = async |rights| auth.set_device_rights(id, rights).await.unwrap();
+        assert!(set(DeviceRights::ListenOnly).await);
+        // The device's time is moved instead of the clock
+        let last_used = async |time: u64| {
+            db.update("auth_devices")
+                .value("last_used", to_i64(time))
+                .where_eq("id", id)
+                .execute(&*db)
+                .await
+                .unwrap();
+            auth.end_expired_sign_ins().await.unwrap();
+        };
+
+        last_used(0).await;
+        assert_eq!(auth.verify_access_token(&tokens.access_token), None);
+        let mut signed_in = auth.signed_in_devices();
+
+        last_used(now().as_secs()).await;
+        assert!(signed_in.has_changed().unwrap());
+        assert_eq!(
+            signed_in.borrow_and_update().get(id),
+            Some(&DeviceRights::ListenOnly)
+        );
+        assert!(auth.verify_access_token(&tokens.access_token).is_some());
+        assert!(auth.refresh(&tokens.refresh_token).await.is_ok());
+
+        // It doesn't count as an expired one anymore
+        assert!(auth.revoke_device(id).await.unwrap());
+        assert!(read(&auth.inner.expired_devices).is_empty());
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn looking_for_expired_sign_ins_brings_no_signed_out_device_back() {
+        let auth = auth().await;
+        owner(&auth).await;
+        let removed = paired(&auth, "Phone").await.device_id;
+        let copied = paired(&auth, "Tablet").await;
+        let next = auth.refresh(&copied.refresh_token).await.unwrap();
+        auth.refresh(&next.refresh_token).await.unwrap();
+
+        let a_while = Duration::from_millis(200);
+        // Half way through a removal, a look has to wait. It would still find the device signed in
+        let changing = auth.inner.changing_devices.lock().await;
+        let mut look = Box::pin(auth.end_expired_sign_ins());
+        assert!(timeout(a_while, &mut look).await.is_err());
+        assert!(auth.sign_out_device(&removed).await.unwrap());
+        drop(changing);
+        look.await.unwrap();
+        assert!(!auth.is_active(&removed));
+
+        // Half way through a look, a sign-out has to wait. The look may have found the device
+        let changing = auth.inner.changing_devices.lock().await;
+        let mut reuse = Box::pin(auth.refresh(&copied.refresh_token));
+        assert!(timeout(a_while, &mut reuse).await.is_err());
+        assert!(auth.is_active(&copied.device_id));
+        let mut removal = Box::pin(auth.revoke_device(&next.device_id));
+        assert!(timeout(a_while, &mut removal).await.is_err());
+        drop(removal);
+        drop(changing);
+        assert!(reuse.await.is_err());
+
+        auth.end_expired_sign_ins().await.unwrap();
+        assert!(!auth.is_active(&copied.device_id));
+        assert!(read(&auth.inner.expired_devices).is_empty());
     }
 
     #[test_log::test(switchy_async::test)]
