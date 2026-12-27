@@ -40,6 +40,10 @@
 //! The checksum database produces deterministic results - the same sequence
 //! of operations will always produce the same checksum. This is critical for
 //! migration validation.
+//!
+//! That's why queries find no rows, and looks at the schema find no tables, whatever
+//! the migration did before: a migration that depends on what it finds is checked
+//! for what it does to an empty database.
 
 #![allow(clippy::items_after_test_module)]
 
@@ -198,6 +202,17 @@ impl ChecksumDatabase {
             hasher,
             transaction_depth,
         }
+    }
+
+    /// Digest a look at the schema, which is always that of an empty database
+    async fn inspect(&self, operation: &str, names: &[&str]) {
+        let mut hasher = self.hasher.lock().await;
+        hasher.update(operation.as_bytes());
+        for name in names {
+            hasher.update(b":");
+            hasher.update(name.as_bytes());
+        }
+        hasher.update(b";");
     }
 
     /// Finalize the checksum and return the computed hash
@@ -409,39 +424,40 @@ impl Database for ChecksumDatabase {
         Ok(())
     }
 
-    async fn table_exists(&self, _table_name: &str) -> Result<bool, DatabaseError> {
-        // TODO: Implement checksum tracking for table existence checking
-        unimplemented!("table_exists not yet implemented for ChecksumDatabase")
+    async fn table_exists(&self, table_name: &str) -> Result<bool, DatabaseError> {
+        self.inspect("TABLE_EXISTS", &[table_name]).await;
+        Ok(false)
     }
 
     async fn get_table_info(
         &self,
-        _table_name: &str,
+        table_name: &str,
     ) -> Result<Option<switchy_database::schema::TableInfo>, DatabaseError> {
-        // TODO: Implement checksum tracking for table info retrieval
-        unimplemented!("get_table_info not yet implemented for ChecksumDatabase")
+        self.inspect("GET_TABLE_INFO", &[table_name]).await;
+        Ok(None)
     }
 
     async fn get_table_columns(
         &self,
-        _table_name: &str,
+        table_name: &str,
     ) -> Result<Vec<switchy_database::schema::ColumnInfo>, DatabaseError> {
-        // TODO: Implement checksum tracking for column info retrieval
-        unimplemented!("get_table_columns not yet implemented for ChecksumDatabase")
+        self.inspect("GET_TABLE_COLUMNS", &[table_name]).await;
+        Ok(vec![])
     }
 
     async fn column_exists(
         &self,
-        _table_name: &str,
-        _column_name: &str,
+        table_name: &str,
+        column_name: &str,
     ) -> Result<bool, DatabaseError> {
-        // TODO: Implement checksum tracking for column existence checking
-        unimplemented!("column_exists not yet implemented for ChecksumDatabase")
+        self.inspect("COLUMN_EXISTS", &[table_name, column_name])
+            .await;
+        Ok(false)
     }
 
     async fn list_tables(&self) -> Result<Vec<String>, DatabaseError> {
-        // TODO: Implement checksum tracking for table listing
-        unimplemented!("list_tables not yet implemented for ChecksumDatabase")
+        self.inspect("LIST_TABLES", &[]).await;
+        Ok(vec![])
     }
 
     #[cfg(feature = "raw-sql")]
@@ -947,6 +963,24 @@ mod tests {
 
         let checksum = db.finalize().await;
         assert_eq!(checksum.len(), 32, "Checksum should be 32 bytes");
+    }
+
+    #[switchy_async::test]
+    async fn looks_at_the_schema_are_part_of_the_checksum() {
+        async fn checksum(table: &str, column: &str) -> bytes::Bytes {
+            let db = ChecksumDatabase::new();
+            assert!(!db.table_exists(table).await.unwrap());
+            assert!(!db.column_exists(table, column).await.unwrap());
+            assert!(db.get_table_info(table).await.unwrap().is_none());
+            assert_eq!(db.get_table_columns(table).await.unwrap().len(), 0);
+            assert_eq!(db.list_tables().await.unwrap().len(), 0);
+            db.finalize().await
+        }
+
+        let first = checksum("songs", "title").await;
+        assert_eq!(first, checksum("songs", "title").await);
+        assert_ne!(first, checksum("songs", "size").await);
+        assert_ne!(first, checksum("albums", "title").await);
     }
 
     #[switchy_async::test]
