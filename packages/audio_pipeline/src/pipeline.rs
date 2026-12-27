@@ -898,16 +898,20 @@ impl PipelineBuilder {
 /// and `Underrun` when the device ran dry. The only way playback position leaves the
 /// device (K14, K15).
 fn monitor_clock(shared: &Shared) {
-    // Progress comes from the primary output.
-    let Some((node, clock)) = shared.clocks.first() else {
-        return;
-    };
     let mut track = None;
     let mut played = None;
     let mut underruns = 0;
     let mut ended = false;
+    let mut followed = None;
     loop {
         let done = shared.exited.get().is_some();
+        // Progress comes from the primary output, or the next one once that was detached.
+        let Some((node, clock)) = shared.followed_clock() else {
+            return;
+        };
+        if followed.replace(*node) != Some(*node) {
+            underruns = clock.stats().underruns;
+        }
         let stats = clock.stats();
         // In order: a new track starting (ending the one before), the position played,
         // then the end of the stream.
@@ -1139,6 +1143,14 @@ impl Shared {
         self.bus.publish(PipelineEvent::StateChanged { from, to });
     }
 
+    /// The device progress is read from.
+    fn followed_clock(&self) -> Option<&(NodeId, SinkClock)> {
+        self.clocks
+            .iter()
+            .find(|(_, clock)| !clock.is_closed())
+            .or_else(|| self.clocks.first())
+    }
+
     fn current_epoch(&self) -> Epoch {
         Epoch(self.epoch.load(Ordering::Acquire))
     }
@@ -1200,6 +1212,10 @@ impl Shared {
                     queue.fail(error.clone());
                 }
                 if let Some(sink) = self.sink_ids.get(index).copied().flatten() {
+                    // Its device is let go, and another one's progress followed
+                    for (_, clock) in self.clocks.iter().filter(|(node, _)| *node == sink) {
+                        clock.close();
+                    }
                     self.bus.publish(PipelineEvent::BranchDetached {
                         sink,
                         message: error.message.clone(),
@@ -1235,6 +1251,8 @@ impl Shared {
             }
             from
         };
+        // Whoever hears of it finds the error
+        self.outcome.replace(Some(Err(error.clone())));
         self.bus.publish(PipelineEvent::Failed {
             node: error.node,
             message: error.message.clone(),
@@ -1245,7 +1263,6 @@ impl Shared {
                 to: PipelineState::Failed,
             });
         }
-        self.outcome.replace(Some(Err(error.clone())));
         for (_, clock) in &self.clocks {
             clock.close();
         }
@@ -1580,7 +1597,7 @@ impl PipelineHandle {
     }
 
     /// Starts a seek and returns the cell its result lands in.
-    fn begin_seek(&self, to: SeekTarget) -> SeekReply {
+    pub(crate) fn begin_seek(&self, to: SeekTarget) -> SeekReply {
         let shared = self.shared();
         let reply = SeekReply::default();
         if shared.is_stopping() || shared.live.load(Ordering::Acquire) == 0 {
@@ -1844,7 +1861,7 @@ impl PipelineHandle {
                 .iter()
                 .map(|queue| (queue.id(), queue.stats()))
                 .collect(),
-            clock: shared.clocks.first().map(|(_, clock)| clock.stats()),
+            clock: shared.followed_clock().map(|(_, clock)| clock.stats()),
         }
     }
 

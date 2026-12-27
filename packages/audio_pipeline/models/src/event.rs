@@ -54,6 +54,23 @@ pub enum PipelineEvent {
         /// The track.
         track: TrackTag,
     },
+    /// A track of a queue can't be played, or not on: playback goes on with the next one,
+    /// unless it `stops`. Tracks are decoded ahead, so what was decoded of it (and of the
+    /// ones before it) may still be to be heard.
+    TrackFailed {
+        /// The track.
+        track: TrackTag,
+        /// Whether some of it is heard (its [`TrackEnded`](Self::TrackEnded) follows,
+        /// unless that is too short to be noticed).
+        heard: bool,
+        /// Whether that is because its server can't be reached, not because of the track.
+        unreachable: bool,
+        /// Whether the stream ends with it: its server can't be reached, or too many
+        /// tracks in a row have failed.
+        stops: bool,
+        /// What happened.
+        message: String,
+    },
     /// A clocked sink's playback position, emitted periodically.
     Progress {
         /// The track.

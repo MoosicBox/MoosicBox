@@ -8,6 +8,7 @@ use std::{
     future::Future,
     pin::Pin,
     task::{Context, Poll, Waker},
+    time::Duration,
 };
 
 use switchy_thread::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -101,6 +102,17 @@ impl<T: Clone> Cell<T> {
             }
             state = self.set.wait(state).unwrap_or_else(PoisonError::into_inner);
         }
+    }
+
+    /// Blocks until the value is set, for at most `timeout`.
+    #[must_use]
+    pub fn wait_within(&self, timeout: Duration) -> Option<T> {
+        self.set
+            .wait_timeout_while(lock(&self.state), timeout, |state| state.value.is_none())
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            .value
+            .clone()
     }
 
     /// Polls for the value.

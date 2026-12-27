@@ -57,6 +57,21 @@ A zone plays to all its outputs at once
 failing device is detached while the others keep playing. Playing a local file at another
 quality (for example MP3) encodes and decodes it in process and stays seekable.
 
+Playback survives what goes wrong on the way:
+
+* A track that can't be opened or decoded is reported with its reason (`on_playback_error`),
+  and the next one plays. When no track of the queue can be played, playback stops after
+  one round.
+* A server that stalls (10 seconds without data), resets, or answers with an error is asked
+  again from the byte reached, with growing pauses for about half a minute; a stream it can't
+  continue there (a transcode) is asked for again from the time reached. After that,
+  playback stops where it is with that reason, and keeps the queue: play goes on from there.
+* An output that takes no audio for 3 seconds is lost. If the player follows the system's
+  default output, playback goes on at the same position on the new one, and the listeners
+  are told; on Android it pauses, as when headphones are unplugged. If the output was
+  chosen, playback pauses with a message that names it, and play uses that output again, or
+  says that it is still missing.
+
 ## Features
 
 ### Audio Format Support

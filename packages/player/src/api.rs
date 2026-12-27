@@ -125,7 +125,10 @@ impl From<PlayerError> for actix_web::Error {
             PlayerError::UnsupportedFormat(format) => {
                 ErrorBadRequest(format!("Unsupported format: {format:?}"))
             }
-            PlayerError::Playback(message) => ErrorInternalServerError(message),
+            PlayerError::Playback(message)
+            | PlayerError::Item(message)
+            | PlayerError::Unreachable(message)
+            | PlayerError::Output(message) => ErrorInternalServerError(message),
             PlayerError::Renderer(message) => ErrorFailedDependency(message),
             PlayerError::Send(err) => ErrorInternalServerError(err),
             PlayerError::IO(err) => ErrorInternalServerError(err),
@@ -187,7 +190,7 @@ async fn get_player(
                 )
                 .await
                 .map_err(ErrorInternalServerError)?
-                .with_output(
+                .with_default_output(
                     default_output()
                         .await
                         .ok_or_else(|| ErrorInternalServerError("Missing default audio output"))?,
@@ -213,7 +216,7 @@ async fn get_player(
                     LocalPlayer::new(PlayerSource::Local, None)
                         .await
                         .map_err(ErrorInternalServerError)?
-                        .with_output(default_output().await.ok_or_else(|| {
+                        .with_default_output(default_output().await.ok_or_else(|| {
                             ErrorInternalServerError("Missing default audio output")
                         })?)
                         .with_profile_config(AppType::Server);

@@ -217,6 +217,13 @@ impl Emitter<'_> {
         self.producer
     }
 
+    /// Announces `event` to those who watch the pipeline.
+    pub(crate) fn publish(&self, event: moosicbox_audio_pipeline_models::PipelineEvent) {
+        if let Some(bus) = self.registry.bus() {
+            bus.publish(event);
+        }
+    }
+
     /// The epoch of the data being emitted.
     #[must_use]
     pub const fn epoch(&self) -> Epoch {

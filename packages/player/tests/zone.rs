@@ -26,7 +26,7 @@ fn track(name: &str) -> SequencedTrack {
     SequencedTrack {
         tag: TrackTag(1),
         start: Duration::ZERO,
-        open: Arc::new(move |start| {
+        open: Arc::new(move |start, _| {
             open_track(
                 &TrackLocation::File(path.clone()),
                 moosicbox_music_api::models::StreamFormat::from_audio_format(AudioFormat::Flac),

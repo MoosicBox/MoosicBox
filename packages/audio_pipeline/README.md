@@ -80,11 +80,13 @@ handle.resume();
 * **Device sinks** (`nodes::ClockedSink`, and the CPAL sink in `moosicbox_audio_output`):
   a lock-free ring feeds the device callback, and a `SinkClock` reports what was actually
   heard (`Progress`, `TrackStarted`, `TrackEnded`, `Underrun` events). Pause, volume, and
-  flush act within one callback.
+  flush act within one callback. A device that stops asking for audio fails its sink.
 * **`nodes::Sequencer`**: a source playing a queue of tracks gaplessly (each track opened
   ahead of time on its own small pipeline), with optional equal-power crossfades.
   `SequencerHandle::set_upcoming` changes what follows the track being heard without a
   break in it, taking back what was buffered of the tracks it replaces.
+  A track that fails is announced (`TrackFailed`) and left out; one whose server can't be
+  reached ends the stream instead, until a seek.
 * **Branches** (`PipelineBuilder::branch`): one stream to several sinks (audio zones),
   detaching a failing one without stopping the rest.
 

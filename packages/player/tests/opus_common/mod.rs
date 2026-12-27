@@ -85,7 +85,7 @@ pub fn play_into(
     control.append([SequencedTrack {
         tag: TrackTag(1),
         start: seek.map_or(Duration::ZERO, Duration::from_secs_f64),
-        open: Arc::new(move |start| {
+        open: Arc::new(move |start, _| {
             open_track(
                 &TrackLocation::File(opened.path()),
                 moosicbox_music_api::models::StreamFormat::from_audio_format(AudioFormat::Opus),

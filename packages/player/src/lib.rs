@@ -189,6 +189,19 @@ pub enum PlayerError {
     /// waited for it, so this isn't retried.
     #[error("{0}")]
     Renderer(String),
+    /// The current item can't be played, or not to its end. Its player has already done what
+    /// it can, so this isn't retried: it is reported, and the next item plays.
+    #[error("{0}")]
+    Item(String),
+    /// The server of the current item can't be reached. Its player has already asked it for
+    /// a while, so this isn't retried: playback stops where it is, to be played on later.
+    #[error("{0}")]
+    Unreachable(String),
+    /// The audio output is gone, or not there. This isn't retried: playback stops where it
+    /// is, to be played on when the output is back. Also what listeners are told when
+    /// playback goes on with other outputs.
+    #[error("{0}")]
+    Output(String),
     #[error("Invalid state")]
     InvalidState,
     #[error("Invalid source")]
@@ -1068,6 +1081,8 @@ impl PlaybackHandler {
             "player: Play playback",
             async move {
                 let mut seek = seek;
+                // The items in a row that couldn't be played
+                let mut failed = 0;
 
                 let mut playback = player
                     .playback
@@ -1092,8 +1107,9 @@ impl PlaybackHandler {
                             log::debug!("play_playback: Playback cancelled");
                             return Err(PlayerError::Cancelled);
                         }
-                        resp = player.play(seek, retry_options) => {
-                            if let Err(err) = resp {
+                        resp = player.play(seek, retry_options) => match resp {
+                            Ok(()) => failed = 0,
+                            Err(err) => {
                                 // Whoever cancelled it has set what plays now
                                 if playback.abort.is_cancelled() {
                                     return Err(PlayerError::Cancelled);
@@ -1104,8 +1120,20 @@ impl PlaybackHandler {
                                     log::error!("Playback error occurred: {err:?}");
                                     player.report_error(&err);
                                 }
-                                player.end_playback(&playback);
-                                return Err(err);
+                                match err {
+                                    PlayerError::Item(_) => failed += 1,
+                                    // The queue and the position stay
+                                    PlayerError::Unreachable(_) | PlayerError::Output(_) => break,
+                                    err => {
+                                        player.end_playback(&playback);
+                                        player.player.after_playback_failed();
+                                        return Err(err);
+                                    }
+                                }
+                                if failed >= playback.items.len() {
+                                    log::error!("play_playback: None of the items can be played");
+                                    break;
+                                }
                             }
                         }
                     }
@@ -1115,7 +1143,7 @@ impl PlaybackHandler {
                         playback.abort.is_cancelled()
                     );
 
-                    let Some(advanced) = player.advance(&playback) else {
+                    let Some(advanced) = player.advance(&playback, failed > 0) else {
                         return Err(PlayerError::Cancelled);
                     };
                     playback = advanced;
@@ -1129,7 +1157,7 @@ impl PlaybackHandler {
                 );
 
                 if playback.playing {
-                    // There was nothing at the position
+                    // There was nothing at the position, or nothing can be played
                     player.end_playback(&playback);
                 }
                 player.player.after_playback_finished().await;
@@ -1141,14 +1169,18 @@ impl PlaybackHandler {
         Ok(())
     }
 
-    /// The current item was played to its end: moves the playback to the next one, or
-    /// stops it after the last, and returns it. `None` if the play loop that plays `played`
-    /// was cancelled, so the playback is another's to change.
+    /// The current item was played to its end, or `failed`: moves the playback to the next
+    /// one, or stops it after the last, and returns it. One that failed isn't repeated.
+    /// `None` if the play loop that plays `played` was cancelled, so the playback is
+    /// another's to change.
     ///
     /// What is next is decided and stored in one step, so a queue edit is either seen here
     /// or finds the playback where it is now.
-    fn advance(&self, played: &Playback) -> Option<Playback> {
-        let repeat = self.repeat();
+    fn advance(&self, played: &Playback, failed: bool) -> Option<Playback> {
+        let repeat = match self.repeat() {
+            RepeatMode::One if failed => RepeatMode::All,
+            repeat => repeat,
+        };
         let mut binding = self.playback.write().unwrap();
         let playback = binding
             .as_mut()
@@ -1225,6 +1257,11 @@ impl PlaybackHandler {
     ///
     /// Starts or resumes playback at the current position with optional seek offset.
     /// This is the internal method that handles actual playback triggering with retry logic.
+    /// A retry goes on where playback got to.
+    ///
+    /// # Panics
+    ///
+    /// * If the `playback` `RwLock` is poisoned
     ///
     /// # Errors
     ///
@@ -1236,11 +1273,19 @@ impl PlaybackHandler {
     ) -> Result<(), PlayerError> {
         log::debug!("play: seek={seek:?}");
 
+        let progress = |handler: &Self| {
+            let playback = handler.playback.read().unwrap();
+            playback.as_ref().map(|playback| playback.progress)
+        };
+        let began_at = progress(self);
+
         handle_retry(retry_options, {
             let this = self.clone();
 
             move || {
                 let this = this.clone();
+                // It moves as soon as something is heard (or sought)
+                let seek = progress(&this).filter(|at| Some(*at) != began_at).or(seek);
                 async move { this.player.trigger_play(seek).await }
             }
         })
@@ -1769,6 +1814,9 @@ pub trait Player: std::fmt::Debug + Send {
     ///
     /// * If playback cannot be started
     /// * If the audio output fails
+    /// * If the current item can't be played ([`PlayerError::Item`]: the next one is)
+    /// * If its server can't be reached, or the output is gone
+    ///   ([`PlayerError::Unreachable`], [`PlayerError::Output`]: playback stops where it is)
     async fn trigger_play(&self, seek: Option<f64>) -> Result<(), PlayerError>;
 
     /// Stops the current playback.
@@ -1829,8 +1877,12 @@ pub trait Player: std::fmt::Debug + Send {
     /// The playback is locked meanwhile, so the hook must not lock it.
     fn after_advance(&self, _playback: &Playback) {}
 
-    /// Hook called when the last item was played to its end and playback stopped.
+    /// Hook called when the last item was played to its end (or failed), or playback can't
+    /// go on, and it stopped.
     async fn after_playback_finished(&self) {}
+
+    /// Hook called when playback ended with an error, after any retries.
+    fn after_playback_failed(&self) {}
 
     /// Pauses the current playback.
     ///
@@ -2188,7 +2240,13 @@ async fn handle_retry<
                     return Err(e);
                 }
                 log::error!("Action failed: {e:?}");
-                if matches!(e, PlayerError::Renderer(_)) {
+                if matches!(
+                    e,
+                    PlayerError::Renderer(_)
+                        | PlayerError::Item(_)
+                        | PlayerError::Unreachable(_)
+                        | PlayerError::Output(_)
+                ) {
                     return Err(e);
                 }
                 if let Some(retry_options) = retry_options {

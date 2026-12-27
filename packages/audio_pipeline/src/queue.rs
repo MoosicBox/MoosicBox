@@ -13,6 +13,7 @@ use std::{
     collections::VecDeque,
     sync::atomic::{AtomicU64, Ordering},
     task::{Context, Poll, Waker},
+    time::Duration,
 };
 
 use moosicbox_audio_pipeline_models::{CostUnit, Epoch, PortKind, QueueId, QueueStats};
@@ -388,6 +389,20 @@ impl BoundedQueue {
     ///
     /// * If the queue was closed with an error
     pub fn pop_interruptible(&self) -> Result<Popped> {
+        self.pop(None)
+    }
+
+    /// Like [`BoundedQueue::pop_interruptible`], but also returns [`Popped::Interrupted`]
+    /// when nothing arrives within `timeout`.
+    ///
+    /// # Errors
+    ///
+    /// * If the queue was closed with an error
+    pub(crate) fn pop_within(&self, timeout: Duration) -> Result<Popped> {
+        self.pop(Some(timeout))
+    }
+
+    fn pop(&self, timeout: Option<Duration>) -> Result<Popped> {
         let mut state = self.lock();
         let mut waited = false;
         loop {
@@ -409,10 +424,21 @@ impl BoundedQueue {
                 waited = true;
                 self.counters.consumer_waits.fetch_add(1, Ordering::Relaxed);
             }
-            state = self
+            let Some(timeout) = timeout else {
+                state = self
+                    .not_empty
+                    .wait(state)
+                    .unwrap_or_else(PoisonError::into_inner);
+                continue;
+            };
+            let (woken, result) = self
                 .not_empty
-                .wait(state)
+                .wait_timeout(state, timeout)
                 .unwrap_or_else(PoisonError::into_inner);
+            state = woken;
+            if result.timed_out() && state.entries.is_empty() && state.closed.is_none() {
+                return Ok(Popped::Interrupted);
+            }
         }
     }
 
@@ -475,21 +501,26 @@ impl BoundedQueue {
 
     /// Ends the queue normally: the consumer drains what is left, then sees the end.
     pub fn close(&self) {
-        self.close_with(Closed::Ended);
+        self.close_with(Closed::Ended, true);
     }
 
     /// Ends the queue with an error: both ends see it (the consumer after draining
     /// nothing further; pending entries are discarded).
     pub fn fail(&self, error: PipelineError) {
-        self.close_with(Closed::Failed(error));
+        self.close_with(Closed::Failed(error), false);
     }
 
-    fn close_with(&self, closed: Closed) {
+    /// Ends the queue with an error, which the consumer sees after draining what is left.
+    pub(crate) fn break_off(&self, error: PipelineError) {
+        self.close_with(Closed::Failed(error), true);
+    }
+
+    fn close_with(&self, closed: Closed, keep: bool) {
         let mut state = self.lock();
         if state.closed.is_some() {
             return;
         }
-        if matches!(closed, Closed::Failed(_)) {
+        if !keep {
             state.entries.clear();
             state.cost = 0;
             self.counters.len.store(0, Ordering::Relaxed);

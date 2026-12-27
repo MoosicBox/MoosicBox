@@ -27,7 +27,8 @@ use moosicbox_audio_pipeline::{
     SinkClock,
     models::{ChannelLayout, OutputFormat, SampleFormat, StreamSpec},
     nodes::{
-        SequencedTrack, Sequencer, SequencerHandle, StartAt, TrackFeed, TrackOpener, UpcomingChange,
+        SequencedTrack, Sequencer, SequencerHandle, StartAt, TrackFeed, TrackOpener,
+        UpcomingChange, Wanted,
     },
 };
 use moosicbox_media_models::{MediaItem, Playable as _};
@@ -50,6 +51,18 @@ pub type SinkFactory = Arc<
 
 /// Decoded audio buffered per track (the playing one and the one opened ahead).
 const FEED_FRAMES: u64 = 2 * 48_000;
+
+/// How long a server may leave the player waiting for data before it is asked again.
+const STALL_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How often in a row a server is asked again until its stream has failed: for about half a
+/// minute if it can't be reached (see
+/// [`reconnect_pause`](moosicbox_stream_utils::http_range_source::reconnect_pause)).
+const MAX_RECONNECTS: usize = 8;
+
+/// Audio buffered for each output of a zone, in seconds: an output is noticed to be lost
+/// after 3 s, in which the others play what they have.
+const ZONE_BUFFER_SECS: u32 = 4;
 
 /// One output's long-lived playback pipeline; see the module docs.
 pub struct PlaybackSession {
@@ -156,7 +169,8 @@ impl PlaybackSession {
                 .into_iter()
                 .map(|sink| {
                     let branch = builder.branch(moosicbox_audio_pipeline::BranchOptions {
-                        capacity: 48_000,
+                        // In frames of the audio, which may be at any rate if it isn't given
+                        capacity: u64::from(rate.unwrap_or(192_000) * ZONE_BUFFER_SECS),
                         policy: moosicbox_audio_pipeline::BranchPolicy::Block,
                         detach_on_failure: true,
                     });
@@ -181,11 +195,12 @@ impl PlaybackSession {
     }
 
     /// Plays `tracks` (the first from `start`), replacing whatever was playing: the device
-    /// drops what it holds and the new audio follows within about a block.
+    /// drops what it holds and the new audio follows within about a block. A track that
+    /// can't be played is announced by a `TrackFailed` event and left out.
     ///
     /// # Errors
     ///
-    /// * If the first track cannot be opened, or the session stopped
+    /// * If the session stopped
     pub async fn play(
         &self,
         tracks: Vec<SequencedTrack>,
@@ -198,17 +213,16 @@ impl PlaybackSession {
     /// Replaces whatever is queued with `tracks`, silent until [`Self::start_from`] plays
     /// them ([`Self::play`] is both).
     pub fn load(&self, tracks: Vec<SequencedTrack>) {
-        // Paused until the seek lands: the replaced first track opens from its start, and
-        // the seek opens it there again, so audio heard in between would play twice.
+        // Paused until the seek lands, so nothing of what played is heard in between
         self.handle.pause();
-        self.sequencer.replace(tracks);
+        self.sequencer.load(tracks);
     }
 
     /// Plays the tracks loaded, the first from `start`.
     ///
     /// # Errors
     ///
-    /// * If the first track cannot be opened, or the session stopped
+    /// * If the session stopped
     pub async fn start_from(&self, start: Duration) -> Result<(), PipelineError> {
         let seeked = self.handle.seek(start).await;
         self.handle.resume();
@@ -235,11 +249,17 @@ impl PlaybackSession {
         }
     }
 
+    /// Ends playback (until the next seek, or [`Self::play`]) when `limit` tracks in a row
+    /// have failed.
+    pub fn set_failure_limit(&self, limit: usize) {
+        self.sequencer.set_failure_limit(limit);
+    }
+
     /// Moves to `to` in the track being heard.
     ///
     /// # Errors
     ///
-    /// * If the track cannot be reopened there, or the session stopped
+    /// * If the session stopped
     pub async fn seek(&self, to: Duration) -> Result<(), PipelineError> {
         // Near its end, the next one is being decoded already.
         if let Some(track) = self.clock().stats().track {
@@ -339,10 +359,13 @@ impl PlaybackSession {
         self.handle.events()
     }
 
-    /// The primary output's clock (what it played).
+    /// The primary output's clock (what it played), or the next one's once that was lost.
     #[must_use]
     pub fn clock(&self) -> &SinkClock {
-        &self.clocks[0]
+        self.clocks
+            .iter()
+            .find(|clock| !clock.is_closed())
+            .unwrap_or(&self.clocks[0])
     }
 
     /// How long after the devices took the last audio it is heard on all of them, as far as
@@ -575,7 +598,8 @@ pub fn open_track_with_telemetry(
             }
             let len = if start.is_zero() { *len } else { None };
             let mut source = HttpRangeSource::with_fetcher(url, len, fetcher)
-                .with_max_reconnects(3)
+                .with_max_reconnects(MAX_RECONNECTS)
+                .with_stall_timeout(STALL_TIMEOUT)
                 .with_cache_limit(64 * 1024 * 1024);
             if let Some(telemetry) = telemetry {
                 source = source.with_telemetry(telemetry);
@@ -659,6 +683,45 @@ pub fn local_file(item: &MediaItem) -> Option<&str> {
     }
 }
 
+/// The length of the stream at `url`, when the server says, asking again as the stream
+/// itself does while the server can't answer.
+async fn stream_len(url: &str, headers: &[(String, String)]) -> Result<Option<u64>, PipelineError> {
+    use moosicbox_stream_utils::{
+        http_fetcher::probe_resource_len, http_range_source::reconnect_pause,
+    };
+
+    let mut attempt = 0;
+    loop {
+        let probe = probe_resource_len(url, headers);
+        let error = match switchy_async::time::timeout(STALL_TIMEOUT, probe).await {
+            Ok(Ok(len)) => return Ok(len),
+            Ok(Err(error)) => error.to_string(),
+            Err(_) => format!("no answer for {} s", STALL_TIMEOUT.as_secs()),
+        };
+        attempt += 1;
+        if attempt > MAX_RECONNECTS {
+            return Err(PipelineError::new(
+                ErrorKind::Unreachable,
+                format!("opening {url}: {error}"),
+            ));
+        }
+        log::debug!("No length for {url} (attempt {attempt}): {error}");
+        switchy_async::time::sleep(reconnect_pause(attempt)).await;
+    }
+}
+
+/// What `opening` a track results in, given up as soon as the track isn't `wanted` any more.
+async fn while_wanted<T>(
+    wanted: &Wanted,
+    opening: impl Future<Output = Result<T, PipelineError>>,
+) -> Result<T, PipelineError> {
+    let (over, opening) = (std::pin::pin!(wanted.over()), std::pin::pin!(opening));
+    match futures::future::select(over, opening).await {
+        futures::future::Either::Left(_) => Err(PipelineError::cancelled()),
+        futures::future::Either::Right((opened, _)) => opened,
+    }
+}
+
 /// Opens `item` at any position (see [`open_track`]).
 ///
 /// Where it is comes from its origin and the playback type: the local file of a local item
@@ -666,7 +729,7 @@ pub fn local_file(item: &MediaItem) -> Option<&str> {
 /// quality request.
 #[must_use]
 pub fn media_opener(item: MediaItem, context: TrackContext) -> TrackOpener {
-    Arc::new(move |start| {
+    Arc::new(move |start, wanted: &Wanted| {
         let file = local_file(&item).filter(|_| {
             matches!(
                 context.playback_type,
@@ -693,12 +756,7 @@ pub fn media_opener(item: MediaItem, context: TrackContext) -> TrackOpener {
             let len = if context.quality.format == AudioFormat::Source && start.is_zero() {
                 context
                     .runtime
-                    .block_on(moosicbox_stream_utils::http_fetcher::probe_resource_len(
-                        &url, &headers,
-                    ))
-                    .inspect_err(|error| log::debug!("No length for {url}: {error}"))
-                    .ok()
-                    .flatten()
+                    .block_on(while_wanted(wanted, stream_len(&url, &headers)))?
             } else {
                 None
             };

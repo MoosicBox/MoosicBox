@@ -11,7 +11,7 @@
 #![allow(clippy::module_name_repetitions)]
 
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{
         Arc, Mutex, PoisonError, RwLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -20,12 +20,13 @@ use std::{
 };
 
 use async_trait::async_trait;
-use moosicbox_audio_output::AudioOutputInfo;
+use moosicbox_audio_output::{AudioOutputInfo, Device, device::is_system_default};
 use moosicbox_audio_pipeline::{
+    ErrorKind, PipelineError, SinkClock,
     models::{PipelineEvent, TrackTag},
     nodes::SequencedTrack,
 };
-use moosicbox_media_models::{MediaItem, Playable as _};
+use moosicbox_media_models::{MediaItem, Playable};
 use moosicbox_music_api::models::{MediaQualityRequest, MediaRef};
 use moosicbox_music_models::PlaybackQuality;
 use moosicbox_session::models::{RepeatMode, UpdateSession};
@@ -34,8 +35,8 @@ use switchy_async::{sync::watch, util::CancellationToken};
 pub use moosicbox_config::AppType;
 
 use crate::{
-    ApiPlaybackStatus, Playback, PlaybackHandler, PlaybackType, Player, PlayerError, PlayerSource,
-    position_after, send_playback_event,
+    ApiPlaybackStatus, DEFAULT_PLAYBACK_RETRY_OPTIONS, Playback, PlaybackHandler, PlaybackType,
+    Player, PlayerError, PlayerSource, position_after, send_playback_event,
     session::{PlaybackSession, SinkFactory, TrackContext, playback_rate, sequenced},
 };
 
@@ -56,7 +57,138 @@ const MAX_LATENCY: Duration = Duration::from_secs(5);
 struct Status {
     current: Option<TrackTag>,
     ended: BTreeSet<u64>,
-    failed: Option<String>,
+    /// The tracks that can't be played, or not to their end.
+    unplayable: BTreeMap<u64, Unplayable>,
+    /// The track that failed with which the session ended: it plays none after it.
+    stopped_at: Option<u64>,
+    failed: Option<Failure>,
+}
+
+/// Why the session failed.
+#[derive(Debug, Clone)]
+struct Failure {
+    reason: String,
+    /// Its outputs are gone.
+    is_output: bool,
+}
+
+/// The outputs a session plays to.
+#[derive(Debug, Clone, Default)]
+struct Outputs {
+    /// What each is called, if known.
+    names: Vec<Option<String>>,
+    /// The user chose them, so playback never goes on elsewhere by itself.
+    chosen: bool,
+}
+
+impl Outputs {
+    /// What to call the outputs `lost` among them.
+    fn describe(&self, lost: impl Fn(usize) -> bool) -> String {
+        let names: Vec<_> = self
+            .names
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| lost(*index))
+            .filter_map(|(_, name)| Some(format!("\"{}\"", name.as_ref()?)))
+            .collect();
+        match names.as_slice() {
+            [] => "The audio output".to_string(),
+            [name] => format!("The audio output {name}"),
+            names => format!("The audio outputs {}", names.join(", ")),
+        }
+    }
+
+    /// What to say about the outputs that are `closed`, of those not `told` of yet: nothing
+    /// if none is, or if all are, as the session fails then and says so.
+    fn tell_lost(&self, closed: &[bool], told: &mut BTreeSet<usize>) -> Option<String> {
+        let is_closed = |index: &usize| closed.get(*index).copied().unwrap_or(false);
+        let lost: BTreeSet<_> = (0..closed.len())
+            .filter(|index| is_closed(index) && !told.contains(index))
+            .collect();
+        if lost.is_empty() || closed.iter().all(|closed| *closed) {
+            return None;
+        }
+        let names = self.describe(|index| lost.contains(&index));
+        told.extend(lost);
+        Some(format!(
+            "{names} stopped playing. The other outputs play on."
+        ))
+    }
+}
+
+/// The devices a [`LocalPlayer`] finds its outputs among.
+pub trait OutputDevices: std::fmt::Debug + Send + Sync {
+    /// Every output device there is now.
+    fn devices(&self) -> Vec<Device>;
+
+    /// The system's default output device now.
+    fn default_device(&self) -> Option<Device>;
+}
+
+/// The devices of this machine.
+#[cfg(feature = "cpal")]
+#[derive(Debug)]
+struct SystemDevices;
+
+#[cfg(feature = "cpal")]
+impl OutputDevices for SystemDevices {
+    fn devices(&self) -> Vec<Device> {
+        moosicbox_audio_output::device::scan_devices()
+    }
+
+    fn default_device(&self) -> Option<Device> {
+        moosicbox_audio_output::device::default_device()
+    }
+}
+
+/// Whether playback stays with outputs that are lost instead of moving to the new default
+/// one: they were `chosen`, or it is Android, where it would go on aloud when headphones
+/// are unplugged.
+const fn stays_with_outputs(chosen: bool, is_android: bool) -> bool {
+    chosen || is_android
+}
+
+/// `message` without the queries of the URLs in it, which may hold credentials: it is
+/// shown to clients.
+fn without_queries(message: &str) -> String {
+    let mut shown = String::with_capacity(message.len());
+    for word in message.split_inclusive(char::is_whitespace) {
+        match word.split_once('?') {
+            Some((url, query)) if url.contains("://") => {
+                shown.push_str(url);
+                // What follows the URL
+                let end = query.trim_end_matches([')', ':', ',', ' ', '\n']).len();
+                shown.push_str(&query[end..]);
+            }
+            _ => shown.push_str(word),
+        }
+    }
+    shown
+}
+
+/// Why a track can't be played.
+#[derive(Debug, Clone)]
+struct Unplayable {
+    reason: String,
+    /// What there is of it was heard (known ahead of that, as tracks are decoded ahead).
+    over: bool,
+    /// Its server can't be reached.
+    unreachable: bool,
+}
+
+impl Status {
+    /// Everything up to `track`, and it too if `inclusive`, was heard: a track that failed
+    /// may have been too short to be noticed.
+    fn heard_up_to(&mut self, track: u64, inclusive: bool) {
+        for (tag, unplayable) in &mut self.unplayable {
+            unplayable.over |= *tag < track || (inclusive && *tag == track);
+        }
+    }
+
+    /// Whether what there is of `track` was heard.
+    fn is_over(&self, track: u64) -> bool {
+        self.ended.contains(&track) || self.unplayable.get(&track).is_some_and(|x| x.over)
+    }
 }
 
 /// An entry of the playlist queued in the session.
@@ -121,6 +253,12 @@ struct Shared {
     /// Locked after [`LocalPlayer::playback`] if both are.
     queued: Mutex<Option<Queued>>,
     status: watch::Sender<Status>,
+    /// Playback was paused since the session last read the current item anew.
+    was_paused: AtomicBool,
+    /// What the current session plays to.
+    playing_to: Mutex<Outputs>,
+    /// What the outputs that were lost are called, until playback goes on with others.
+    lost: Mutex<Option<String>>,
     /// Whether the player last reported waiting for audio.
     buffering: AtomicBool,
     http_telemetry: Arc<Mutex<moosicbox_stream_utils::http_range_source::HttpSourceTelemetry>>,
@@ -138,6 +276,9 @@ pub struct LocalPlayer {
     pub output: Option<Arc<Mutex<AudioOutputInfo>>>,
     /// Every audio output of the zone, the primary first
     outputs: Vec<AudioOutputInfo>,
+    /// It plays to the system's default output, whichever that is.
+    follows_default: bool,
+    devices: Option<Arc<dyn OutputDevices>>,
     sinks: Vec<SinkFactory>,
     /// Current playback session state
     pub playback: Arc<RwLock<Option<Playback>>>,
@@ -227,6 +368,7 @@ impl Player for LocalPlayer {
                 let first = entry.tag.0;
                 self.shared.status.send_modify(|status| {
                     status.ended = status.ended.split_off(&first);
+                    status.unplayable = status.unplayable.split_off(&first);
                 });
             }
         }
@@ -263,7 +405,13 @@ impl Player for LocalPlayer {
         if let Some(session) = session {
             log::debug!("LocalPlayer {}: releasing the outputs", self.id);
             session.close().await;
+            // Nothing is waited for if the last items failed
+            self.set_buffering(false);
         }
+    }
+
+    fn after_playback_failed(&self) {
+        lock(&self.shared.lost).take();
     }
 
     async fn before_play_playback(&self, _seek: Option<f64>) -> Result<(), PlayerError> {
@@ -290,7 +438,7 @@ impl Player for LocalPlayer {
         }
         .filter(|tag| !self.has_ended(*tag))
         .and_then(|tag| Some((self.current_session()?, tag)))
-        .filter(|(session, _)| !session.is_failed());
+        .filter(|(session, tag)| !session.is_failed() && !self.is_stuck(*tag));
 
         let wanted = match (playing, seek) {
             // Already playing it.
@@ -305,6 +453,7 @@ impl Player for LocalPlayer {
                         .position()
                         .is_some_and(|here| here.abs_diff(seek) <= Duration::from_millis(500));
                 if !here {
+                    self.forget_unplayable(tag);
                     session.seek(seek).await.map_err(playback_error)?;
                 }
                 session.set_volume(self.volume());
@@ -313,7 +462,15 @@ impl Player for LocalPlayer {
             }
             (_, seek) => self.start(seek.unwrap_or_default()).await?,
         };
-        self.wait_for_end(wanted).await
+        let ended = self.wait_for_end(wanted).await;
+        // What was read ahead of a pause may have failed long ago, and is tried once more
+        if matches!(ended, Err(PlayerError::Unreachable(_)))
+            && self.shared.was_paused.swap(false, Ordering::SeqCst)
+        {
+            let wanted = self.start(self.progress_heard()).await?;
+            return self.wait_for_end(wanted).await;
+        }
+        ended
     }
 
     async fn trigger_stop(&self) -> Result<(), PlayerError> {
@@ -322,6 +479,7 @@ impl Player for LocalPlayer {
             session.stop().await.map_err(playback_error)?;
         }
         lock(&self.shared.queued).take();
+        lock(&self.shared.lost).take();
         self.renew_abort();
         self.set_buffering(false);
         Ok(())
@@ -332,6 +490,7 @@ impl Player for LocalPlayer {
         if let Some(session) = self.current_session() {
             session.pause();
         }
+        self.shared.was_paused.store(true, Ordering::SeqCst);
         // End the handler's wait; the session keeps its place.
         self.renew_abort();
         self.set_buffering(false);
@@ -353,7 +512,9 @@ impl Player for LocalPlayer {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         if let Some(mut handler) = handler {
-            handler.play_playback(Some(progress), None).await?;
+            handler
+                .play_playback(Some(progress), Some(DEFAULT_PLAYBACK_RETRY_OPTIONS))
+                .await?;
         }
         Ok(())
     }
@@ -362,6 +523,9 @@ impl Player for LocalPlayer {
         let to = Duration::try_from_secs_f64(seek).map_err(playback_error)?;
         if let Some(session) = self.current_session() {
             // Heard at once; the handler keeps waiting for the same track to end.
+            if let Some(tag) = self.current_tag() {
+                self.forget_unplayable(tag);
+            }
             if let Err(err) = session.seek(to).await {
                 if session.is_failed() {
                     self.clear_session_if(&session);
@@ -432,6 +596,11 @@ impl LocalPlayer {
             source,
             output: None,
             outputs: vec![],
+            follows_default: false,
+            #[cfg(feature = "cpal")]
+            devices: Some(Arc::new(SystemDevices)),
+            #[cfg(not(feature = "cpal"))]
+            devices: None,
             sinks: vec![],
             playback: Arc::new(RwLock::new(None)),
             playback_handler: Arc::new(RwLock::new(None)),
@@ -444,6 +613,9 @@ impl LocalPlayer {
                 next_tag: AtomicU64::new(1),
                 queued: Mutex::new(None),
                 status: watch::Sender::new(Status::default()),
+                was_paused: AtomicBool::new(false),
+                playing_to: Mutex::default(),
+                lost: Mutex::default(),
                 buffering: AtomicBool::new(false),
                 http_telemetry: Arc::new(Mutex::new(
                     moosicbox_stream_utils::http_range_source::HttpSourceTelemetry::default(),
@@ -467,7 +639,24 @@ impl LocalPlayer {
         self
     }
 
-    /// Plays to `output` (resolved to its device when playback starts).
+    /// Plays to the system's default output, `output` now, and goes on with the new default
+    /// one when it is lost (except on Android, where playback stops then).
+    #[must_use]
+    pub fn with_default_output(self, output: AudioOutputInfo) -> Self {
+        let mut player = self.with_output(output);
+        player.follows_default = true;
+        player
+    }
+
+    /// Finds its outputs among `devices` instead of this machine's.
+    #[must_use]
+    pub fn with_devices(mut self, devices: Arc<dyn OutputDevices>) -> Self {
+        self.devices = Some(devices);
+        self
+    }
+
+    /// Plays to `output` (resolved to its device when playback starts). When it is lost,
+    /// playback stops where it is and plays on there when asked to, once it is back.
     #[must_use]
     pub fn with_output(self, output: AudioOutputInfo) -> Self {
         self.with_outputs(vec![output])
@@ -591,36 +780,70 @@ impl LocalPlayer {
         }
     }
 
-    fn sink_factories(&self) -> Result<Vec<SinkFactory>, PlayerError> {
+    /// The outputs to play to, and sinks for them.
+    fn sink_factories(&self) -> Result<(Outputs, Vec<SinkFactory>), PlayerError> {
         if !self.sinks.is_empty() {
-            return Ok(self.sinks.clone());
+            let outputs = Outputs {
+                names: vec![None; self.sinks.len()],
+                chosen: true,
+            };
+            return Ok((outputs, self.sinks.clone()));
         }
-        #[cfg(feature = "cpal")]
-        {
-            let devices = moosicbox_audio_output::device::scan_devices();
-            let mut factories: Vec<SinkFactory> = vec![];
-            for output in &self.outputs {
-                let Some(device) = devices.iter().find(|device| device.info.id == output.id) else {
-                    log::warn!(
-                        "LocalPlayer {}: no device for output {}",
-                        self.id,
-                        output.id
-                    );
-                    continue;
-                };
+        let devices = self.devices.as_ref().ok_or(PlayerError::NoAudioOutputs)?;
+        let follows_default = match self.outputs.as_slice() {
+            [] => true,
+            [output] => self.follows_default || is_system_default(&output.name),
+            _ => false,
+        };
+        let found = if follows_default {
+            vec![
+                devices
+                    .default_device()
+                    .ok_or(PlayerError::NoAudioOutputs)?,
+            ]
+        } else {
+            let devices = devices.devices();
+            let find = |output: &AudioOutputInfo| {
+                let device = devices.iter().find(|device| device.info.id == output.id);
+                if device.is_none() {
+                    log::warn!("LocalPlayer {}: no device for {}", self.id, output.id);
+                }
+                device.cloned()
+            };
+            self.outputs.iter().filter_map(find).collect()
+        };
+        if found.is_empty() {
+            let missing = Outputs {
+                names: self.outputs.iter().map(|x| Some(x.name.clone())).collect(),
+                chosen: true,
+            };
+            return Err(PlayerError::Output(format!(
+                "{} is not connected",
+                missing.describe(|_| true)
+            )));
+        }
+        let outputs = Outputs {
+            names: found.iter().map(|x| Some(x.info.name.clone())).collect(),
+            chosen: !follows_default,
+        };
+        let sinks = found
+            .into_iter()
+            .map(|device| {
                 log::debug!("LocalPlayer {}: playing to {}", self.id, device.info.name);
-                let device = device.clone();
-                factories.push(Arc::new(move |rate| device.open_at(rate)));
-            }
-            if factories.is_empty() {
-                let device = moosicbox_audio_output::device::default_device()
-                    .ok_or(PlayerError::NoAudioOutputs)?;
-                factories.push(Arc::new(move |rate| device.open_at(rate)));
-            }
-            Ok(factories)
-        }
-        #[cfg(not(feature = "cpal"))]
-        Err(PlayerError::NoAudioOutputs)
+                Arc::new(move |rate| {
+                    device.open_at(rate).map_err(|error| {
+                        PipelineError::new(
+                            ErrorKind::Device,
+                            format!(
+                                "The audio output \"{}\" can't be opened: {}",
+                                device.info.name, error.message
+                            ),
+                        )
+                    })
+                }) as SinkFactory
+            })
+            .collect();
+        Ok((outputs, sinks))
     }
 
     /// Evicts `failed` from `self.shared.session` (and clears `queued`) if it
@@ -674,9 +897,10 @@ impl LocalPlayer {
             }
         }
 
+        let (outputs, sinks) = self.sink_factories()?;
         let session = Arc::new(
             PlaybackSession::start_at_rate(
-                &self.sink_factories()?,
+                &sinks,
                 &self
                     .pipeline_label
                     .clone()
@@ -687,9 +911,55 @@ impl LocalPlayer {
         );
         session.set_volume(self.volume());
         session.set_crossfade(self.crossfade());
+        self.tell_new_output(&outputs);
+        *lock(&self.shared.playing_to) = outputs;
         self.listen(&session);
         lock(&self.shared.session).replace(Arc::clone(&session));
         Ok(session)
+    }
+
+    /// Tells the listeners that playback goes on with `outputs`, if it lost the ones it had.
+    fn tell_new_output(&self, outputs: &Outputs) {
+        let Some(lost) = lock(&self.shared.lost).take() else {
+            return;
+        };
+        let now = outputs.describe(|_| true);
+        if now != lost {
+            let now = now.replacen("The", "the", 1);
+            self.report(format!(
+                "{lost} stopped playing. Playback goes on with {now}."
+            ));
+        }
+    }
+
+    /// Tells the listeners about the outputs.
+    fn report(&self, message: String) {
+        let handler = self
+            .playback_handler
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(handler) = handler {
+            handler.report_error(&PlayerError::Output(message));
+        }
+    }
+
+    /// Whether the session ended before `tag`, with a track that failed, so that `tag` has
+    /// to be played anew.
+    fn is_stuck(&self, tag: TrackTag) -> bool {
+        let stopped_at = self.shared.status.borrow().stopped_at;
+        stopped_at.is_some_and(|at| at < tag.0)
+    }
+
+    /// How far the current item was played.
+    fn progress_heard(&self) -> Duration {
+        let progress = self
+            .playback
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map_or(0.0, |playback| playback.progress);
+        Duration::try_from_secs_f64(progress).unwrap_or_default()
     }
 
     /// What the session calls the entry the handler is at.
@@ -701,6 +971,17 @@ impl LocalPlayer {
     /// Whether the session played the entry `tag` to its end.
     fn has_ended(&self, tag: TrackTag) -> bool {
         self.shared.status.borrow().ended.contains(&tag.0)
+    }
+
+    /// A seek in `current` starts: what was decoded ahead, and failed, is decoded again.
+    fn forget_unplayable(&self, current: TrackTag) {
+        self.shared.status.send_modify(|status| {
+            status.stopped_at = None;
+            let is_told = |tag: u64, unplayable: &Unplayable| tag <= current.0 && unplayable.over;
+            status
+                .unplayable
+                .retain(|tag, unplayable| is_told(*tag, unplayable));
+        });
     }
 
     fn next_tag(&self) -> TrackTag {
@@ -753,12 +1034,25 @@ impl LocalPlayer {
             .eq(queued.entries.iter().map(|entry| entry.tag));
         queued.items = playback.items.iter().map(MediaItem::media_ref).collect();
         queued.entries = entries;
-        if changed && let Some(session) = self.current_session() {
+        let session = self.current_session();
+        if let Some(session) = &session {
+            session.set_failure_limit(self.failure_limit(playback));
+        }
+        if changed && let Some(session) = session {
             let mut tracks = tracks(queued, playback, Duration::ZERO);
             tracks.remove(0);
             if !session.set_upcoming(current.tag, tracks) {
                 log::debug!("LocalPlayer {}: {current:?} isn't playing", self.id);
             }
+        }
+    }
+
+    /// How many entries of `playback` in a row may fail until the session ends: all of them,
+    /// so none is started again, or one if it would be the same again.
+    fn failure_limit(&self, playback: &Playback) -> usize {
+        match self.repeat() {
+            RepeatMode::One => 1,
+            _ => playback.items.len().max(1),
         }
     }
 
@@ -856,26 +1150,76 @@ impl LocalPlayer {
             started: false,
         };
         let mut slot = lock(&self.shared.queued);
+        session.set_failure_limit(self.failure_limit(playback));
         session.load(tracks(&queued, playback, start));
         slot.replace(queued);
+        self.shared.was_paused.store(false, Ordering::SeqCst);
         self.shared.status.send_modify(|status| {
             status.ended.clear();
+            status.unplayable.clear();
+            status.stopped_at = None;
             status.failed = None;
         });
         Ok(tag)
     }
 
-    /// Waits until `wanted` has been played to its end (or playback failed).
+    /// Waits until `wanted` has been played to its end (or as far as it can be, or playback
+    /// failed).
     async fn wait_for_end(&self, wanted: TrackTag) -> Result<(), PlayerError> {
         let mut status = self.shared.status.subscribe();
         let status = status
-            .wait_for(|status| status.ended.contains(&wanted.0) || status.failed.is_some())
+            .wait_for(|status| status.is_over(wanted.0) || status.failed.is_some())
             .await
             .map_err(playback_error)?
             .clone();
+        if let Some(unplayable) = status.unplayable.get(&wanted.0).filter(|x| x.over) {
+            // Told once: when it's asked for again, it is opened again
+            self.shared.status.send_modify(|status| {
+                status.unplayable.remove(&wanted.0);
+                status.ended.insert(wanted.0);
+            });
+            return Err(self.unplayable(unplayable));
+        }
         match status.failed {
-            Some(error) if !status.ended.contains(&wanted.0) => Err(PlayerError::Playback(error)),
+            Some(failure) if !status.ended.contains(&wanted.0) => Err(self.session_error(failure)),
             _ => Ok(()),
+        }
+    }
+
+    /// What to do about the session's `failure`: without its outputs, playback stops where
+    /// it is, or is tried again (with the new default output).
+    fn session_error(&self, failure: Failure) -> PlayerError {
+        if !failure.is_output {
+            return PlayerError::Playback(failure.reason);
+        }
+        let outputs = lock(&self.shared.playing_to).clone();
+        let lost = outputs.describe(|_| true);
+        if stays_with_outputs(outputs.chosen, cfg!(target_os = "android")) {
+            return PlayerError::Output(format!("{lost} stopped playing. Playback is paused."));
+        }
+        let error = PlayerError::Playback(format!("{lost} stopped playing"));
+        lock(&self.shared.lost).replace(lost);
+        error
+    }
+
+    /// The current item can't be played, or its server can't be reached.
+    fn unplayable(&self, unplayable: &Unplayable) -> PlayerError {
+        let reason = without_queries(&unplayable.reason);
+        let title = self
+            .playback
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .and_then(Playback::current_item)
+            .map(Playable::title)
+            .filter(|title| !title.is_empty())
+            .map_or_else(|| "The track".to_string(), |title| format!("\"{title}\""));
+        if unplayable.unreachable {
+            PlayerError::Unreachable(format!(
+                "{title} can't be played now, the server can't be reached: {reason}"
+            ))
+        } else {
+            PlayerError::Item(format!("{title} can't be played: {reason}"))
         }
     }
 
@@ -888,11 +1232,13 @@ impl LocalPlayer {
             "player: session events",
             async move {
                 let mut last_second = None;
+                let mut detached = BTreeSet::new();
                 while let Some(record) = events.next().await {
                     match record.event {
                         PipelineEvent::TrackStarted { track } => {
                             player.shared.status.send_modify(|status| {
                                 status.current = Some(track);
+                                status.heard_up_to(track.0, false);
                             });
                             player.set_buffering(false);
                             player.started(track);
@@ -933,19 +1279,43 @@ impl LocalPlayer {
                             }
                             player.shared.status.send_modify(|status| {
                                 status.ended.insert(track.0);
+                                status.heard_up_to(track.0, true);
                                 if status.current == Some(track) {
                                     status.current = None;
                                 }
                             });
                         }
-                        PipelineEvent::Failed { message, .. } => {
-                            log::error!("LocalPlayer {}: playback failed: {message}", player.id);
-                            player.clear_session_if(&watched);
+                        PipelineEvent::TrackFailed {
+                            track,
+                            heard,
+                            unreachable,
+                            stops,
+                            message,
+                        } => {
+                            log::warn!("LocalPlayer {}: {track:?} failed: {message}", player.id);
+                            let unplayable = Unplayable {
+                                reason: message,
+                                over: !heard,
+                                unreachable,
+                            };
                             player.shared.status.send_modify(|status| {
-                                status.current = None;
-                                status.failed = Some(message);
+                                status.unplayable.insert(track.0, unplayable);
+                                if stops {
+                                    status.stopped_at = Some(track.0);
+                                }
                             });
-                            player.set_buffering(false);
+                        }
+                        PipelineEvent::EndOfStream => {
+                            player.shared.status.send_modify(|status| {
+                                status.heard_up_to(u64::MAX, true);
+                            });
+                        }
+                        PipelineEvent::BranchDetached { message, .. } => {
+                            log::warn!("LocalPlayer {}: lost an output: {message}", player.id);
+                            player.output_detached(&watched, &mut detached);
+                        }
+                        PipelineEvent::Failed { message, .. } => {
+                            player.session_failed(&watched, message);
                         }
                         _ => {}
                     }
@@ -953,6 +1323,29 @@ impl LocalPlayer {
                 player.clear_session_if(&watched);
             },
         );
+    }
+
+    /// `session` failed for `reason`: whoever waits for a track to end learns of it.
+    fn session_failed(&self, session: &Arc<PlaybackSession>, reason: String) {
+        log::error!("LocalPlayer {}: playback failed: {reason}", self.id);
+        let error = session.handle().failure();
+        let is_output = error.is_some_and(|error| matches!(error.kind, ErrorKind::Device));
+        self.clear_session_if(session);
+        self.shared.status.send_modify(|status| {
+            status.current = None;
+            status.failed = Some(Failure { reason, is_output });
+        });
+        self.set_buffering(false);
+    }
+
+    /// Tells the listeners which output of the zone `session` plays to was lost, of those not
+    /// told of yet (`detached`).
+    fn output_detached(&self, session: &PlaybackSession, detached: &mut BTreeSet<usize>) {
+        let closed: Vec<_> = session.clocks().iter().map(SinkClock::is_closed).collect();
+        let message = lock(&self.shared.playing_to).tell_lost(&closed, detached);
+        if let Some(message) = message {
+            self.report(message);
+        }
     }
 
     /// Whether `track` is the playlist's current entry.
@@ -1068,5 +1461,48 @@ impl LocalPlayer {
             send_playback_event(&update, &old);
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_log::test]
+    fn playback_moves_to_a_new_default_output_but_on_android() {
+        assert!(!stays_with_outputs(false, false));
+        assert!(stays_with_outputs(false, true));
+        assert!(stays_with_outputs(true, false));
+        assert!(is_system_default("Default Audio Device"));
+        assert!(!is_system_default("MacBook Pro Speakers"));
+    }
+
+    #[test_log::test]
+    fn lost_outputs_are_told_of_once_and_while_others_play() {
+        let outputs = Outputs {
+            names: ["A", "B", "C"].map(|name| Some(name.to_string())).into(),
+            chosen: true,
+        };
+        let mut told = BTreeSet::new();
+        // Two at once: the second event has nothing new
+        assert_eq!(
+            outputs.tell_lost(&[true, true, false], &mut told).unwrap(),
+            "The audio outputs \"A\", \"B\" stopped playing. The other outputs play on."
+        );
+        assert_eq!(outputs.tell_lost(&[true, true, false], &mut told), None);
+        // None is left to play on
+        assert_eq!(outputs.tell_lost(&[true; 3], &mut told), None);
+        assert_eq!(outputs.tell_lost(&[true; 3], &mut BTreeSet::new()), None);
+    }
+
+    #[test_log::test]
+    fn the_queries_of_urls_are_not_shown() {
+        assert_eq!(
+            without_queries(
+                "reading http://host/files?id=1&clientId=me: error sending request for url \
+                 (http://host/files?clientId=me) what?"
+            ),
+            "reading http://host/files: error sending request for url (http://host/files) what?"
+        );
     }
 }

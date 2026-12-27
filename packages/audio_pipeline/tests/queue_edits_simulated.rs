@@ -45,7 +45,7 @@ fn coded(tag: u64, frames: usize) -> SequencedTrack {
     SequencedTrack {
         tag: TrackTag(tag),
         start: Duration::ZERO,
-        open: Arc::new(move |start| {
+        open: Arc::new(move |start, _| {
             let plane: Vec<f32> = (0..frames)
                 .map(|i| tag as f32 + i as f32 / 65_536.0)
                 .collect();

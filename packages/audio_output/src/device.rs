@@ -170,6 +170,16 @@ fn specs_in(channels: u16, min: u32, max: u32) -> impl Iterator<Item = StreamSpe
         })
 }
 
+/// Whether `name` is that of the entry backends list for whatever output the system's
+/// default is (ALSA and Android do), rather than of a device.
+#[must_use]
+pub fn is_system_default(name: &str) -> bool {
+    let name = name.to_lowercase();
+    ["default audio device", "default device"]
+        .iter()
+        .any(|default| name.starts_with(default))
+}
+
 #[cfg(feature = "cpal")]
 pub use self::cpal_device::{cpal_sink, default_device, scan_devices};
 

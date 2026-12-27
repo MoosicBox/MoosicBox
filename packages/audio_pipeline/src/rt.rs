@@ -213,6 +213,16 @@ impl SinkClock {
         self.inner.closed.load(Ordering::Acquire)
     }
 
+    /// The clock to follow of the devices playing a stream: the first that still plays.
+    pub(crate) fn followed<'a>(clocks: impl IntoIterator<Item = &'a Self>) -> Option<&'a Self> {
+        let mut clocks = clocks.into_iter();
+        let first = clocks.next()?;
+        if first.is_closed() {
+            return clocks.find(|clock| !clock.is_closed()).or(Some(first));
+        }
+        Some(first)
+    }
+
     /// Marks the end of the stream: running dry is then the end, not an underrun.
     pub fn set_draining(&self, draining: bool) {
         self.inner.draining.store(draining, Ordering::Release);

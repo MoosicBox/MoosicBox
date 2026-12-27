@@ -48,7 +48,7 @@ fn track(tag: u64, rate: u32, frames: usize, value: fn(usize) -> f32) -> Sequenc
     SequencedTrack {
         tag: TrackTag(tag),
         start: Duration::ZERO,
-        open: Arc::new(move |start| {
+        open: Arc::new(move |start, _| {
             let plane: Vec<f32> = (0..frames).map(value).collect();
             let source =
                 MemorySource::new(stereo(rate), vec![plane.clone(), plane])?.with_block_frames(480);
@@ -305,7 +305,7 @@ fn marked(tag: u64) -> SequencedTrack {
     SequencedTrack {
         tag: TrackTag(tag),
         start: Duration::ZERO,
-        open: Arc::new(move |start| {
+        open: Arc::new(move |start, _| {
             let frames = 2 * DEVICE_RATE as usize;
             let plane: Vec<f32> = (0..frames)
                 .map(|i| tag as f32 / 10.0 + i as f32 / DEVICE_RATE as f32 / 100.0)
@@ -504,6 +504,7 @@ fn a_seek_during_a_crossfade_cancels_it_cleanly() {
 /// Fails on the block after `blocks` blocks, as a decoder hitting a corrupt file would.
 struct BreaksAfter {
     blocks: usize,
+    kind: ErrorKind,
 }
 
 impl Processor for BreaksAfter {
@@ -525,46 +526,263 @@ impl Processor for BreaksAfter {
         out: &mut Emitter<'_>,
     ) -> moosicbox_audio_pipeline::Result<()> {
         if self.blocks == 0 {
-            return Err(PipelineError::new(
-                ErrorKind::Decode,
-                "the track's file is corrupt",
-            ));
+            return Err(PipelineError::new(self.kind, "the track's file is corrupt"));
         }
         self.blocks -= 1;
         out.emit(data)
     }
 }
 
-/// A track whose decode fails fails playback with that error, not a generic cancellation.
+/// A second of 0.25 whose decode fails after 10 blocks of 480 frames.
+fn corrupt(tag: u64) -> SequencedTrack {
+    SequencedTrack {
+        tag: TrackTag(tag),
+        start: Duration::ZERO,
+        open: Arc::new(|start, _| {
+            let plane = vec![0.25_f32; 48_000];
+            let source = MemorySource::new(stereo(48_000), vec![plane.clone(), plane])?
+                .with_block_frames(480);
+            let mut builder = PipelineBuilder::new(StartAt::new(source, start));
+            builder.push(BreaksAfter {
+                blocks: 10,
+                kind: ErrorKind::Decode,
+            });
+            TrackFeed::start(builder, 24_000)
+        }),
+        crossfade_into: true,
+    }
+}
+
+/// A track that can't be opened, counting how often that was tried.
+fn missing(tag: u64, attempts: &Arc<std::sync::atomic::AtomicUsize>) -> SequencedTrack {
+    let attempts = Arc::clone(attempts);
+    SequencedTrack {
+        tag: TrackTag(tag),
+        start: Duration::ZERO,
+        open: Arc::new(move |_, _| {
+            attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(PipelineError::new(ErrorKind::Io, "the file is gone"))
+        }),
+        crossfade_into: true,
+    }
+}
+
+/// The tracks reported as failed: tag, whether some of it is heard, and why.
+fn failures(session: &Session) -> Vec<(u64, bool, String)> {
+    let mut events = session.handle.events_from_start();
+    session.handle.blocking().stop();
+    let mut failures = vec![];
+    while let Some(record) = events.next_blocking() {
+        if let PipelineEvent::TrackFailed {
+            track,
+            heard,
+            message,
+            ..
+        } = record.event
+        {
+            failures.push((track.0, heard, message));
+        }
+    }
+    failures
+}
+
+/// A track that breaks off is played as far as it goes, a missing one is left out, and each
+/// is reported with its own error (not a generic cancellation). The others follow at once.
 #[test]
-fn a_failing_track_reports_why_it_failed() {
+fn tracks_that_fail_are_reported_and_left_out() {
+    for seed in 0..SEEDS {
+        simulate(seed, || {
+            let attempts = Arc::default();
+            let session = session(vec![
+                track(1, DEVICE_RATE, 24_000, ramp_a),
+                missing(2, &attempts),
+                corrupt(3),
+                track(4, DEVICE_RATE, 24_000, ramp_b),
+            ]);
+            wait_until_ended(&session);
+            let expected: Vec<f32> = (0..24_000)
+                .map(ramp_a)
+                .chain(std::iter::repeat_n(0.25, 4_800))
+                .chain((0..24_000).map(ramp_b))
+                .collect();
+            let played = audible(&session.capture);
+            assert_eq!(played.len(), expected.len(), "seed {seed}");
+            assert!(played == expected, "seed {seed}: not played in order");
+            // Ahead, then again when due.
+            let attempts = attempts.load(std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(attempts, 2, "seed {seed}");
+            assert_eq!(
+                failures(&session),
+                [
+                    (2, false, "the file is gone".to_string()),
+                    (3, true, "the track's file is corrupt".to_string()),
+                ],
+                "seed {seed}"
+            );
+        });
+    }
+}
+
+/// When no track can be played, the stream ends, and another queue still plays.
+#[test]
+fn a_queue_of_failing_tracks_ends_and_the_session_lives_on() {
+    for seed in 0..SEEDS {
+        simulate(seed, || {
+            let attempts = Arc::default();
+            let session = session((1..=3).map(|tag| missing(tag, &attempts)).collect());
+            wait_until_ended(&session);
+            assert!(audible(&session.capture).is_empty(), "seed {seed}");
+            session
+                .sequencer
+                .replace([track(4, DEVICE_RATE, 24_000, ramp_a)]);
+            session.handle.blocking().seek(Duration::ZERO).unwrap();
+            for _ in 0..500 {
+                if audible(&session.capture).len() == 24_000 {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(audible(&session.capture).len(), 24_000, "seed {seed}");
+            assert_eq!(failures(&session).len(), 3, "seed {seed}");
+        });
+    }
+}
+
+/// The stream ends with the last of as many failing tracks in a row as are allowed: nothing
+/// is heard of what follows.
+#[test]
+fn a_round_of_failing_tracks_ends_the_stream() {
+    for seed in 0..SEEDS {
+        simulate(seed, || {
+            let tracks = vec![
+                corrupt(1),
+                track(2, DEVICE_RATE, 24_000, ramp_a),
+                corrupt(3),
+                corrupt(4),
+                track(5, DEVICE_RATE, 24_000, ramp_b),
+            ];
+            let session = session(vec![]);
+            session.sequencer.set_failure_limit(2);
+            session.sequencer.load(tracks);
+            session.handle.blocking().seek(Duration::ZERO).unwrap();
+            thread::sleep(Duration::from_secs(3));
+            let played = audible(&session.capture);
+            assert_eq!(played.len(), 3 * 4_800 + 24_000, "seed {seed}");
+            assert!(played.iter().all(|sample| *sample > 0.0), "seed {seed}");
+            assert_eq!(failures(&session).len(), 3, "seed {seed}");
+        });
+    }
+}
+
+/// A track whose server can't be reached ends the stream; the tracks after it are left alone,
+/// and a seek plays on from it.
+#[test]
+fn an_unreachable_server_ends_the_stream_until_a_seek() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    for seed in 0..SEEDS {
+        simulate(seed, || {
+            let is_back = Arc::new(AtomicBool::new(false));
+            let mut remote = track(2, DEVICE_RATE, 24_000, ramp_b);
+            let open = Arc::clone(&remote.open);
+            remote.open = {
+                let is_back = Arc::clone(&is_back);
+                Arc::new(move |start, wanted| {
+                    if is_back.load(Ordering::SeqCst) {
+                        return open(start, wanted);
+                    }
+                    Err(PipelineError::new(ErrorKind::Unreachable, "no route"))
+                })
+            };
+            let session = session(vec![
+                track(1, DEVICE_RATE, 24_000, ramp_a),
+                remote,
+                track(3, DEVICE_RATE, 24_000, ramp_a),
+            ]);
+            wait_until_ended(&session);
+            assert_eq!(audible(&session.capture).len(), 24_000, "seed {seed}");
+            is_back.store(true, Ordering::SeqCst);
+            session.handle.blocking().seek(Duration::ZERO).unwrap();
+            thread::sleep(Duration::from_secs(2));
+            let frames: Vec<_> = audible(&session.capture)
+                .into_iter()
+                .filter(|sample| *sample != 0.0)
+                .collect();
+            let expected: Vec<f32> = (0..24_000)
+                .map(ramp_a)
+                .chain((0..24_000).map(ramp_b))
+                .chain((0..24_000).map(ramp_a))
+                .collect();
+            assert!(frames == expected, "seed {seed}: {}", frames.len());
+            assert_eq!(failures(&session).len(), 1, "seed {seed}");
+        });
+    }
+}
+
+/// An opener learns when its track isn't wanted any more: skipped, or the session stopped.
+#[test]
+fn an_opener_stops_when_its_track_is_not_wanted() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    for seed in 0..SEEDS {
+        simulate(seed, || {
+            let opening = Arc::new(AtomicUsize::new(0));
+            let slow = |tag| {
+                let opening = Arc::clone(&opening);
+                let mut track = track(tag, DEVICE_RATE, 24_000, ramp_a);
+                track.open = Arc::new(move |_, wanted| {
+                    opening.fetch_add(1, Ordering::SeqCst);
+                    while !wanted.is_over() {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    opening.fetch_sub(1, Ordering::SeqCst);
+                    Err(PipelineError::cancelled())
+                });
+                track
+            };
+            let session = session(vec![slow(1)]);
+            thread::sleep(Duration::from_millis(100));
+            assert_eq!(opening.load(Ordering::SeqCst), 1, "seed {seed}");
+            session.sequencer.replace([slow(2)]);
+            session.handle.blocking().seek(Duration::ZERO).unwrap();
+            thread::sleep(Duration::from_millis(100));
+            assert_eq!(opening.load(Ordering::SeqCst), 1, "seed {seed}: skipped");
+            session.handle.blocking().stop();
+            thread::sleep(Duration::from_millis(100));
+            assert_eq!(opening.load(Ordering::SeqCst), 0, "seed {seed}: stopped");
+        });
+    }
+}
+
+/// A source that can't go on from where it was is opened again there: nothing is missing
+/// and nothing is heard twice.
+#[test]
+fn a_track_that_can_only_be_opened_again_goes_on_where_it_was() {
     for seed in 0..SEEDS {
         simulate(seed, || {
             let track = SequencedTrack {
                 tag: TrackTag(1),
                 start: Duration::ZERO,
-                open: Arc::new(|start| {
-                    let plane = vec![0.25_f32; 48_000];
+                open: Arc::new(|start, _| {
+                    let plane: Vec<f32> = (0..48_000).map(ramp_a).collect();
                     let source = MemorySource::new(stereo(48_000), vec![plane.clone(), plane])?
                         .with_block_frames(480);
                     let mut builder = PipelineBuilder::new(StartAt::new(source, start));
-                    builder.push(BreaksAfter { blocks: 10 });
+                    builder.push(BreaksAfter {
+                        blocks: 30,
+                        kind: ErrorKind::Seek,
+                    });
                     TrackFeed::start(builder, 24_000)
                 }),
                 crossfade_into: true,
             };
             let session = session(vec![track]);
-            let error = session
-                .handle
-                .blocking()
-                .finished()
-                .expect_err("playback of a failing track must fail");
-            assert_eq!(error.kind, ErrorKind::Decode, "seed {seed}: {error}");
-            assert!(
-                error.to_string().contains("the track's file is corrupt"),
-                "seed {seed}: {error}"
-            );
-            session.handle.blocking().stop();
+            wait_until_ended(&session);
+            let expected: Vec<f32> = (0..48_000).map(ramp_a).collect();
+            let played = audible(&session.capture);
+            assert_eq!(played.len(), expected.len(), "seed {seed}");
+            assert!(played == expected, "seed {seed}");
+            assert!(failures(&session).is_empty(), "seed {seed}");
         });
     }
 }
@@ -580,7 +798,7 @@ fn seeking_a_seekable_track_reuses_feed_in_place() {
             let track = SequencedTrack {
                 tag: TrackTag(1),
                 start: Duration::ZERO,
-                open: Arc::new(move |start| {
+                open: Arc::new(move |start, _| {
                     opens_clone.fetch_add(1, Ordering::SeqCst);
                     let frames = 10 * DEVICE_RATE as usize;
                     let plane: Vec<f32> = (0..frames)
@@ -651,7 +869,7 @@ fn slow(tag: u64, value: f32) -> SequencedTrack {
     SequencedTrack {
         tag: TrackTag(tag),
         start: Duration::ZERO,
-        open: Arc::new(move |start| {
+        open: Arc::new(move |start, _| {
             let plane = vec![value; 144_000];
             let source = MemorySource::new(stereo(DEVICE_RATE), vec![plane.clone(), plane])?
                 .with_block_frames(480);
@@ -740,7 +958,7 @@ fn gated(tag: u64, frames: usize, value: fn(usize) -> f32, opened: GateReceiver)
     SequencedTrack {
         tag: TrackTag(tag),
         start: Duration::ZERO,
-        open: Arc::new(move |start| {
+        open: Arc::new(move |start, _| {
             opened
                 .lock()
                 .unwrap()
@@ -799,46 +1017,6 @@ fn the_next_track_opens_while_the_current_one_plays() {
                 played == expected,
                 "seed {seed}: the boundary isn't gapless"
             );
-            session.handle.blocking().stop();
-        });
-    }
-}
-
-/// A next track that fails to open ahead is opened again when it is due, and fails
-/// playback then if it still can't.
-#[test]
-fn a_next_track_failing_to_open_ahead_is_retried_when_due() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    for seed in 0..SEEDS {
-        simulate(seed, || {
-            let attempts = Arc::new(AtomicUsize::new(0));
-            let failing = {
-                let attempts = Arc::clone(&attempts);
-                SequencedTrack {
-                    tag: TrackTag(2),
-                    start: Duration::ZERO,
-                    open: Arc::new(move |_| {
-                        attempts.fetch_add(1, Ordering::SeqCst);
-                        Err(PipelineError::new(ErrorKind::Io, "the server is gone"))
-                    }),
-                    crossfade_into: true,
-                }
-            };
-            let session = session(vec![track(1, DEVICE_RATE, 24_000, ramp_a), failing]);
-            let error = session
-                .handle
-                .blocking()
-                .finished()
-                .expect_err("a track that can't open fails playback");
-            assert!(
-                error.to_string().contains("the server is gone"),
-                "seed {seed}: {error}"
-            );
-            // Ahead, then again when due.
-            assert_eq!(attempts.load(Ordering::SeqCst), 2, "seed {seed}");
-            // The first track played until then.
-            assert!(!audible(&session.capture).is_empty(), "seed {seed}");
             session.handle.blocking().stop();
         });
     }
