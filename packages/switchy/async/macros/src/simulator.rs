@@ -279,9 +279,10 @@ fn expand_select(crate_path: &TokenStream, select_input: SelectInput) -> TokenSt
     // bound first), so no binding outlives the handler. The select future is a named type
     // (not a closure), so `Send` is checked on plain fields.
     //
-    // Once a branch has completed and its handler has run, other tasks get a chance (with the
-    // run's yield probability under the simulator), as `#[inject_yields]` does after an
-    // `.await`. A handler that leaves (`return`, `break`, `?`) skips it.
+    // Before it waits, other tasks get a chance (with the run's yield probability under the
+    // simulator), as `#[inject_yields]` gives them at an `.await`. Not after: nothing suspends
+    // between a branch completing and the code that follows, so a caller that drops the whole
+    // there would lose what completed, as no real runtime can make it.
     tokens!(
         r#"{
             #[allow(dead_code, non_camel_case_types)]
@@ -332,21 +333,20 @@ fn expand_select(crate_path: &TokenStream, select_input: SelectInput) -> TokenSt
                 #guards
                 #futures
                 #check_fns
-                __SwitchySelect {
+                let __switchy_select = __SwitchySelect {
                     start: __switchy_start,
                     #fut_inits
                     #enabled_inits
                     #check_inits
-                }
-                .await
+                };
+                let () = #crate_path::task::maybe_yield().await;
+                __switchy_select.await
             } {
                 #arms
                 #else_arm
                 #[allow(unreachable_patterns)]
                 _ => ::core::unreachable!("select! output did not match its branch pattern"),
             };
-            #[allow(unreachable_code)]
-            let () = #crate_path::task::maybe_yield().await;
             #[allow(unreachable_code)]
             __switchy_select_output
         }"#,

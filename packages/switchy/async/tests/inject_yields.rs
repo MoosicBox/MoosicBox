@@ -7,6 +7,7 @@
 #![allow(clippy::multiple_crate_versions)]
 
 use std::{
+    cell::Cell,
     future::Future,
     pin::pin,
     sync::{Arc, Mutex},
@@ -162,11 +163,37 @@ async fn selecting(log: Log, name: &'static str) {
 }
 
 #[test]
-fn select_yields_after_a_ready_branch() {
+fn select_yields_before_it_waits() {
     let yielding = orders(1.0, 3, |log| selecting(log, "a"), |log| selecting(log, "b"));
     assert!(interleaved(&yielding) >= 8, "{yielding:?}");
     let not = orders(0.0, 3, |log| selecting(log, "a"), |log| selecting(log, "b"));
     assert!(not.iter().all(|order| contiguous(order, 3)), "{not:?}");
+}
+
+/// Whoever drops a `select!`'s caller between two polls loses nothing a branch completed with.
+#[test]
+fn nothing_suspends_between_a_branch_and_what_follows() {
+    switchy_simulation::with_context(switchy_simulation::Context::new(1), || {
+        set_yield_probability(1.0);
+        let (completed, followed) = (Cell::new(false), Cell::new(false));
+        let mut caller = pin!(async {
+            switchy_async::select! {
+                () = async { completed.set(true) } => {}
+            }
+            followed.set(true);
+        });
+        let mut polls = 0;
+        while caller
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+        {
+            assert_eq!(completed.get(), followed.get());
+            polls += 1;
+        }
+        assert_eq!(polls, 1, "it did not yield");
+        assert!(completed.get() && followed.get());
+    });
 }
 
 /// A `select!` whose every handler leaves still compiles (and does not warn).
