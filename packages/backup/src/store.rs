@@ -17,6 +17,9 @@ const EXTENSION: &str = "db";
 /// The extension of a backup that's still being written.
 pub const PARTIAL_EXTENSION: &str = "partial";
 
+/// The extension of the journal of a backup that's still being written.
+const PARTIAL_JOURNAL_EXTENSION: &str = "partial-journal";
+
 const CONFIG_DIR: &str = "config";
 const LIBRARY_DIR: &str = "library";
 
@@ -99,6 +102,30 @@ pub fn new_backup(
         }
         created += 1;
     }
+}
+
+/// Deletes what's left of `database`'s backups that were interrupted. None
+/// can be on its way meanwhile.
+///
+/// # Errors
+///
+/// * If the folder can't be read
+/// * If a file can't be deleted
+pub fn remove_partial(root: &Path, database: &BackupDatabase) -> std::io::Result<()> {
+    let Some(dir) = database_dir(root, database).filter(|dir| dir.exists()) else {
+        return Ok(());
+    };
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|x| {
+            // SQLite can have a journal next to it
+            x == PARTIAL_EXTENSION || x.to_str() == Some(PARTIAL_JOURNAL_EXTENSION)
+        }) {
+            log::info!("Deleting the unfinished backup {}", path.display());
+            std::fs::remove_file(path)?;
+        }
+    }
+    Ok(())
 }
 
 /// Describes the finished backup at `path`.

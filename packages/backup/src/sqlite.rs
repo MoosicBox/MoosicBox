@@ -47,6 +47,24 @@ pub async fn copy(database: &dyn Database, destination: &Path) -> Result<(), Dat
         .await
 }
 
+/// How many bytes a [`copy`] of `database` takes at most.
+///
+/// # Errors
+///
+/// * If the database can't be read
+pub async fn size(database: &dyn Database) -> Result<u64, DatabaseError> {
+    let rows = database
+        .query_raw(
+            "SELECT (page_count - freelist_count) * page_size AS size
+            FROM pragma_page_count, pragma_freelist_count, pragma_page_size",
+        )
+        .await?;
+    rows.first()
+        .and_then(|row| row.get("size")?.as_i64())
+        .and_then(|size| u64::try_from(size).ok())
+        .ok_or(DatabaseError::NoRow)
+}
+
 /// Checks that the database at `path` is whole and readable.
 ///
 /// # Errors

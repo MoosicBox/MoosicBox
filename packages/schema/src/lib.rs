@@ -441,6 +441,56 @@ pub async fn migrate_library_until(
     Ok(())
 }
 
+/// Whether [`migrate_library`] is going to merge rows of the library `db`: local
+/// tracks that share a file, or sizes of a track in one format. That can't be undone.
+///
+/// # Errors
+///
+/// * If there was a database error
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub async fn has_duplicates_to_merge(
+    db: &dyn switchy_database::Database,
+) -> Result<bool, DatabaseError> {
+    use switchy_database::{
+        DatabaseValue,
+        query::{FilterableQuery as _, SortDirection, count_all, identifier},
+    };
+
+    // The migration that merges them adds this column
+    if !db.table_exists("tracks").await? || db.column_exists("tracks", "file_modified").await? {
+        return Ok(false);
+    }
+
+    for (table, columns) in [
+        ("tracks", ["file", "source"]),
+        ("track_sizes", ["track_id", "format"]),
+    ] {
+        if !db.table_exists(table).await? {
+            continue;
+        }
+        let mut rows = db
+            .select(table)
+            .project_as(count_all(), "count")
+            .where_not_eq(columns[0], DatabaseValue::Null)
+            .group_by(identifier(columns[0]))
+            .sort("count", SortDirection::Desc);
+        // An older library can be without it, and has the same one everywhere then
+        if db.column_exists(table, columns[1]).await? {
+            rows = rows.group_by(identifier(columns[1]));
+        }
+        if rows
+            .execute_first(db)
+            .await?
+            .and_then(|row| row.get("count")?.as_i64())
+            .is_some_and(|count| count > 1)
+        {
+            return Ok(true);
+        }
+    }
+
+    Ok(false)
+}
+
 #[cfg(feature = "postgres")]
 use moosicbox_schema_migrations::{postgres_config_migrations, postgres_library_migrations};
 #[cfg(feature = "sqlite")]
@@ -1788,8 +1838,11 @@ mod track_identity_fixtures {
     /// Runs `migration` on tracks that share their file: one of each stays, and
     /// what refers to the others refers to it.
     pub async fn check_duplicates_are_merged(db: &dyn Database, migration: &Reversible) {
+        assert!(!crate::has_duplicates_to_merge(db).await.unwrap());
         db.exec_raw(DUPLICATES).await.unwrap();
+        assert!(crate::has_duplicates_to_merge(db).await.unwrap());
         migration.up(db).await.unwrap();
+        assert!(!crate::has_duplicates_to_merge(db).await.unwrap());
 
         // The newest that isn't missing stays, and is hidden only if all were
         assert_eq!(
@@ -2029,8 +2082,16 @@ mod track_identity_fixtures {
 
         insert_library(db, 200, 1).await;
         let before = everything(db).await;
+        assert!(!crate::has_duplicates_to_merge(db).await.unwrap());
         migration.up(db).await.unwrap();
         assert_eq!(everything(db).await, before);
+
+        // A replaced file left its track with two sizes
+        migration.down(db).await.unwrap();
+        db.exec_raw("INSERT INTO track_sizes (track_id, format, bytes, bit_depth) VALUES (1, 'FLAC', 6, 24)")
+            .await
+            .unwrap();
+        assert!(crate::has_duplicates_to_merge(db).await.unwrap());
     }
 }
 

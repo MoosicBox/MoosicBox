@@ -57,6 +57,16 @@ pub enum BackupError {
     /// The backup is damaged, so it wasn't restored.
     #[error("The backup is damaged, so it wasn't restored: {0}")]
     Invalid(String),
+    /// There isn't enough free space where backups go, so none was made.
+    #[error("There's no room for the backup: it needs {} MB, and {} has {} MB free", megabytes_needed(*needed), directory.display(), available / 1_000_000)]
+    NoRoom {
+        /// How many bytes the backup can take.
+        needed: u64,
+        /// How many bytes are free.
+        available: u64,
+        /// Where backups go.
+        directory: PathBuf,
+    },
     /// The backup was restored, but the server couldn't bring it up to date
     /// or start using it, so the database was put back as it was.
     #[error("Couldn't use the restored backup, so the database was put back as it was: {0}")]
@@ -71,6 +81,32 @@ pub enum BackupError {
     #[cfg(feature = "sqlite")]
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
+}
+
+/// Checks that `directory` has room for a backup of `needed` bytes. When the
+/// system doesn't say, it's taken to have some: the copy fails if it hasn't.
+#[cfg(feature = "sqlite")]
+fn check_room(directory: &Path, needed: u64) -> Result<(), BackupError> {
+    match fs4::available_space(directory) {
+        Ok(available) if available < needed => Err(BackupError::NoRoom {
+            needed,
+            available,
+            directory: directory.to_path_buf(),
+        }),
+        Ok(_) => Ok(()),
+        Err(e) => {
+            log::warn!(
+                "Can't tell how much is free in {}: {e}",
+                directory.display()
+            );
+            Ok(())
+        }
+    }
+}
+
+/// `bytes` in megabytes, rounded up.
+const fn megabytes_needed(bytes: u64) -> u64 {
+    bytes.div_ceil(1_000_000)
 }
 
 /// Errors reading [`BackupSettings`] from the environment.
@@ -353,6 +389,7 @@ impl Backups {
     /// # Errors
     ///
     /// * [`BackupError::Unsupported`] if the database can't be backed up
+    /// * [`BackupError::NoRoom`] if there isn't enough free space for it
     /// * If copying the database or writing the backup fails
     pub async fn back_up(
         &self,
@@ -405,8 +442,8 @@ impl Backups {
         first_error.map_or(Ok(backups), Err)
     }
 
-    /// Copies `live` into a new backup of `database` for `kind`. The
-    /// caller holds the operation lock.
+    /// Copies `live` into a new backup of `database` for `kind`, if there's
+    /// room for it. The caller holds the operation lock.
     #[cfg_attr(
         not(feature = "sqlite"),
         allow(clippy::unused_async, clippy::unused_async_trait_impl)
@@ -421,10 +458,14 @@ impl Backups {
         {
             let (path, _created) =
                 store::new_backup(&self.settings.directory, database, kind, now_millis())?;
+            // Those of backups that were interrupted, as this is the only one now
+            store::remove_partial(&self.settings.directory, database)?;
+            check_room(
+                &self.settings.directory,
+                sqlite::size(&**live.database).await?,
+            )?;
+
             let partial = path.with_extension(store::PARTIAL_EXTENSION);
-            if partial.exists() {
-                std::fs::remove_file(&partial)?;
-            }
 
             if let Err(e) = sqlite::copy(&**live.database, &partial).await {
                 let _ = std::fs::remove_file(&partial);
@@ -750,5 +791,16 @@ mod tests {
                 "{vars:?}"
             );
         }
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn a_backup_there_is_no_room_for_says_how_much_it_needs() {
+        let directory = tempfile::tempdir().unwrap();
+        assert!(check_room(directory.path(), 1).is_ok());
+        let error = check_room(directory.path(), u64::MAX).unwrap_err();
+        assert!(matches!(error, BackupError::NoRoom { .. }), "{error:?}");
+        let error = error.to_string();
+        assert!(error.contains("needs 18446744073710 MB"), "{error}");
     }
 }

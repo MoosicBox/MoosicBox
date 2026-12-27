@@ -32,6 +32,7 @@ log         = { workspace = true }
 thiserror   = { workspace = true, features = ["std"] }
 
 # SQLite dependencies
+fs4      = { workspace = true, optional = true }
 rusqlite = { workspace = true, optional = true, features = ["backup"] }
 
 # API dependencies
@@ -70,7 +71,7 @@ fail-on-warnings = [
 ]
 
 # Backing up and restoring databases kept in SQLite files
-sqlite = ["dep:rusqlite", "switchy_database/sqlite"]
+sqlite = ["dep:fs4", "dep:rusqlite", "switchy_database/sqlite"]
 
 api     = ["dep:actix-web", "dep:serde", "switchy_database/api"]
 openapi = ["api", "dep:utoipa", "moosicbox_backup_models/openapi"]

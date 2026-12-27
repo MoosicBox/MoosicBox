@@ -43,6 +43,11 @@ pub enum AddProfileError {
     /// The library database can't be opened.
     #[error("Failed to open the library database: {0}")]
     InitDatabase(#[from] switchy_database_connection::InitDbError),
+    /// The library has duplicate tracks to merge and couldn't be backed up, so it wasn't
+    /// migrated. It's what to tell the user.
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    #[error("{0}")]
+    BackUp(String),
     /// The library database can't be migrated.
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     #[error("Failed to migrate the library database: {0}")]
@@ -68,8 +73,9 @@ pub enum AddProfileError {
 /// Adds a new profile with its database connection and music API instances.
 ///
 /// This function creates a profile-specific database, runs migrations, and initializes media
-/// APIs for all enabled services (Library, Tidal, Qobuz, `YouTube`). When any of it fails, the
-/// profile isn't loaded, and what was created for it is removed.
+/// APIs for all enabled services (Library, Tidal, Qobuz, `YouTube`). A library whose
+/// migration merges tracks is backed up first. When any of it fails, the profile isn't
+/// loaded, and what was created for it is removed.
 ///
 /// # Errors
 ///
@@ -79,6 +85,8 @@ pub enum AddProfileError {
 /// * [`AddProfileError::Folder`] - If there can be no folder for the profile (with `sqlite`
 ///   feature, non-simulator mode)
 /// * [`AddProfileError::InitDatabase`] - If the library database can't be opened
+/// * [`AddProfileError::BackUp`] - If the library has tracks to merge and can't be backed up
+///   (with `sqlite` or `postgres` features)
 /// * [`AddProfileError::Migrate`] - If the library database can't be migrated (with `sqlite` or
 ///   `postgres` features)
 /// * [`AddProfileError::TidalConfig`] - If Tidal API initialization fails (with `tidal` feature)
@@ -235,14 +243,30 @@ async fn set_up_profile(
     )
     .await?;
 
-    #[cfg(any(feature = "sqlite", feature = "postgres"))]
-    moosicbox_schema::migrate_library(&*library_db).await?;
-
     let library_database: Arc<Box<dyn Database>> = Arc::new(library_db);
+
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    #[allow(unused_variables)]
+    let is_merged = crate::backup::back_up_before_merging(app_type, profile, &library_database)
+        .await
+        .map_err(AddProfileError::BackUp)?;
+
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    moosicbox_schema::migrate_library(&**library_database).await?;
 
     #[allow(unused)]
     let library_database =
         switchy_database::profiles::PROFILES.add_fetch(profile, library_database.clone());
+
+    // The search index still has the tracks that are gone
+    #[cfg(all(feature = "scan", any(feature = "sqlite", feature = "postgres")))]
+    if is_merged
+        && let Err(e) = moosicbox_scan::output::ScanOutput::new()
+            .reindex_global_search_index(&library_database)
+            .await
+    {
+        log::error!("Failed to update the search index of profile {profile}: {e:?}");
+    }
 
     #[cfg(feature = "scan")]
     if let Err(e) = moosicbox_scan::watch::refresh(profile, &library_database).await {
@@ -646,6 +670,37 @@ mod tests {
             std::fs::read_to_string(library(&profiles, "old")).unwrap(),
             "an old library that broke"
         );
+
+        // One that can't be backed up isn't migrated, and the user is told why
+        let backups = root.path().join("server").join("backups");
+        std::fs::write(&backups, "a file, not a folder").unwrap();
+        let doubled = library(&profiles, "doubled");
+        std::fs::create_dir_all(doubled.parent().unwrap()).unwrap();
+        let tracks = crate::backup::library_with_duplicates(&doubled).await;
+        let error = moosicbox_config::create_profile(&db, "doubled")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("nothing was changed"), "{error}");
+        assert!(error.contains("MOOSICBOX_BACKUP_DIR"), "{error}");
+        assert!(!loaded("doubled"));
+        assert!(
+            moosicbox_schema::has_duplicates_to_merge(&**tracks)
+                .await
+                .unwrap()
+        );
+        std::fs::remove_file(&backups).unwrap();
+        moosicbox_config::create_profile(&db, "doubled")
+            .await
+            .unwrap();
+        assert!(loaded("doubled"));
+        assert!(
+            !moosicbox_schema::has_duplicates_to_merge(&**tracks)
+                .await
+                .unwrap()
+        );
+        let kept = std::fs::read_dir(backups.join("library").join("doubled"));
+        assert_eq!(kept.unwrap().count(), 1);
     }
 
     #[switchy_async::test]

@@ -18,29 +18,60 @@ every restore can be undone.
   connections stay open and see the restored database from their next
   query. The server then migrates the restored database up to date; if that
   fails, the database is put back as it was.
+- A backup is only started when there's enough free space for it. What an
+  interrupted one left is deleted by the next one.
 - Backups are files named for when they were made and why, in
   `config/` for the config database and `library/<profile>/` for each
   library database.
 - Only scheduled backups are pruned to the number kept. Backups made on
   request or before a restore stay until they're deleted.
+- Before an update merges duplicate tracks in a library, which can't be undone,
+  the server backs it up as if on request, checks the backup, and names the file
+  in the log. When that can't be done, the library stays as it is and the profile
+  isn't loaded; the log says why, as does the answer to creating a profile.
 
 Only databases kept in SQLite files can be backed up. A server using
 PostgreSQL reports backups as unsupported: back it up with the database's
-own tools, such as `pg_dump`.
+own tools, such as `pg_dump`. Do that before an update, as the server only warns
+in its log when it merges duplicate tracks there.
 
 ## Settings
 
 The server reads these from its environment:
 
-| Variable                            | Meaning                                       | Default                                   |
-| ----------------------------------- | --------------------------------------------- | ----------------------------------------- |
-| `MOOSICBOX_BACKUPS`                 | Make backups on a schedule (`true`/`false`)   | `false`                                   |
-| `MOOSICBOX_BACKUP_INTERVAL_MINUTES` | Minutes between scheduled backups             | `1440` (a day)                            |
-| `MOOSICBOX_BACKUP_KEEP`             | Scheduled backups of each database to keep    | `7`                                       |
-| `MOOSICBOX_BACKUP_DIR`              | Where backups go                              | `~/.local/moosicbox/{app}/backups`        |
+| Variable                            | Meaning                                     | Default                            |
+| ----------------------------------- | ------------------------------------------- | ---------------------------------- |
+| `MOOSICBOX_BACKUPS`                 | Make backups on a schedule (`true`/`false`) | `false`                            |
+| `MOOSICBOX_BACKUP_INTERVAL_MINUTES` | Minutes between scheduled backups           | `1440` (a day)                     |
+| `MOOSICBOX_BACKUP_KEEP`             | Scheduled backups of each database to keep  | `7`                                |
+| `MOOSICBOX_BACKUP_DIR`              | Where backups go                            | `~/.local/moosicbox/{app}/backups` |
 
 Backups can be made, verified, restored and deleted on request whether or
 not they're scheduled.
+
+## Going back to an earlier version
+
+An earlier version of the server can't use a library that a later one updated.
+To go back, put the backup the server made before the update in its place. What
+was added to the library since then is lost.
+
+1. Stop the server, and install the earlier version.
+2. Find the backup. The log of the first start after the update has "It's kept as
+   it was in" with its path: `library/<profile>/<time>-manual.db` in the backups
+   folder.
+3. Replace the library with it, and delete the files SQLite keeps next to it:
+
+   ```sh
+   cd ~/.local/moosicbox/server/profiles/<profile>/db
+   cp ~/.local/moosicbox/server/backups/library/<profile>/<time>-manual.db library.db
+   rm -f library.db-wal library.db-shm
+   ```
+
+4. Start the earlier version.
+
+There's only such a backup if the library had duplicates to merge. Without one,
+use any other backup from before the update. Restoring over HTTP doesn't help
+here, as it updates the library again.
 
 ## HTTP API
 

@@ -133,6 +133,44 @@ fn files_in(dir: &Path) -> usize {
 }
 
 #[test_log::test(switchy_async::test(real_time))]
+async fn a_backup_deletes_what_an_interrupted_one_left() {
+    let fixture = Fixture::new().await;
+    let backups = fixture.backups(|_| {});
+    let config = fixture.backups_dir.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    for name in ["1-manual.partial", "1-manual.partial-journal", "notes.txt"] {
+        std::fs::write(config.join(name), "half").unwrap();
+    }
+
+    let backup = backups
+        .back_up(&BackupDatabase::Config, BackupKind::Manual)
+        .await
+        .unwrap();
+    assert_eq!(files_in(&config), 2);
+    assert!(config.join("notes.txt").exists());
+    assert!(backups.verify(&backup.id).await.unwrap().valid);
+}
+
+/// The room a backup is said to need is what it takes.
+#[test_log::test(switchy_async::test(real_time))]
+async fn the_size_of_a_backup_is_known_before_its_made() {
+    for driver in [Driver::Sqlx, Driver::Rusqlite] {
+        let fixture = Fixture::with_driver(driver).await;
+        fixture.add(&"x".repeat(100_000)).await;
+        let size = moosicbox_backup::sqlite::size(&**fixture.database)
+            .await
+            .unwrap();
+        let backup = fixture
+            .backups(|_| {})
+            .back_up(&BackupDatabase::Config, BackupKind::Manual)
+            .await
+            .unwrap();
+        assert!(backup.size > 100_000);
+        assert_eq!(backup.size, size);
+    }
+}
+
+#[test_log::test(switchy_async::test(real_time))]
 async fn restores_a_backup_into_the_open_database_and_can_undo_it() {
     let fixture = Fixture::new().await;
     let backups = fixture.backups(|_| {});
