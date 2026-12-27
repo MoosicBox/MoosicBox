@@ -18,6 +18,11 @@ every restore can be undone.
   connections stay open and see the restored database from their next
   query. The server then migrates the restored database up to date; if that
   fails, the database is put back as it was.
+- "Require sign-in" and the signed-in devices are part of the config database,
+  so they're restored too. A backup from before new servers required sign-in
+  turns it off from the next start on, also on a new server: the restored one
+  counts as a server that ran before. The app's settings say so under Devices, where it can be turned
+  on again.
 - A backup is only started when there's enough free space for it. What an
   interrupted one left is deleted by the next one.
 - Backups are files named for when they were made and why, in

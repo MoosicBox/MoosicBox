@@ -27,10 +27,12 @@ See this package's and the audio encoder's `clippier.toml` for CI setup.
 
 For a loopback-only evaluation, run
 `BIND_ADDR=127.0.0.1 cargo run --locked -p moosicbox_server`, then open
-`http://127.0.0.1:8000/admin` for administration or `/health` for a health check.
-The root URL is not the listening-client UI. Connect a separate client for
-playback. The default bind is otherwise `0.0.0.0`; authentication is not a
-blanket default protection. Review network exposure before remote deployment.
+`http://127.0.0.1:8000/openapi/swagger-ui/` for the API or `/health` for a health
+check. The root URL is not the listening-client UI. Connect a separate client for
+playback. The default bind is otherwise `0.0.0.0`. A new server only answers
+signed-in devices, and the first one on its network to pair becomes its owner:
+pair yours before others can reach the server. See
+[Requiring Sign-In](#requiring-sign-in).
 
 The music server supports SQLite/PostgreSQL configurations. MySQL/DuckDB
 implementations in Switchy are reusable-library capabilities, not documented
@@ -316,6 +318,26 @@ others, such as `https://music.example.com` for a page behind a reverse proxy
 that passes on neither `Host` nor `X-Forwarded-Host`. Requests that don't come
 from a browser page aren't affected.
 
+### Requiring Sign-In
+
+A new server only answers signed-in devices. The first app on its network that
+pairs becomes its owner, and approves the others from Settings, under Devices,
+where requiring sign-in can also be turned off. A server that ran before that
+was the default stays as it was. See the
+[auth package](../auth/README.md#requiring-sign-in).
+
+Behind a reverse proxy:
+
+- **Pair your first device before the server can be reached through the proxy.**
+- **Have the proxy send `X-Forwarded-For`** (or `Forwarded` or `X-Real-IP`).
+  Without it, everyone who comes through the proxy looks like they're on the
+  server's network, so the first of them could become the owner. nginx only
+  sends it when told to:
+
+```nginx
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+```
+
 ### Signing In From the Server's Machine
 
 Whoever can use the server's files can always sign a device in, also when no
@@ -327,17 +349,18 @@ moosicbox-server sign-in-link
 
 It prints a link that signs one device in, once, within a day. Enter it in the
 app with "No signed-in device?", in setup or in the server's connection in
-Settings. The setup code in the server's log works there too. Run the command as the user that
-runs the server, with the same environment: in a container, for example, with
-`docker exec`.
+Settings. The setup code in the server's log works there too. Run the command as
+the user that runs the server and with the same environment, such as with
+`docker exec` for a server in a container. If the server's port isn't the
+default one, add it, as in `moosicbox-server sign-in-link 8001`.
 
 The link also gives a script a token of its own for the
 [API](../auth/README.md#device-sign-in). It lasts an hour, and the answer's
 `refresh_token` gets the next one:
 
 ```bash
-TOKEN=$(curl -s "$(moosicbox-server sign-in-link)&name=My%20script" | jq -r .access_token)
-curl -H "Authorization: Bearer $TOKEN" http://localhost:8000/session/sessions
+TOKEN=$(curl -s "$(moosicbox-server sign-in-link 8001)&name=My%20script" | jq -r .access_token)
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8001/audio-zone
 ```
 
 Requests from the server's own machine aren't let in without signing in: a
@@ -493,7 +516,8 @@ The server supports various feature flags for customization:
 
 ## API Documentation
 
-When running with the `openapi` feature, API documentation is available at:
+When running with the `openapi` feature, API documentation is available, without
+signing in, at:
 
 - Swagger UI: `http://localhost:8001/openapi/swagger-ui/`
 - ReDoc: `http://localhost:8001/openapi/redoc/`
@@ -503,14 +527,17 @@ When running with the `openapi` feature, API documentation is available at:
 
 ## Library Scanning
 
-The server can automatically scan and index your music library:
+The server can automatically scan and index your music library. A server that
+requires sign-in takes these requests with a
+[token](#signing-in-from-the-servers-machine):
 
 ```bash
 # Scan a directory
-curl -X POST "http://localhost:8001/scan/run-scan-path?path=/path/to/music"
+curl -X POST -H "Authorization: Bearer $TOKEN" \
+    "http://localhost:8001/scan/run-scan-path?path=/path/to/music"
 
 # List the files that scans left out, and why
-curl "http://localhost:8001/scan/issues"
+curl -H "Authorization: Bearer $TOKEN" "http://localhost:8001/scan/issues"
 ```
 
 ## Multi-Zone Audio
@@ -520,7 +547,7 @@ Configure audio zones for different rooms/devices:
 ```bash
 # Audio zone API is available at /audio-zone
 # Requires the audio-zone-api feature (enabled by default with all-apis)
-curl "http://localhost:8001/audio-zone"
+curl -H "Authorization: Bearer $TOKEN" "http://localhost:8001/audio-zone"
 ```
 
 ## Troubleshooting

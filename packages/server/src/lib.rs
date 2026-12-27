@@ -575,14 +575,18 @@ pub async fn run<T>(
         #[cfg(not(feature = "static-token-auth"))]
         let static_token = None;
 
-        let device_auth = moosicbox_auth::DeviceAuth::init(
-            config_database.clone(),
-            static_token,
-            is_built_in(listener.as_ref()),
-        )
-        .await
-        .expect("Failed to initialize device sign-in");
+        let built_in = is_built_in(listener.as_ref());
+        let device_auth =
+            moosicbox_auth::DeviceAuth::init(config_database.clone(), static_token, built_in)
+                .await
+                .expect("Failed to initialize device sign-in");
         device_auth.log_setup_code();
+        if !built_in && !device_auth.require_sign_in() {
+            log::warn!(
+                "Everyone on this server's network can use it. To only let signed-in devices in, \
+                 turn on \"Require sign-in\" in the app's settings, under Devices"
+            );
+        }
         actix_web::web::Data::new(device_auth)
     };
 
@@ -756,6 +760,9 @@ pub async fn run<T>(
                     #[cfg(feature = "qobuz")]
                     let middleware =
                         middleware.with_public_path(None, moosicbox_qobuz::sign_in::CALLBACK_PATH);
+                    // The tray opens these in a browser. They only describe the API
+                    #[cfg(feature = "openapi")]
+                    let middleware = middleware.with_public_prefix("/openapi/");
                     middleware
                 });
 

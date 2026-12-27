@@ -110,11 +110,15 @@ the tunnel server already checked, carry the `moosicbox-internal-auth` header
 with a secret made at startup that never leaves the process.
 
 Whether requests without credentials are turned away is the server's
-"Require sign-in" setting (`GET`/`POST /auth/settings`), off by default so
-existing installs keep working. Only a signed-in request can turn it on. A
-server built with a static token always requires sign-in. Pairing,
-`/auth/token`, exchanging a magic link, `/health` and `/favicon.ico` never
-need it.
+"Require sign-in" setting (`GET`/`POST /auth/settings`). It's on for new
+servers. A server that ran before that was the default stays as it was, and it,
+like every open server, says in its log and in the app's settings that everyone
+on its network can use it. The server built into the app doesn't require
+sign-in by default, since only programs on the same device reach it. Only a
+signed-in request can change the setting. A server built with a static token
+always requires sign-in. Pairing,
+`/auth/token`, exchanging a magic link, `/health`, `/favicon.ico` and the API
+documentation (`/openapi/`) never need it.
 
 Handlers that would let others in for good take `SignedInOrBuiltIn`, which needs
 a signed-in request even when the server doesn't require sign-in: creating

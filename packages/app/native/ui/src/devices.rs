@@ -29,9 +29,17 @@ pub enum DevicesView {
     /// The server doesn't have device sign-in, so there's nothing to show.
     Unsupported,
     /// This app isn't signed in, so it can't see the server's devices.
-    SignedOut,
+    SignedOut {
+        /// Whether everyone on the server's network can use it.
+        open: bool,
+    },
     /// The server's devices.
-    Devices(Devices),
+    Devices {
+        /// The devices, and whether sign-in is required.
+        devices: Devices,
+        /// Whether everyone on the server's network can use it.
+        open: bool,
+    },
 }
 
 /// Renders the empty devices section, which loads itself from the server.
@@ -49,14 +57,20 @@ pub fn devices_content(view: &DevicesView) -> Containers {
         div id=(DEVICES_ID) gap=10 {
             @match view {
                 DevicesView::Unsupported => {}
-                DevicesView::SignedOut => {
+                DevicesView::SignedOut { open } => {
                     h2 { "Devices" }
+                    @if *open {
+                        (open_server_hint())
+                    }
                     div color=#aaa {
                         "Sign this app in to the server, under Connections, to approve new devices and see which ones are signed in."
                     }
                 }
-                DevicesView::Devices(devices) => {
+                DevicesView::Devices { devices, open } => {
                     h2 { "Devices" }
+                    @if *open {
+                        (open_server_hint())
+                    }
                     (require_sign_in(devices.require_sign_in))
                     (pending_devices(&devices.pending))
                     @for device in &devices.devices {
@@ -64,6 +78,15 @@ pub fn devices_content(view: &DevicesView) -> Containers {
                     }
                 }
             }
+        }
+    }
+}
+
+/// Renders the hint that a server lets everyone on its network in.
+fn open_server_hint() -> Containers {
+    container! {
+        div color=#c84 {
+            "Everyone on this server's network can use it. Pair your devices, then turn on \"Require sign-in\" here to only let those in."
         }
     }
 }
@@ -224,7 +247,10 @@ mod tests {
 
     #[test_log::test]
     fn devices_waiting_to_pair_show_their_code_and_can_be_approved() {
-        let html = render(&devices_content(&DevicesView::Devices(devices())));
+        let html = render(&devices_content(&DevicesView::Devices {
+            devices: devices(),
+            open: false,
+        }));
 
         assert!(html.contains("Tablet"), "{html}");
         assert!(html.contains("BCDF-GHJK"), "{html}");
@@ -237,7 +263,10 @@ mod tests {
 
     #[test_log::test]
     fn signed_in_devices_can_be_signed_out_and_say_which_is_this_app() {
-        let html = render(&devices_content(&DevicesView::Devices(devices())));
+        let html = render(&devices_content(&DevicesView::Devices {
+            devices: devices(),
+            open: false,
+        }));
 
         assert!(html.contains("This app, Owner"), "{html}");
         assert!(
@@ -255,8 +284,24 @@ mod tests {
         let html = render(&devices_content(&DevicesView::Unsupported));
         assert!(!html.contains("Devices"), "{html}");
 
-        let html = render(&devices_content(&DevicesView::SignedOut));
+        let html = render(&devices_content(&DevicesView::SignedOut { open: false }));
         assert!(html.contains("Sign this app in"), "{html}");
+    }
+
+    #[test_log::test]
+    fn an_open_server_shows_a_hint() {
+        for open in [true, false] {
+            for view in [
+                DevicesView::SignedOut { open },
+                DevicesView::Devices {
+                    devices: devices(),
+                    open,
+                },
+            ] {
+                let html = render(&devices_content(&view));
+                assert_eq!(html.contains("Everyone on this server"), open, "{html}");
+            }
+        }
     }
 
     #[test_log::test]

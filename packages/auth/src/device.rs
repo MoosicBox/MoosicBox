@@ -383,7 +383,8 @@ impl DeviceAuth {
     /// the first time.
     ///
     /// With a `static_token`, the server always requires sign-in and also
-    /// takes that token.
+    /// takes that token. Without one, it requires sign-in if that was turned
+    /// on, or, if it was never chosen, unless the server is `built_in`.
     ///
     /// `built_in` says that the server is built into an app, so only programs
     /// on the same machine reach it. They may then do what elsewhere only
@@ -403,7 +404,8 @@ impl DeviceAuth {
         built_in: bool,
     ) -> Result<Self, DeviceAuthError> {
         let keys = load_signing_keys(&db).await?;
-        let require_sign_in = static_token.is_some() || load_require_sign_in(&db).await?;
+        let require_sign_in =
+            static_token.is_some() || load_require_sign_in(&db).await?.unwrap_or(!built_in);
         let active_devices = load_active_devices(&db).await?;
 
         Ok(Self {
@@ -1325,14 +1327,14 @@ async fn load_signing_keys(db: &ConfigDatabase) -> Result<SigningKeys, DeviceAut
     Ok(SigningKeys { current: id, keys })
 }
 
-async fn load_require_sign_in(db: &ConfigDatabase) -> Result<bool, DeviceAuthError> {
+/// Whether sign-in was chosen to be required, if either was chosen.
+async fn load_require_sign_in(db: &ConfigDatabase) -> Result<Option<bool>, DeviceAuthError> {
     Ok(db
         .select("auth_settings")
         .execute_first(&**db)
         .await?
         .map(|row| row.to_value::<bool>("require_sign_in"))
-        .transpose()?
-        .unwrap_or(false))
+        .transpose()?)
 }
 
 async fn load_active_devices(db: &ConfigDatabase) -> Result<BTreeSet<String>, DeviceAuthError> {
@@ -1875,6 +1877,7 @@ mod tests {
         let device = Principal::Device(tokens.device_id.clone());
         let shared = Principal::SharedToken(shared_token_id("shared"));
 
+        auth.set_require_sign_in(false).await.unwrap();
         for principal in [&device, &shared, &Principal::Anonymous] {
             assert!(auth.still_allows(principal), "{principal:?}");
         }
@@ -1955,6 +1958,7 @@ mod tests {
         let url = "http://192.168.1.5:8000/files/media?type=track&id=1&moosicboxProfile=my%20home";
         let sign = |url| auth.sign_media_url(url).unwrap();
         // Everybody can fetch it anyway
+        auth.set_require_sign_in(false).await.unwrap();
         assert_eq!(sign(url).as_deref(), Some(url));
 
         auth.set_require_sign_in(true).await.unwrap();
@@ -2168,5 +2172,57 @@ mod tests {
                 .is_some()
         );
         assert_eq!(auth.devices(None).await.unwrap().devices.len(), 1);
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn only_a_new_server_requires_sign_in_by_default() {
+        // Never ran before
+        let db = config_db().await;
+        let auth = DeviceAuth::init(db.clone(), None, false).await.unwrap();
+        assert!(auth.require_sign_in());
+
+        // Turning it off is remembered
+        auth.set_require_sign_in(false).await.unwrap();
+        let auth = DeviceAuth::init(db, None, false).await.unwrap();
+        assert!(!auth.require_sign_in());
+
+        // An app uses its own server without signing in
+        let auth = DeviceAuth::init(config_db().await, None, true)
+            .await
+            .unwrap();
+        assert!(!auth.require_sign_in());
+
+        for (chosen, required) in [(None, false), (Some(0), false), (Some(1), true)] {
+            let db = ConfigDatabase {
+                database: Arc::new(
+                    switchy::database_connection::init_sqlite_sqlx(None)
+                        .await
+                        .unwrap(),
+                ),
+            };
+            MigrationTestBuilder::new(get_sqlite_config_migrations().await.unwrap())
+                .with_table_name("__moosicbox_schema_migrations")
+                .with_data_before("2026-12-27-130000_keep_sign_in_setting", move |db| {
+                    Box::pin(async move {
+                        db.insert("identity")
+                            .value("id", "server")
+                            .execute(db)
+                            .await?;
+                        if let Some(chosen) = chosen {
+                            db.insert("auth_settings")
+                                .value("require_sign_in", chosen)
+                                .execute(db)
+                                .await?;
+                        }
+                        Ok(())
+                    })
+                })
+                .run(&*db)
+                .await
+                .unwrap();
+
+            let auth = DeviceAuth::init(db, None, false).await.unwrap();
+            assert_eq!(auth.require_sign_in(), required, "{chosen:?}");
+        }
     }
 }

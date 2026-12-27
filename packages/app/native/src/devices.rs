@@ -504,8 +504,14 @@ async fn fetch_devices(host: &str) -> Result<DevicesView, RouteError> {
     if status == StatusCode::NotFound {
         return Ok(DevicesView::Unsupported);
     }
+    // Only this device reaches the server built into the app
+    let built_in = STATE
+        .built_in_endpoint()
+        .is_some_and(|endpoint| server_key(&endpoint) == server_key(host));
     if status == StatusCode::Unauthorized {
-        return Ok(DevicesView::SignedOut);
+        return Ok(DevicesView::SignedOut {
+            open: !built_in && !requires_sign_in(host).await?,
+        });
     }
     if !status.is_success() {
         let message = format!("Error: {status} {}", response.text().await?);
@@ -513,7 +519,28 @@ async fn fetch_devices(host: &str) -> Result<DevicesView, RouteError> {
         return Err(RouteError::RouteFailed(message.into()));
     }
 
-    Ok(DevicesView::Devices(response.json::<Devices>().await?))
+    let devices = response.json::<Devices>().await?;
+    Ok(DevicesView::Devices {
+        open: !built_in && !devices.require_sign_in,
+        devices,
+    })
+}
+
+/// Whether the server at `host` turns this app away unless it's signed in. A
+/// server that doesn't say counts as one that does.
+async fn requires_sign_in(host: &str) -> Result<bool, RouteError> {
+    let response = CLIENT
+        .get(&format!("{host}/auth/settings"))
+        .for_server()
+        .send()
+        .await?;
+    if !response.status().is_success() {
+        return Ok(true);
+    }
+    Ok(response
+        .json::<moosicbox_auth_models::AuthSettings>()
+        .await?
+        .require_sign_in)
 }
 
 /// A toast saying what went wrong, starting with `what`, when `response`
@@ -586,8 +613,8 @@ pub async fn pending_devices_route(req: RouteRequest) -> Result<Content, RouteEr
     }
     let host = current_host().await?;
     let pending = match fetch_devices(&host).await? {
-        DevicesView::Devices(devices) => devices.pending,
-        DevicesView::Unsupported | DevicesView::SignedOut => vec![],
+        DevicesView::Devices { devices, .. } => devices.pending,
+        DevicesView::Unsupported | DevicesView::SignedOut { .. } => vec![],
     };
     Ok(Content::builder()
         .with_fragments(ui::pending_devices(&pending))
