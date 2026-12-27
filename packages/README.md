@@ -111,6 +111,7 @@ Selected package and example directories. This is a navigation aid, not a count 
 - **[moosicbox_tunnel](tunnel)** - Tunneling utilities and protocols
 - **[moosicbox_tunnel_sender](tunnel_sender)** - WebSocket-based tunneling client
 - **[moosicbox_tunnel_server](tunnel_server)** - WebSocket-based tunneling server
+- **[moosicbox_direct_connection](direct_connection)** - Encrypted direct connections between app and server (experimental)
 - **[moosicbox_upnp](upnp)** - UPnP player integration and controls
 - **[moosicbox_mdns](mdns)** - mDNS service discovery and scanning
 - **[switchy_tcp](switchy/tcp)** - Generic TCP networking abstraction

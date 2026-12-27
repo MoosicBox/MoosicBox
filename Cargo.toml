@@ -35,6 +35,7 @@ default-members = [
     "packages/config",
     "packages/dash",
     "packages/date_utils",
+    "packages/direct_connection",
     "packages/downloader",
     "packages/env_utils",
     "packages/fft",
@@ -274,6 +275,7 @@ members = [
     "packages/config",
     "packages/dash",
     "packages/date_utils",
+    "packages/direct_connection",
     "packages/downloader",
     "packages/env_utils",
     "packages/fft",
@@ -560,6 +562,7 @@ moosicbox_channel_utils            = { version = "0.6.0", default-features = fal
 moosicbox_config                   = { version = "0.6.0", default-features = false, path = "packages/config" }
 moosicbox_dash                     = { version = "0.6.0", default-features = false, path = "packages/dash" }
 moosicbox_date_utils               = { version = "0.6.0", default-features = false, path = "packages/date_utils" }
+moosicbox_direct_connection        = { version = "0.6.0", default-features = false, path = "packages/direct_connection" }
 moosicbox_downloader               = { version = "0.6.0", default-features = false, path = "packages/downloader" }
 moosicbox_env_utils                = { version = "0.6.0", default-features = false, path = "packages/env_utils" }
 moosicbox_fft                      = { version = "0.6.0", default-features = false, path = "packages/fft" }

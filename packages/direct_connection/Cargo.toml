@@ -1,0 +1,50 @@
+[package]
+authors     = { workspace = true }
+categories  = ["network-programming"]
+description = "MoosicBox direct connections between app and server"
+edition     = { workspace = true }
+keywords    = ["api", "encryption", "p2p", "tunnel"]
+license     = { workspace = true }
+name        = "moosicbox_direct_connection"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.6.0"
+
+[package.metadata]
+examples = false
+
+[dependencies]
+switchy_async   = { workspace = true, features = ["macros", "time"] }
+switchy_connect = { workspace = true, features = ["forward", "tcp"] }
+switchy_p2p     = { workspace = true }
+switchy_tcp     = { workspace = true, features = ["tokio"] }
+
+async-trait = { workspace = true }
+log         = { workspace = true }
+thiserror   = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+switchy_async   = { workspace = true, features = ["io", "simulator"] }
+switchy_network = { workspace = true }
+switchy_p2p     = { workspace = true, features = ["simulator"] }
+switchy_tcp     = { workspace = true, features = ["simulator"] }
+
+pretty_assertions = { workspace = true }
+
+[features]
+default = []
+
+fail-on-warnings = [
+    "switchy_async/fail-on-warnings",
+    "switchy_connect/fail-on-warnings",
+    "switchy_p2p/fail-on-warnings",
+    "switchy_tcp/fail-on-warnings",
+]
+
+# Runs on the simulated network and clock
+simulator = [
+    "switchy_async/simulator",
+    "switchy_connect/simulator",
+    "switchy_p2p/simulator",
+    "switchy_tcp/simulator",
+]
