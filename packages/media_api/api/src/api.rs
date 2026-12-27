@@ -14,13 +14,14 @@ use actix_web::{
     route,
     web::{self, Json},
 };
+use moosicbox_auth_models::DeviceRights;
 use moosicbox_media_api::{MediaApis, MediaSource};
 use moosicbox_music_api::models::search::api::ApiSearchResultsResponse;
 use moosicbox_music_models::ApiSource;
 use moosicbox_paging::Page;
 use serde::Deserialize;
 
-use crate::models::{ApiMediaApi, AuthValues, convert_to_api_media_api};
+use crate::models::{AccountDetails, ApiMediaApi, AuthValues, convert_to_api_media_api};
 
 /// Binds the media API endpoints to an Actix-Web scope (usually
 /// `/media-api`).
@@ -79,6 +80,17 @@ async fn listed(source: &MediaSource) -> Result<Json<ApiMediaApi>> {
     ))
 }
 
+/// `source` for those who can't manage it: without whose account it uses, and
+/// how it's set up.
+fn without_account(source: ApiMediaApi) -> ApiMediaApi {
+    ApiMediaApi {
+        account: None,
+        account_details: AccountDetails::default(),
+        settings: vec![],
+        ..source
+    }
+}
+
 /// Query parameters for listing the media sources.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -110,7 +122,8 @@ pub struct GetMediaApis {
     )
 )]
 #[route("", method = "GET")]
-/// Lists the profile's media sources, music and video, with their state.
+/// Lists the profile's media sources, music and video, with their state. A
+/// device without full rights doesn't get their accounts and settings.
 ///
 /// # Errors
 ///
@@ -123,7 +136,9 @@ pub struct GetMediaApis {
 pub async fn media_apis_endpoint(
     query: web::Query<GetMediaApis>,
     media_apis: MediaApis,
+    rights: Option<web::ReqData<DeviceRights>>,
 ) -> Result<Json<Page<ApiMediaApi>>> {
+    let is_full = rights.is_none_or(|rights| *rights == DeviceRights::Full);
     let offset = query.offset.unwrap_or(0);
     let limit = query.limit.unwrap_or(30);
     let sources = media_apis.media_sources();
@@ -139,6 +154,11 @@ pub async fn media_apis_endpoint(
     .into_iter()
     .collect::<Result<Vec<_>, _>>()
     .map_err(ErrorInternalServerError)?;
+    let listed = if is_full {
+        listed
+    } else {
+        listed.into_iter().map(without_account).collect()
+    };
 
     Ok(Json(Page::WithTotal {
         items: listed,

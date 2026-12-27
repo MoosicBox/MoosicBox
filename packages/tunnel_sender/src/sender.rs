@@ -23,6 +23,7 @@ use base64::{Engine as _, engine::general_purpose};
 use bytes::Bytes;
 use futures_util::{FutureExt as _, Sink, Stream, StreamExt, future::ready};
 use moosicbox_auth::AuthError;
+use moosicbox_auth_models::DeviceRights;
 use moosicbox_channel_utils::{
     MoosicBoxSender as _,
     futures_channel::{PrioritizedReceiver, PrioritizedSender},
@@ -510,6 +511,20 @@ pub struct TunnelResponseWs {
     pub to_connection_ids: Option<Vec<u64>>,
 }
 
+/// What the clients that come through the tunnel may do. They all share the
+/// access token of its [`TunnelTarget`], and so its rights.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ClientRights {
+    /// The rights the token has itself.
+    pub own: DeviceRights,
+    /// What it may do in effect, which is everything while the server doesn't
+    /// require sign-in.
+    pub effective: DeviceRights,
+}
+
+/// Looks up the current rights of an access token.
+type RightsOf = Arc<dyn Fn(&str) -> ClientRights + Send + Sync>;
+
 /// Main tunnel sender that manages websocket connections and request forwarding.
 ///
 /// Handles communication between local services and remote tunnel servers,
@@ -526,6 +541,7 @@ pub struct TunnelSender {
     state: Arc<TunnelState>,
     priority_policy: PriorityPolicy,
     pub(crate) timing: TunnelTiming,
+    rights_of: RightsOf,
     /// Passes requests on to this machine's server.
     http_client: Arc<switchy_http::Client>,
 }
@@ -850,6 +866,7 @@ impl TunnelSender {
                 state,
                 priority_policy: PriorityPolicy::default(),
                 timing: TunnelTiming::default(),
+                rights_of: Arc::new(|_| ClientRights::default()),
                 http_client: Arc::new(switchy_http::Client::new()),
             },
             handle,
@@ -869,6 +886,29 @@ impl TunnelSender {
     pub const fn with_timing(mut self, timing: TunnelTiming) -> Self {
         self.timing = timing;
         self
+    }
+
+    /// Has `rights_of` say what the clients with an access token may do. It's
+    /// asked for each request, so that a change counts at once. Without it,
+    /// they have full rights.
+    #[must_use]
+    pub fn with_rights(
+        mut self,
+        rights_of: impl Fn(&str) -> ClientRights + Send + Sync + 'static,
+    ) -> Self {
+        self.rights_of = Arc::new(rights_of);
+        self
+    }
+
+    /// What the clients may do right now.
+    fn client_rights(&self) -> ClientRights {
+        self.state
+            .target
+            .borrow()
+            .as_ref()
+            .map_or_else(ClientRights::default, |target| {
+                (self.rights_of)(&target.access_token)
+            })
     }
 
     /// Sets a custom cancellation token for the tunnel sender.
@@ -1643,8 +1683,11 @@ impl TunnelSender {
         builder = builder.header("user-agent", "MOOSICBOX_TUNNEL");
         // The tunnel server already checked who the request is from, and
         // this only goes to this server's own address
-        if let Some(secret) = moosicbox_auth::internal_auth_secret() {
-            builder = builder.header(moosicbox_auth::INTERNAL_AUTH_HEADER, secret);
+        for (name, value) in moosicbox_auth::internal_headers(self.client_rights().own)
+            .into_iter()
+            .flatten()
+        {
+            builder = builder.header(name, value);
         }
 
         if let Some(body) = request.body {
@@ -2053,6 +2096,7 @@ impl TunnelSender {
             connection_id: conn_id.to_string(),
             profile: profile.clone(),
             player_actions: self.player_actions.read().unwrap().clone(),
+            rights: self.client_rights().effective,
         };
         let packet_id = 1_u32;
         log::debug!(
@@ -2766,6 +2810,87 @@ mod tests {
 
         request.query_string = Some("a=1&a=%26&b".to_string());
         assert_eq!(query_string(&request).unwrap(), "a=1&a=%26&b");
+    }
+
+    /// Collects what clients are sent.
+    #[derive(Debug, Clone, Default)]
+    struct Told(Arc<std::sync::Mutex<Vec<(String, Value)>>>);
+
+    #[async_trait]
+    impl WebsocketSender for Told {
+        async fn send(&self, connection_id: &str, data: &str) -> Result<(), WebsocketSendError> {
+            let message = serde_json::from_str(data).unwrap();
+            self.0
+                .lock()
+                .unwrap()
+                .push((connection_id.to_string(), message));
+            Ok(())
+        }
+
+        async fn send_all(&self, _: &str) -> Result<(), WebsocketSendError> {
+            Ok(())
+        }
+
+        async fn send_all_except(&self, _: &str, _: &str) -> Result<(), WebsocketSendError> {
+            Ok(())
+        }
+
+        async fn ping(&self) -> Result<(), WebsocketSendError> {
+            Ok(())
+        }
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn clients_have_the_current_rights_of_the_tunnels_token() {
+        let rights = Arc::new(RwLock::new(ClientRights::default()));
+        let (sender, _handle) =
+            TunnelSender::with_target(Some(target("wss://one.example.com/ws")), config_db().await);
+        let sender = sender.with_rights({
+            let rights = rights.clone();
+            move |token| {
+                assert_eq!(token, "token");
+                *rights.read().unwrap()
+            }
+        });
+        let refused = async |rights_now| {
+            *rights.write().unwrap() = rights_now;
+            let seek = serde_json::json!({
+                "type": "SET_SEEK",
+                "payload": {
+                    "sessionId": 1,
+                    "profile": "none",
+                    "playbackTarget": {"type": "AUDIO_ZONE", "audioZoneId": 1},
+                    "seek": 1,
+                },
+            });
+            let told = Told::default();
+            // What it does with it otherwise doesn't matter here
+            let _ = sender.ws_request(5, 1, seek, None, told.clone()).await;
+            told.0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(to, message)| to == "5" && message["type"] == "REFUSED")
+        };
+
+        let limited = DeviceRights::ListenOnly;
+        let full = DeviceRights::Full;
+        assert!(!refused(ClientRights::default()).await);
+        assert!(
+            refused(ClientRights {
+                own: limited,
+                effective: limited
+            })
+            .await
+        );
+        // Without sign-in, anyone may do it
+        assert!(
+            !refused(ClientRights {
+                own: limited,
+                effective: full
+            })
+            .await
+        );
     }
 
     #[test_log::test(tokio::test)]

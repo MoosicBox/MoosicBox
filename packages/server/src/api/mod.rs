@@ -10,6 +10,7 @@ use actix_web::{
     web::{self, Json},
 };
 use log::info;
+use moosicbox_auth_models::DeviceRights;
 use moosicbox_profiles::api::ProfileName;
 use serde_json::{Value, json};
 
@@ -62,7 +63,7 @@ pub async fn websocket(
     profile_name: ProfileName,
 ) -> Result<HttpResponse, actix_web::Error> {
     let profile = profile_name.into();
-    let is_allowed = stays_allowed(&req);
+    let (rights, is_allowed) = opened_with(&req);
     let (response, session, msg_stream) = handler::upgrade(&req, stream)?;
 
     // spawn websocket handler (and don't await it) so that the response is returned immediately
@@ -76,6 +77,7 @@ pub async fn websocket(
                 .expect("No WsServerHandle available")
                 .clone(),
             profile,
+            rights,
             session,
             msg_stream,
             is_allowed,
@@ -85,24 +87,26 @@ pub async fn websocket(
     Ok(response)
 }
 
-/// Tells whether who sent `req` may still use the server, for as long as what it opened
-/// lives.
+/// The rights of who sent `req`, and what tells whether they may still use the server with
+/// these, for as long as what it opened lives.
 #[cfg(feature = "auth-api")]
-fn stays_allowed(req: &actix_web::HttpRequest) -> impl Fn() -> bool + 'static {
+fn opened_with(req: &actix_web::HttpRequest) -> (DeviceRights, impl Fn() -> bool + 'static) {
     use actix_web::HttpMessage as _;
-    use moosicbox_auth::{DeviceAuth, Principal};
+    use moosicbox_auth::{DeviceAuth, Grant};
 
     let auth = req.app_data::<web::Data<DeviceAuth>>().cloned();
-    let principal = req.extensions().get::<Principal>().cloned();
-    move || match (&auth, &principal) {
-        (Some(auth), Some(principal)) => auth.still_allows(principal),
+    let grant = req.extensions().get::<Grant>().cloned();
+    let rights = grant.as_ref().map_or_default(|x| x.rights);
+    let is_allowed = move || match (&auth, &grant) {
+        (Some(auth), Some(grant)) => auth.still_allows(grant),
         _ => true,
-    }
+    };
+    (rights, is_allowed)
 }
 
 #[cfg(not(feature = "auth-api"))]
-fn stays_allowed(_: &actix_web::HttpRequest) -> impl Fn() -> bool + 'static {
-    || true
+fn opened_with(_: &actix_web::HttpRequest) -> (DeviceRights, impl Fn() -> bool + 'static) {
+    (DeviceRights::Full, || true)
 }
 
 /// The `MoosicBox` icon, the same one the app and the marketing site use.

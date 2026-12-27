@@ -15,6 +15,7 @@ examples = false
 
 [dependencies]
 moosicbox_api_auth     = { workspace = true }
+moosicbox_auth_models  = { workspace = true, optional = true }
 moosicbox_media_api    = { workspace = true }
 moosicbox_music_api    = { workspace = true }
 moosicbox_music_models = { workspace = true }
@@ -43,6 +44,7 @@ default = ["all-auth", "api", "openapi"]
 
 fail-on-warnings = [
     "moosicbox_api_auth/fail-on-warnings",
+    "moosicbox_auth_models?/fail-on-warnings",
     "moosicbox_media_api/fail-on-warnings",
     "moosicbox_music_api/fail-on-warnings",
     "moosicbox_music_models/fail-on-warnings",
@@ -60,6 +62,7 @@ openapi = [
 api = [
     "dep:actix-web",
     "dep:futures",
+    "dep:moosicbox_auth_models",
     "moosicbox_media_api/api",
     "moosicbox_music_api/api",
     "moosicbox_music_models/api",

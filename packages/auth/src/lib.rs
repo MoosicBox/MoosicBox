@@ -10,7 +10,8 @@
 //!   (RFC 8628), short-lived PASETO access tokens, rotating refresh tokens
 //!   with reuse detection, and signing devices out
 //! * [`DeviceAuthMiddleware`], which checks every request's credentials and
-//!   turns away unsigned requests on a server that requires sign-in
+//!   turns away unsigned requests on a server that requires sign-in, and
+//!   those that a device doesn't have the rights for
 //! * Client ID and access token generation and storage
 //! * Magic token creation and exchange for temporary authentication
 //! * Actix-web request guards for authorization
@@ -61,6 +62,7 @@ use std::{sync::LazyLock, time::Duration};
 
 use actix_web::{FromRequest, HttpRequest, dev::Payload, error::ErrorUnauthorized, http};
 use futures::future::{Ready, err, ok};
+use moosicbox_auth_models::DeviceRights;
 use moosicbox_json_utils::{ParseError, database::DatabaseFetchError, serde_json::ToValue};
 use serde_json::Value;
 use subtle::ConstantTimeEq as _;
@@ -72,13 +74,25 @@ use crate::db::{create_client_access_token, get_client_access_token};
 
 pub use db::adopt_client_access_tokens;
 
-pub use device::{DeviceAuth, DeviceAuthError, PairingError, PairingOrigin, Principal, TokenError};
+pub use device::{
+    DeviceAuth, DeviceAuthError, DeviceChangeError, Grant, PairingError, PairingOrigin, Principal,
+    TokenError,
+};
 pub use middleware::{DeviceAuthMiddleware, SignedIn, SignedInOrBuiltIn};
 
 /// The header a server's own requests to itself carry, such as its tunnel
-/// passing on requests the tunnel server already checked, with
-/// [`internal_auth_secret`] as the value.
+/// passing on requests the tunnel server already checked.
+///
+/// Its value is [`internal_auth_secret`]. Without [`INTERNAL_RIGHTS_HEADER`]
+/// they may only do what listen-only devices may: [`internal_headers`] makes
+/// both.
 pub const INTERNAL_AUTH_HEADER: &str = "moosicbox-internal-auth";
+
+/// The header a server's own requests to itself say with what they may do.
+///
+/// Its value is the name of the [`DeviceRights`]: the server's tunnel says what the client that it
+/// passes a request on for may. It only counts beside [`INTERNAL_AUTH_HEADER`].
+pub const INTERNAL_RIGHTS_HEADER: &str = "moosicbox-internal-rights";
 
 /// 256 random bits made when the server starts, which never leave its
 /// process. `None` where the operating system's random number source isn't
@@ -96,6 +110,18 @@ static INTERNAL_AUTH_SECRET: LazyLock<Option<String>> = LazyLock::new(|| {
 #[must_use]
 pub fn internal_auth_secret() -> Option<&'static str> {
     INTERNAL_AUTH_SECRET.as_deref()
+}
+
+/// The headers for the server's requests to itself that may do what `rights`
+/// say. Never send them anywhere else.
+///
+/// `None` where there is no [`internal_auth_secret`].
+#[must_use]
+pub fn internal_headers(rights: DeviceRights) -> Option<[(&'static str, &'static str); 2]> {
+    Some([
+        (INTERNAL_AUTH_HEADER, internal_auth_secret()?),
+        (INTERNAL_RIGHTS_HEADER, rights.as_str()),
+    ])
 }
 
 /// Whether `value` is this process's [`internal_auth_secret`], compared in

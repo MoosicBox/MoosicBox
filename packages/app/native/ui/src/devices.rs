@@ -198,6 +198,7 @@ fn date_text(seconds: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use moosicbox_auth_models::DeviceRights;
 
     use super::*;
 
@@ -216,6 +217,7 @@ mod tests {
                     last_used: 1_700_000_000,
                     current: true,
                     shared: false,
+                    rights: DeviceRights::Full,
                 },
                 Device {
                     id: "phone".to_string(),
@@ -225,6 +227,7 @@ mod tests {
                     last_used: 1_700_000_000,
                     current: false,
                     shared: false,
+                    rights: DeviceRights::Player,
                 },
                 Device {
                     id: "shared-1".to_string(),
@@ -234,6 +237,7 @@ mod tests {
                     last_used: 1_700_000_000,
                     current: false,
                     shared: true,
+                    rights: DeviceRights::Full,
                 },
             ],
             pending: vec![PendingDevice {

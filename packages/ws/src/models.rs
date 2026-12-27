@@ -13,16 +13,17 @@
 //! indicating the message type.
 
 use moosicbox_audio_zone::models::{ApiAudioZoneWithSession, CreateAudioZone};
+use moosicbox_auth_models::DeviceRights;
 use moosicbox_session::models::{
     ApiConnection, ApiPlaybackTarget, ApiSession, ApiUpdateSession, CreateSession, DeleteSession,
     RegisterConnection, RegisterPlayer, UpdateSession,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use strum_macros::AsRefStr;
+use strum_macros::{AsRefStr, VariantNames};
 
 /// Payload types for incoming websocket messages.
-#[derive(Debug, Serialize, Deserialize, Clone, AsRefStr)]
+#[derive(Debug, Serialize, Deserialize, Clone, AsRefStr, VariantNames)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[serde(tag = "type")]
 pub enum InboundPayload {
@@ -46,6 +47,26 @@ pub enum InboundPayload {
     CreateAudioZone(CreateAudioZonePayload),
     /// Request to set seek position.
     SetSeek(SetSeekPayload),
+}
+
+impl InboundPayload {
+    /// The rights that a device needs to send this.
+    #[must_use]
+    pub const fn required_rights(&self) -> DeviceRights {
+        match self {
+            Self::Ping(_) | Self::GetConnectionId(_) | Self::GetSessions(_) => {
+                DeviceRights::ListenOnly
+            }
+            // A device registers its outputs to be played on
+            Self::CreateSession(_)
+            | Self::UpdateSession(_)
+            | Self::DeleteSession(_)
+            | Self::RegisterConnection(_)
+            | Self::RegisterPlayers(_)
+            | Self::SetSeek(_) => DeviceRights::Player,
+            Self::CreateAudioZone(_) => DeviceRights::Full,
+        }
+    }
 }
 
 impl std::fmt::Display for InboundPayload {
@@ -79,6 +100,8 @@ pub enum OutboundPayload {
     Connections(ConnectionsPayload),
     /// Seek position update.
     SetSeek(SetSeekPayload),
+    /// A message of this client was refused.
+    Refused(RefusedPayload),
 }
 
 impl std::fmt::Display for OutboundPayload {
@@ -222,6 +245,29 @@ pub struct PlaybackError {
     /// The profile of the session.
     pub profile: String,
     /// What went wrong, for the user to read.
+    pub message: String,
+}
+
+/// Payload for a message that was refused.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct RefusedPayload {
+    /// What was refused, and why.
+    pub payload: Refused,
+}
+
+/// A message that the client's device doesn't have the rights for. It did
+/// nothing.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Refused {
+    /// The `type` of the message.
+    pub message_type: String,
+    /// What the device may do.
+    pub rights: DeviceRights,
+    /// What it would need.
+    pub required_rights: DeviceRights,
+    /// Why it was refused, for the user to read.
     pub message: String,
 }
 

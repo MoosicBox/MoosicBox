@@ -23,7 +23,7 @@ use moosicbox_auth::{
 use moosicbox_middleware::tunnel_info::TunnelInfo;
 use moosicbox_tunnel_sender::{
     priority::PriorityPolicy,
-    sender::{TunnelSender, TunnelSenderHandle, TunnelTarget},
+    sender::{ClientRights, TunnelSender, TunnelSenderHandle, TunnelTarget},
     settings::{TunnelSettings, get_tunnel_settings, set_tunnel_settings},
 };
 use serde::{Deserialize, Serialize};
@@ -156,6 +156,9 @@ async fn tunnel_target(
 /// with yet, is tried again every 30 seconds until it works or another one
 /// is set.
 ///
+/// `rights_of` tells what the clients may do that come through the tunnel
+/// with an access token.
+///
 /// Returns the [`TunnelControl`] the tunnel endpoints use, and the task that
 /// handles the requests that come through the tunnel.
 #[cfg_attr(feature = "profiling", profiling::function)]
@@ -163,6 +166,7 @@ async fn tunnel_target(
 pub async fn setup_tunnel(
     config_db: ConfigDatabase,
     service_port: u16,
+    rights_of: impl Fn(&str) -> ClientRights + Send + Sync + 'static,
 ) -> (TunnelControl, JoinHandle<()>) {
     let settings = get_tunnel_settings(&config_db)
         .await
@@ -196,6 +200,7 @@ pub async fn setup_tunnel(
     let tunnel = tunnel
         .with_cancellation_token(cancellation_token())
         .with_enabled(enabled)
+        .with_rights(rights_of)
         .with_priority_policy(priority_policy_from_env());
 
     let control = TunnelControl {
@@ -700,7 +705,7 @@ mod tests {
         .await
         .unwrap();
 
-        let (control, task) = setup_tunnel(config_db, 8001).await;
+        let (control, task) = setup_tunnel(config_db, 8001, |_| ClientRights::default()).await;
         task.abort();
 
         assert_eq!(

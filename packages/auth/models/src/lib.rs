@@ -11,7 +11,8 @@
 //! replaced every time it's used ([`TokenResponse`]).
 //!
 //! The device management types ([`Devices`], [`Device`], [`PendingDevice`])
-//! are what the server's `/auth/devices` endpoints answer with.
+//! are what the server's `/auth/devices` endpoints answer with. What each
+//! device may do is its [`DeviceRights`].
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
@@ -38,6 +39,72 @@ pub const DEVICES_PATH: &str = "/auth/devices";
 /// Where a signed-in device gets addresses of media that others can fetch
 /// without signing in, relative to the server's API URL.
 pub const MEDIA_URLS_PATH: &str = "/auth/media-urls";
+
+/// Where a device asks what it may do, relative to the server's API URL.
+pub const RIGHTS_PATH: &str = "/auth/rights";
+
+/// What a device may do on the server. Each level may do all that the ones
+/// before it may.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum DeviceRights {
+    /// See and hear what plays, the queue, the zones and the library, and
+    /// change nothing.
+    ListenOnly,
+    /// Also control playback, queues and playlists.
+    Player,
+    /// Everything, such as settings, sources and other devices. What a server
+    /// from before there were levels lets every device do.
+    #[default]
+    Full,
+}
+
+impl DeviceRights {
+    /// Every level, from the least to the most.
+    pub const ALL: [Self; 3] = [Self::ListenOnly, Self::Player, Self::Full];
+
+    /// The level's name, as it's stored and sent.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ListenOnly => "LISTEN_ONLY",
+            Self::Player => "PLAYER",
+            Self::Full => "FULL",
+        }
+    }
+
+    /// The level called `name`, if there is one.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|rights| rights.as_str() == name)
+    }
+
+    /// Why a device with these rights can't do what needs more, for people.
+    #[must_use]
+    pub const fn refusal(self) -> &'static str {
+        match self {
+            Self::ListenOnly => {
+                "This device may only listen. A device with full rights can change that in its settings, under Devices"
+            }
+            Self::Player => {
+                "This device may only control playback and playlists. A device with full rights can change that in its settings, under Devices"
+            }
+            Self::Full => "This device isn't allowed to do that",
+        }
+    }
+}
+
+/// What the device asking may do, from [`RIGHTS_PATH`], and what to change a
+/// device's rights to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct Rights {
+    /// The level.
+    pub rights: DeviceRights,
+}
 
 /// Addresses of media on the server, to and from [`MEDIA_URLS_PATH`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,6 +254,9 @@ pub struct Device {
     /// everywhere. When it was last used isn't known.
     #[serde(default)]
     pub shared: bool,
+    /// What it may do.
+    #[serde(default)]
+    pub rights: DeviceRights,
 }
 
 /// A device waiting to be approved.
@@ -244,6 +314,26 @@ mod tests {
         let parsed: TokenErrorResponse =
             serde_json::from_str(r#"{"error":"slow_down","error_description":"wait"}"#).unwrap();
         assert_eq!(parsed.error, TokenErrorCode::SlowDown);
+    }
+
+    #[test]
+    fn rights_are_named_and_ordered() {
+        assert!(DeviceRights::ListenOnly < DeviceRights::Player);
+        assert!(DeviceRights::Player < DeviceRights::Full);
+        for rights in DeviceRights::ALL {
+            assert_eq!(serde_json::to_value(rights).unwrap(), rights.as_str());
+            assert_eq!(DeviceRights::from_name(rights.as_str()), Some(rights));
+        }
+        assert_eq!(DeviceRights::from_name("full"), None);
+    }
+
+    #[test]
+    fn devices_of_an_older_server_have_full_rights() {
+        let device: Device = serde_json::from_str(
+            r#"{"id":"a","name":"A","owner":false,"created":1,"lastUsed":1,"current":true}"#,
+        )
+        .unwrap();
+        assert_eq!(device.rights, DeviceRights::Full);
     }
 
     #[test]

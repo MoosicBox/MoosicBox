@@ -16,6 +16,7 @@ use moosicbox_audio_pipeline::{
     nodes::{ClockedSink, DeviceCapture},
 };
 use moosicbox_audio_zone::models::{CreateAudioZone, UpdateAudioZone};
+use moosicbox_auth_models::DeviceRights;
 use moosicbox_media_models::{ApiMediaItem, MediaQualityRequest};
 use moosicbox_music_models::api::ApiTrack;
 use moosicbox_player::local::OutputDevices;
@@ -257,7 +258,9 @@ impl Rig {
             .replace(events.handle());
         drop(events.start());
         let (tx, messages) = mpsc::unbounded();
-        let client = server.connect(profile.clone(), tx).await;
+        let client = server
+            .connect(profile.clone(), DeviceRights::Full, tx)
+            .await;
 
         Self {
             profile,

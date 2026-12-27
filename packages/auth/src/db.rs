@@ -5,12 +5,13 @@
 //! retrieve authentication credentials.
 
 use chrono::NaiveDateTime;
+use moosicbox_auth_models::DeviceRights;
 use moosicbox_json_utils::{
     ParseError, ToValueType,
     database::{DatabaseFetchError, ToValue as _},
 };
 use switchy_database::{
-    DatabaseValue, boxed,
+    DatabaseValue, Row, boxed,
     config::ConfigDatabase,
     query::{FilterableQuery, SortDirection, where_eq, where_gt},
 };
@@ -60,6 +61,22 @@ pub struct ClientAccessToken {
     /// The tunnel server it's for, unless it's from before that was kept.
     pub host: Option<String>,
     pub created: NaiveDateTime,
+    /// What whoever has it may do.
+    pub rights: DeviceRights,
+}
+
+/// The `rights` of `row`. A level that this version doesn't know counts as the
+/// least.
+///
+/// # Errors
+///
+/// * If the row has no `rights`
+pub fn rights(row: &Row) -> Result<DeviceRights, ParseError> {
+    let name: String = row.to_value("rights")?;
+    Ok(DeviceRights::from_name(&name).unwrap_or_else(|| {
+        log::warn!("Unknown rights '{name}'");
+        DeviceRights::ListenOnly
+    }))
 }
 
 /// Retrieves every valid (non-expired) client access token.
@@ -85,9 +102,29 @@ pub async fn get_client_access_tokens(
                 token: row.to_value("token")?,
                 host: row.to_value("host")?,
                 created: row.to_value("created")?,
+                rights: rights(row)?,
             })
         })
         .collect::<Result<_, ParseError>>()?)
+}
+
+/// Changes what whoever has a client access token may do.
+///
+/// # Errors
+///
+/// * Database update operation fails
+pub async fn set_client_access_token_rights(
+    db: &ConfigDatabase,
+    token: &str,
+    rights: DeviceRights,
+) -> Result<(), DatabaseFetchError> {
+    db.update("client_access_tokens")
+        .where_eq("token", token)
+        .value("rights", rights.as_str())
+        .execute(&**db)
+        .await?;
+
+    Ok(())
 }
 
 /// Deletes a client access token.
@@ -176,6 +213,18 @@ pub async fn take_magic_token(
         .await?;
 
     Ok(!taken.is_empty())
+}
+
+/// Deletes every magic token, so none signs a device in anymore.
+///
+/// # Errors
+///
+/// * Database delete operation fails
+#[cfg(feature = "api")]
+pub async fn delete_magic_tokens(db: &ConfigDatabase) -> Result<(), DatabaseFetchError> {
+    db.delete("magic_tokens").execute(&**db).await?;
+
+    Ok(())
 }
 
 /// Saves a magic token to the database.

@@ -11,12 +11,13 @@ use std::{
     },
 };
 
-use actix_web::{App, http::StatusCode, test};
+use actix_web::{App, HttpMessage as _, dev::Service as _, http::StatusCode, test};
 use moosicbox_api_auth::{
-    ApiAuth,
+    Account, ApiAuth,
     secret::{SecretAuth, SecretField},
     username_password::UsernamePasswordAuth,
 };
+use moosicbox_auth_models::DeviceRights;
 use moosicbox_media_api::{
     MediaApis,
     test_utils::{FakeMusicApi, FakeVideoApi},
@@ -93,6 +94,14 @@ fn password_auth() -> ApiAuth {
                 .build()
                 .unwrap(),
         )
+        .with_logged_in(true)
+        .with_account(|| async {
+            Ok(Account {
+                name: Some("me@example.com".to_string()),
+                subscription: Some("Studio".to_string()),
+                ..Account::default()
+            })
+        })
         .build()
 }
 
@@ -174,6 +183,40 @@ fn post_form(uri: &str, body: String) -> test::TestRequest {
         .uri(uri)
         .insert_header(("content-type", "application/x-www-form-urlencoded"))
         .set_payload(body)
+}
+
+#[actix_web::test]
+async fn only_full_rights_show_accounts_and_settings() {
+    let fixture = register("media-api-api-rights", false);
+
+    for rights in DeviceRights::ALL.map(Some).into_iter().chain([None]) {
+        let app = test::init_service(
+            App::new()
+                .service(moosicbox_media_api_api::api::bind_services(
+                    actix_web::web::scope("/media-api"),
+                ))
+                .wrap_fn(move |request, service| {
+                    if let Some(rights) = rights {
+                        request.extensions_mut().insert(rights);
+                    }
+                    service.call(request)
+                }),
+        )
+        .await;
+        let request = test::TestRequest::get()
+            .uri("/media-api")
+            .insert_header(("moosicbox-profile", fixture.profile.as_str()));
+        let body: Value = test::call_and_read_body_json(&app, request.to_request()).await;
+
+        let items = body["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        // Without device sign-in, there are no rights
+        let is_full = rights.is_none_or(|rights| rights == DeviceRights::Full);
+        let shows = |text| body.to_string().contains(text);
+        for text in ["me@example.com", "Studio", "pacing"] {
+            assert_eq!(shows(text), is_full, "{text} with {rights:?}: {body}");
+        }
+    }
 }
 
 #[actix_web::test]

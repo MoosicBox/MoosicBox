@@ -7,14 +7,28 @@
 //!   `authorization` query parameter for requests that can't set headers,
 //!   such as images and `WebSocket`s. The token can be a device's access token,
 //!   the server's static token, or its access token for the tunnel.
-//! * The [`crate::INTERNAL_AUTH_HEADER`] header, for the server's requests to
+//! * The headers of [`crate::internal_headers`], for the server's requests to
 //!   itself.
 //!
 //! A `GET` or `HEAD` request for a signed media address
 //! ([`DeviceAuth::sign_media_url`]) is let through without signing in.
 //!
 //! The answer is a [`Principal`] in the request's extensions, which handlers
-//! read with [`SignedIn`] (signed in only) or [`Principal`] itself.
+//! read with [`SignedIn`] (signed in only) or [`Principal`] itself, and a
+//! [`Grant`] beside it. The [`DeviceRights`] are there by themselves too, for
+//! handlers that show less to some.
+//!
+//! # Rights
+//!
+//! What a request needs [`DeviceRights`] for is up to
+//! [`DeviceAuthMiddleware::with_rights`], in this one place for every route. A
+//! route that it doesn't know needs full rights. A request with fewer is
+//! turned away with a 403 that says why. While the server doesn't require
+//! sign-in, everyone may do everything but what needs a signed-in device, so
+//! only [`SignedIn`] and [`SignedInOrBuiltIn`] turn such a request away.
+//!
+//! A `WebSocket` ends within [`CHECK_EVERY`] of its [`Grant`] not holding
+//! anymore ([`DeviceAuth::still_allows`]).
 //!
 //! Credentials only ever travel in headers or the URL, never in cookies, so
 //! a page on another site can't make a browser send them: there's no
@@ -25,18 +39,27 @@ use std::{
     future::{Ready, ready},
     rc::Rc,
     sync::Arc,
+    time::Duration,
 };
 
 use actix_web::{
     FromRequest, HttpMessage as _, HttpRequest, HttpResponse,
     dev::{Payload, Service, ServiceRequest, ServiceResponse, Transform, forward_ready},
-    error::{ErrorInternalServerError, InternalError},
+    error::{ErrorForbidden, ErrorInternalServerError, InternalError},
     http::{self, Method},
     web::Data,
 };
-use futures::future::LocalBoxFuture;
+use futures::{StreamExt as _, future::LocalBoxFuture};
+use moosicbox_auth_models::{DEVICES_PATH, DeviceRights};
 
-use crate::device::{DeviceAuth, Principal};
+use crate::device::{DeviceAuth, Grant, Principal};
+
+/// How often an open `WebSocket` is checked.
+pub const CHECK_EVERY: Duration = Duration::from_secs(1);
+
+/// The rights that a request with a method needs for a route, which is named
+/// by its pattern, such as `/auth/devices/{id}`.
+pub type RequiredRights = fn(&Method, &str) -> DeviceRights;
 
 /// Middleware factory for device sign-in. See the [module docs](self).
 ///
@@ -50,6 +73,7 @@ pub struct DeviceAuthMiddleware {
     auth: DeviceAuth,
     public: Arc<BTreeSet<(Option<String>, String)>>,
     public_prefixes: Arc<BTreeSet<String>>,
+    required_rights: RequiredRights,
 }
 
 impl DeviceAuthMiddleware {
@@ -70,7 +94,16 @@ impl DeviceAuthMiddleware {
             auth,
             public: Arc::new(public),
             public_prefixes: Arc::default(),
+            required_rights: |_, _| DeviceRights::Full,
         }
+    }
+
+    /// Has `required_rights` say what each route needs. Without it, all of them
+    /// need full rights.
+    #[must_use]
+    pub fn with_rights(mut self, required_rights: RequiredRights) -> Self {
+        self.required_rights = required_rights;
+        self
     }
 
     /// Lets requests to `path` through without sign-in: requests with
@@ -101,7 +134,30 @@ impl DeviceAuthMiddleware {
                     .iter()
                     .any(|prefix| path.starts_with(prefix)))
     }
+
+    /// The rights that `principal` needs for `req`.
+    fn required_rights(&self, req: &ServiceRequest, principal: &Principal) -> DeviceRights {
+        let Some(route) = req.match_pattern() else {
+            return DeviceRights::Full;
+        };
+        // Every device may sign itself out
+        if let Principal::Device(id) = principal
+            && req.method() == Method::DELETE
+            && req
+                .path()
+                .strip_prefix(DEVICES_PATH)
+                .and_then(|path| path.strip_prefix('/'))
+                == Some(id)
+        {
+            return DeviceRights::ListenOnly;
+        }
+        (self.required_rights)(req.method(), &route)
+    }
 }
+
+/// Marks a request that has fewer rights than it needs, which was only let
+/// through because the server doesn't require sign-in.
+struct Refused(DeviceRights);
 
 impl<S, B> Transform<S, ServiceRequest> for DeviceAuthMiddleware
 where
@@ -141,10 +197,10 @@ where
 
     forward_ready!(service);
 
-    fn call(&self, req: ServiceRequest) -> Self::Future {
+    fn call(&self, mut req: ServiceRequest) -> Self::Future {
         let service = self.service.clone();
-        let auth = self.config.auth.clone();
-        let public = self.config.is_public(req.method(), req.path());
+        let config = self.config.clone();
+        let public = config.is_public(req.method(), req.path());
         let token = bearer_token(req.request());
         let internal = req
             .headers()
@@ -153,7 +209,8 @@ where
             .map(ToString::to_string);
 
         Box::pin(async move {
-            let principal = auth
+            let auth = &config.auth;
+            let grant = auth
                 .authenticate(token.as_deref(), internal.as_deref())
                 .await
                 .map_err(|e| {
@@ -161,21 +218,79 @@ where
                     ErrorInternalServerError("Failed to check sign-in")
                 })?;
 
-            let principal = match principal {
-                Some(principal) => principal,
-                None if public || !auth.require_sign_in() || is_signed_media(&auth, &req) => {
-                    Principal::Anonymous
-                }
+            let mut grant = match grant {
+                Some(grant) => grant,
+                None if public || !auth.require_sign_in() || is_signed_media(auth, &req) => Grant {
+                    principal: Principal::Anonymous,
+                    rights: DeviceRights::Full,
+                },
                 None => {
                     log::warn!("Unauthorized {} request to '{}'", req.method(), req.path());
                     return Err(unauthorized());
                 }
             };
+            if grant.principal == Principal::Internal {
+                grant.rights = internal_rights(req.request());
+            }
 
-            req.extensions_mut().insert(principal);
+            if !public && grant.rights < config.required_rights(&req, &grant.principal) {
+                if auth.require_sign_in() {
+                    return Err(forbidden(req.request(), grant.rights));
+                }
+                req.extensions_mut().insert(Refused(grant.rights));
+            }
+            grant.rights = auth.effective(grant.rights);
+
+            req.extensions_mut().insert(grant.principal.clone());
+            req.extensions_mut().insert(grant.rights);
+            req.extensions_mut().insert(grant.clone());
+            if opens_websocket(&req) {
+                end_when_not_allowed(&mut req, auth.clone(), grant);
+            }
             service.call(req).await
         })
     }
+}
+
+/// Whether `req` asks for a `WebSocket`, and not for another protocol such as
+/// `h2c`, which a server may ignore.
+fn opens_websocket(req: &ServiceRequest) -> bool {
+    req.headers()
+        .get_all(http::header::UPGRADE)
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|protocol| protocol.trim().eq_ignore_ascii_case("websocket"))
+}
+
+/// Ends what the client sends once `grant` doesn't hold anymore, which ends a
+/// `WebSocket`.
+fn end_when_not_allowed(req: &mut ServiceRequest, auth: DeviceAuth, grant: Grant) {
+    let ended = async move {
+        while auth.still_allows(&grant) {
+            switchy_async::time::sleep(CHECK_EVERY).await;
+        }
+    };
+    let payload = req.take_payload().take_until(Box::pin(ended));
+    req.set_payload(Payload::Stream {
+        payload: Box::pin(payload),
+    });
+}
+
+/// What the server's request to itself may do: what it says it may
+/// ([`crate::INTERNAL_RIGHTS_HEADER`]). One that doesn't say may only listen, so
+/// that forgetting it gives nobody more than they may do.
+fn internal_rights(req: &HttpRequest) -> DeviceRights {
+    req.headers()
+        .get_all(crate::INTERNAL_RIGHTS_HEADER)
+        .map(|value| {
+            value
+                .to_str()
+                .ok()
+                .and_then(DeviceRights::from_name)
+                .unwrap_or(DeviceRights::ListenOnly)
+        })
+        .min()
+        .unwrap_or(DeviceRights::ListenOnly)
 }
 
 /// Whether `req` reads a file at an address signed for a renderer.
@@ -193,6 +308,25 @@ fn unauthorized() -> actix_web::Error {
             .body("Unauthorized"),
     )
     .into()
+}
+
+/// A 403 that says what `rights` don't allow.
+fn forbidden(req: &HttpRequest, rights: DeviceRights) -> actix_web::Error {
+    log::warn!(
+        "Refused {} request to '{}' with the rights {}",
+        req.method(),
+        req.path(),
+        rights.as_str()
+    );
+    ErrorForbidden(rights.refusal())
+}
+
+/// Turns `req` away if it has too few rights.
+fn check_refused(req: &HttpRequest) -> Result<(), actix_web::Error> {
+    match req.extensions().get::<Refused>() {
+        Some(Refused(rights)) => Err(forbidden(req, *rights)),
+        None => Ok(()),
+    }
 }
 
 /// The bearer token from the `Authorization` header (with or without
@@ -254,7 +388,8 @@ impl FromRequest for Principal {
 }
 
 /// Request guard for signed-in requests only, even on a server that doesn't
-/// require sign-in, holding who it's from.
+/// require sign-in, holding who it's from. They need the rights for the route
+/// even there.
 #[derive(Debug, Clone)]
 pub struct SignedIn(pub Principal);
 
@@ -263,6 +398,9 @@ impl FromRequest for SignedIn {
     type Future = Ready<Result<Self, actix_web::Error>>;
 
     fn from_request(req: &HttpRequest, _: &mut Payload) -> Self::Future {
+        if let Err(e) = check_refused(req) {
+            return ready(Err(e));
+        }
         let principal = req.extensions().get::<Principal>().cloned();
         ready(match principal {
             Some(principal) if principal.is_signed_in() => Ok(Self(principal)),
@@ -290,6 +428,9 @@ impl FromRequest for SignedInOrBuiltIn {
     type Future = Ready<Result<Self, actix_web::Error>>;
 
     fn from_request(req: &HttpRequest, _: &mut Payload) -> Self::Future {
+        if let Err(e) = check_refused(req) {
+            return ready(Err(e));
+        }
         let signed_in = req
             .extensions()
             .get::<Principal>()
@@ -316,5 +457,44 @@ impl FromRequest for SignedInOrBuiltIn {
             );
             Err(unauthorized())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use actix_web::test::TestRequest;
+
+    use super::*;
+
+    #[test_log::test]
+    fn a_request_of_the_server_that_says_no_rights_may_only_listen() {
+        let request = TestRequest::get().to_http_request();
+        assert_eq!(internal_rights(&request), DeviceRights::ListenOnly);
+
+        for rights in DeviceRights::ALL {
+            let headers = crate::internal_headers(rights).unwrap();
+            let request = headers
+                .into_iter()
+                .fold(TestRequest::get(), TestRequest::insert_header)
+                .to_http_request();
+            assert_eq!(internal_rights(&request), rights);
+        }
+    }
+
+    #[test_log::test]
+    fn only_websockets_are_watched() {
+        for (upgrade, expected) in [
+            (None, false),
+            (Some("h2c"), false),
+            (Some("websocket"), true),
+            (Some("h2c, WebSocket"), true),
+        ] {
+            let mut request = TestRequest::get();
+            if let Some(upgrade) = upgrade {
+                request = request.insert_header((http::header::UPGRADE, upgrade));
+            }
+            let request = request.to_srv_request();
+            assert_eq!(opens_websocket(&request), expected, "{upgrade:?}");
+        }
     }
 }

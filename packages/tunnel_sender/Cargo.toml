@@ -16,6 +16,7 @@ examples = false
 [dependencies]
 moosicbox_assert = { workspace = true }
 moosicbox_auth = { workspace = true }
+moosicbox_auth_models = { workspace = true }
 moosicbox_channel_utils = { workspace = true, features = ["futures-channel"] }
 moosicbox_env_utils = { workspace = true }
 moosicbox_files = { workspace = true, features = [
@@ -76,6 +77,7 @@ default = ["all-encoders", "base64"]
 fail-on-warnings = [
     "moosicbox_assert/fail-on-warnings",
     "moosicbox_auth/fail-on-warnings",
+    "moosicbox_auth_models/fail-on-warnings",
     "moosicbox_channel_utils/fail-on-warnings",
     "moosicbox_env_utils/fail-on-warnings",
     "moosicbox_files/fail-on-warnings",

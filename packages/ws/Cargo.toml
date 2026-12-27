@@ -14,12 +14,13 @@ version     = "0.6.0"
 examples = true
 
 [dependencies]
-moosicbox_assert     = { workspace = true }
-moosicbox_audio_zone = { workspace = true }
-moosicbox_json_utils = { workspace = true, features = ["database"] }
-moosicbox_logging    = { workspace = true, features = ["macros"] }
-moosicbox_session    = { workspace = true }
-switchy_database     = { workspace = true }
+moosicbox_assert      = { workspace = true }
+moosicbox_audio_zone  = { workspace = true }
+moosicbox_auth_models = { workspace = true }
+moosicbox_json_utils  = { workspace = true, features = ["database"] }
+moosicbox_logging     = { workspace = true, features = ["macros"] }
+moosicbox_session     = { workspace = true }
+switchy_database      = { workspace = true }
 
 async-trait = { workspace = true, optional = true }
 log         = { workspace = true, optional = true }
@@ -31,13 +32,14 @@ strum        = { workspace = true, features = ["std"] }
 strum_macros = { workspace = true }
 
 [dev-dependencies]
-moosicbox_media_models = { workspace = true }
-moosicbox_music_models = { workspace = true, features = ["api"] }
-moosicbox_video_models = { workspace = true }
-pretty_assertions      = { workspace = true }
-switchy_async          = { workspace = true, features = ["macros", "tokio"] }
-test-log               = { workspace = true }
-tokio                  = { workspace = true }
+moosicbox_media_models      = { workspace = true }
+moosicbox_music_models      = { workspace = true, features = ["api"] }
+moosicbox_video_models      = { workspace = true }
+pretty_assertions           = { workspace = true }
+switchy_async               = { workspace = true, features = ["macros", "tokio"] }
+switchy_database_connection = { workspace = true, features = ["sqlite-sqlx"] }
+test-log                    = { workspace = true }
+tokio                       = { workspace = true }
 
 [features]
 default = ["aac", "flac", "mp3", "opus", "ws"]
@@ -45,6 +47,7 @@ default = ["aac", "flac", "mp3", "opus", "ws"]
 fail-on-warnings = [
     "moosicbox_assert/fail-on-warnings",
     "moosicbox_audio_zone/fail-on-warnings",
+    "moosicbox_auth_models/fail-on-warnings",
     "moosicbox_json_utils/fail-on-warnings",
     "moosicbox_logging/fail-on-warnings",
     "moosicbox_session/fail-on-warnings",

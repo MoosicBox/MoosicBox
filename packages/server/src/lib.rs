@@ -67,6 +67,8 @@ mod events;
 mod http_server;
 #[cfg(feature = "player")]
 mod players;
+#[cfg(feature = "auth-api")]
+mod rights;
 mod schedules;
 #[cfg(feature = "auth-api")]
 pub mod sign_in_link;
@@ -630,11 +632,14 @@ pub async fn run<T>(
     {
         moosicbox_player::set_service_port(service_port);
         #[cfg(feature = "auth-api")]
-        if let Some(secret) = moosicbox_auth::internal_auth_secret() {
-            moosicbox_player::set_local_request_headers(std::collections::BTreeMap::from([(
-                moosicbox_auth::INTERNAL_AUTH_HEADER.to_string(),
-                secret.to_string(),
-            )]));
+        if let Some(headers) =
+            moosicbox_auth::internal_headers(moosicbox_auth_models::DeviceRights::Player)
+        {
+            moosicbox_player::set_local_request_headers(
+                headers
+                    .map(|(name, value)| (name.to_string(), value.to_string()))
+                    .into(),
+            );
         }
         moosicbox_player::on_playback_event(crate::events::playback_event::on_event);
         moosicbox_player::on_playback_error(crate::events::playback_event::on_error);
@@ -651,7 +656,22 @@ pub async fn run<T>(
 
     #[cfg(feature = "tunnel")]
     let (tunnel_control, tunnel_join_handle) =
-        crate::tunnel::setup_tunnel(config_database.clone(), service_port).await;
+        crate::tunnel::setup_tunnel(config_database.clone(), service_port, {
+            #[cfg(feature = "auth-api")]
+            {
+                let device_auth = device_auth.clone();
+                move |token: &str| {
+                    let own = device_auth.shared_token_rights(token);
+                    moosicbox_tunnel_sender::sender::ClientRights {
+                        own,
+                        effective: device_auth.effective(own),
+                    }
+                }
+            }
+            #[cfg(not(feature = "auth-api"))]
+            |_: &str| moosicbox_tunnel_sender::sender::ClientRights::default()
+        })
+        .await;
     #[cfg(feature = "tunnel")]
     let tunnel_handle = Some(tunnel_control.handle().clone());
     #[cfg(feature = "tunnel")]
@@ -749,20 +769,9 @@ pub async fn run<T>(
 
             // Device sign-in also takes the static token, when there is one
             #[cfg(feature = "auth-api")]
-            let app = app.app_data(device_auth.clone()).wrap({
-                let middleware =
-                    moosicbox_auth::DeviceAuthMiddleware::new(device_auth.get_ref().clone());
-                // A browser coming back from Qobuz's sign-in page has no
-                // token. It can only finish a sign-in an authorized request
-                // started, which its unguessable `state` identifies
-                #[cfg(feature = "qobuz")]
-                let middleware =
-                    middleware.with_public_path(None, moosicbox_qobuz::sign_in::CALLBACK_PATH);
-                // The tray opens these in a browser. They only describe the API
-                #[cfg(feature = "openapi")]
-                let middleware = middleware.with_public_prefix("/openapi/");
-                middleware
-            });
+            let app = app
+                .app_data(device_auth.clone())
+                .wrap(rights::middleware(device_auth.get_ref().clone()));
 
             #[cfg(all(feature = "static-token-auth", not(feature = "auth-api")))]
             let app = app.wrap(crate::auth::StaticTokenAuth::new(
@@ -1170,7 +1179,8 @@ fn start_puffin_server() {
     }
 }
 
-/// Adds every route of the server to `config`.
+/// Adds every route of the server to `config`. What a device needs to use one
+/// is up to the `rights` module, whose test wants to know each of them.
 #[allow(clippy::too_many_lines)]
 fn routes(
     config: &mut actix_web::web::ServiceConfig,

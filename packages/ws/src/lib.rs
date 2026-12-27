@@ -26,6 +26,7 @@
 //!     connection_id: "client-123".to_string(),
 //!     profile: Some("default".to_string()),
 //!     player_actions: vec![],
+//!     ..Default::default()
 //! };
 //! let response = connect(&sender, &context).await;
 //! ```

@@ -21,15 +21,17 @@
 #![allow(clippy::needless_for_each)]
 
 use actix_web::{
-    Either, HttpRequest, HttpResponse, Result, Scope,
+    Either, HttpMessage as _, HttpRequest, HttpResponse, Result, Scope,
     dev::{ServiceFactory, ServiceRequest},
-    error::{ErrorBadRequest, ErrorInternalServerError, ErrorNotFound, ErrorUnauthorized},
+    error::{
+        ErrorBadRequest, ErrorConflict, ErrorInternalServerError, ErrorNotFound, ErrorUnauthorized,
+    },
     route,
     web::{self, Json},
 };
 use moosicbox_auth_models::{
-    AuthSettings, DeviceAuthorizationRequest, Devices, MediaUrls, TokenErrorCode,
-    TokenErrorResponse, TokenRequest,
+    AuthSettings, DeviceAuthorizationRequest, DeviceRights, Devices, MediaUrls, Rights,
+    TokenErrorCode, TokenErrorResponse, TokenRequest,
 };
 use moosicbox_middleware::tunnel_info::TunnelInfo;
 use serde::Deserialize;
@@ -37,8 +39,8 @@ use serde_json::{Value, json};
 use url::form_urlencoded;
 
 use crate::{
-    DeviceAuth, NonTunnelRequestAuthorized, PairingError, PairingOrigin, Principal, SignedIn,
-    SignedInOrBuiltIn, TokenError, create_magic_token,
+    DeviceAuth, DeviceChangeError, Grant, NonTunnelRequestAuthorized, PairingError, PairingOrigin,
+    Principal, SignedIn, SignedInOrBuiltIn, TokenError, create_magic_token,
     db::{get_client_access_token, take_magic_token},
     middleware::came_directly,
 };
@@ -62,7 +64,9 @@ pub fn bind_services<
         .service(devices_endpoint)
         .service(approve_device_endpoint)
         .service(deny_device_endpoint)
+        .service(update_device_endpoint)
         .service(revoke_device_endpoint)
+        .service(rights_endpoint)
         .service(auth_settings_endpoint)
         .service(update_auth_settings_endpoint)
         .service(media_urls_endpoint)
@@ -81,7 +85,9 @@ pub fn bind_services<
         devices_endpoint,
         approve_device_endpoint,
         deny_device_endpoint,
+        update_device_endpoint,
         revoke_device_endpoint,
+        rights_endpoint,
         auth_settings_endpoint,
         update_auth_settings_endpoint,
         media_urls_endpoint,
@@ -98,6 +104,8 @@ pub fn bind_services<
         moosicbox_auth_models::Devices,
         moosicbox_auth_models::Device,
         moosicbox_auth_models::PendingDevice,
+        moosicbox_auth_models::DeviceRights,
+        moosicbox_auth_models::Rights,
         moosicbox_auth_models::AuthSettings,
         moosicbox_auth_models::MediaUrls,
     ))
@@ -414,13 +422,25 @@ pub async fn devices_endpoint(
     Ok(Json(devices))
 }
 
+/// Query parameters for approving a device.
+#[derive(Deserialize)]
+pub struct ApproveQuery {
+    /// What the device may do.
+    #[serde(default)]
+    rights: DeviceRights,
+}
+
 #[cfg_attr(
     feature = "openapi", utoipa::path(
         tags = ["Auth"],
         post,
         path = "/devices/pending/{userCode}/approve",
-        description = "Approve the device waiting to pair with this code. Needs sign-in.",
-        params(("userCode" = String, Path, description = "The code the new device shows")),
+        description = "Approve the device waiting to pair with this code. Needs sign-in with full rights.",
+        params(
+            ("userCode" = String, Path, description = "The code the new device shows"),
+            ("rights" = Option<moosicbox_auth_models::DeviceRights>, Query,
+                description = "What the device may do. Everything unless it's given"),
+        ),
         responses(
             (status = 204, description = "Approved"),
             (status = 401, description = "Not signed in"),
@@ -438,9 +458,10 @@ pub async fn devices_endpoint(
 pub async fn approve_device_endpoint(
     _: SignedIn,
     path: web::Path<String>,
+    query: web::Query<ApproveQuery>,
     auth: web::Data<DeviceAuth>,
 ) -> Result<HttpResponse> {
-    if auth.approve(&path) {
+    if auth.approve(&path, query.rights) {
         Ok(HttpResponse::NoContent().finish())
     } else {
         Err(ErrorNotFound("No device is waiting with that code"))
@@ -480,17 +501,99 @@ pub async fn deny_device_endpoint(
     }
 }
 
+/// The answer for a device that couldn't be changed.
+fn device_change_error(error: &DeviceChangeError, what: &'static str) -> actix_web::Error {
+    match error {
+        DeviceChangeError::LastFullDevice => ErrorConflict(error.to_string()),
+        DeviceChangeError::DeviceAuth(e) => {
+            log::error!("{what}: {e:?}");
+            ErrorInternalServerError(what)
+        }
+    }
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Auth"],
+        patch,
+        path = "/devices/{id}",
+        description = "Change what a device may do, which counts at once. Needs sign-in with full rights.",
+        params(("id" = String, Path, description = "The device's ID")),
+        request_body = moosicbox_auth_models::Rights,
+        responses(
+            (status = 204, description = "Changed"),
+            (status = 401, description = "Not signed in"),
+            (status = 403, description = "Signed in without full rights"),
+            (status = 404, description = "No signed-in device has that ID"),
+            (status = 409, description = "It's the last device with full rights"),
+        )
+    )
+)]
+#[route("/devices/{id}", method = "PATCH")]
+/// Endpoint changing what a device may do.
+///
+/// # Errors
+///
+/// * If the request isn't signed in with full rights
+/// * If no signed-in device has that ID
+/// * If it would leave no device with full rights
+/// * If the device can't be updated
+pub async fn update_device_endpoint(
+    _: SignedIn,
+    path: web::Path<String>,
+    body: Json<Rights>,
+    auth: web::Data<DeviceAuth>,
+) -> Result<HttpResponse> {
+    let changed = auth
+        .set_device_rights(&path, body.rights)
+        .await
+        .map_err(|e| device_change_error(&e, "Failed to change the device's rights"))?;
+    if changed {
+        Ok(HttpResponse::NoContent().finish())
+    } else {
+        Err(ErrorNotFound("No signed-in device has that ID"))
+    }
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Auth"],
+        get,
+        path = "/rights",
+        description = "What the device asking may do on this server. Without required sign-in, that's everything.",
+        responses(
+            (status = 200, description = "Its rights", body = moosicbox_auth_models::Rights),
+        )
+    )
+)]
+#[route("/rights", method = "GET")]
+/// Endpoint returning what the request may do.
+///
+/// # Errors
+///
+/// Doesn't fail; the `Result` is for Actix-web.
+#[allow(clippy::future_not_send)]
+pub async fn rights_endpoint(req: HttpRequest) -> Result<Json<Rights>> {
+    let rights = req
+        .extensions()
+        .get::<Grant>()
+        .map_or_else(DeviceRights::default, |grant| grant.rights);
+    Ok(Json(Rights { rights }))
+}
+
 #[cfg_attr(
     feature = "openapi", utoipa::path(
         tags = ["Auth"],
         delete,
         path = "/devices/{id}",
-        description = "Sign a device out. Its tokens stop working at once. Needs sign-in.",
+        description = "Sign a device out. Its tokens stop working at once. Needs sign-in, with full rights unless it's the device itself.",
         params(("id" = String, Path, description = "The device's ID")),
         responses(
             (status = 204, description = "Signed out"),
             (status = 401, description = "Not signed in"),
+            (status = 403, description = "Another device, without full rights"),
             (status = 404, description = "No signed-in device has that ID"),
+            (status = 409, description = "It's the last device with full rights"),
         )
     )
 )]
@@ -501,16 +604,17 @@ pub async fn deny_device_endpoint(
 ///
 /// * If the request isn't signed in
 /// * If no signed-in device has that ID
+/// * If it would leave no device with full rights
 /// * If the device can't be updated
 pub async fn revoke_device_endpoint(
     _: SignedIn,
     path: web::Path<String>,
     auth: web::Data<DeviceAuth>,
 ) -> Result<HttpResponse> {
-    let revoked = auth.revoke_device(&path).await.map_err(|e| {
-        log::error!("Failed to sign out a device: {e:?}");
-        ErrorInternalServerError("Failed to sign out the device")
-    })?;
+    let revoked = auth
+        .revoke_device(&path)
+        .await
+        .map_err(|e| device_change_error(&e, "Failed to sign out the device"))?;
     if revoked {
         Ok(HttpResponse::NoContent().finish())
     } else {
@@ -704,14 +808,16 @@ mod tests {
             assert_eq!(status, StatusCode::UNAUTHORIZED);
         }
 
-        let secret = crate::internal_auth_secret().unwrap();
+        let [secret, full] = crate::internal_headers(DeviceRights::Full).unwrap();
         let bearer = format!(
             "Bearer {}",
             auth.sign_in("Laptop").await.unwrap().access_token
         );
         for request in [
             create("203.0.113.9:5000").insert_header(("authorization", bearer.as_str())),
-            create("127.0.0.1:5000").insert_header((crate::INTERNAL_AUTH_HEADER, secret)),
+            create("127.0.0.1:5000")
+                .insert_header(secret)
+                .insert_header(full),
         ] {
             let status = test::call_service(&app, request.to_request())
                 .await
@@ -721,7 +827,8 @@ mod tests {
 
         // Turned away in the tunnel's name, even with its secret
         let request = create("127.0.0.1:5000")
-            .insert_header((crate::INTERNAL_AUTH_HEADER, secret))
+            .insert_header(secret)
+            .insert_header(full)
             .insert_header(("user-agent", "MOOSICBOX_TUNNEL"));
         let status = test::call_service(&app, request.to_request())
             .await
@@ -968,6 +1075,134 @@ mod tests {
     }
 
     #[test_log::test(actix_web::test)]
+    async fn only_full_rights_manage_devices_even_where_sign_in_is_off() {
+        let auth = device_auth().await;
+        let app = server!(auth);
+        let bearer = |tokens: &TokenResponse| {
+            (
+                "authorization",
+                format!("Bearer {}", tokens.access_token.as_str()),
+            )
+        };
+        let full = auth.sign_in("Laptop").await.unwrap();
+        let limited = auth.sign_in("Display").await.unwrap();
+        let limited_uri = format!("/auth/devices/{}", limited.device_id);
+        let full_uri = format!("/auth/devices/{}", full.device_id);
+        let set = |uri: &str, rights| TestRequest::patch().uri(uri).set_json(Rights { rights });
+
+        let request = set(&limited_uri, DeviceRights::Player).insert_header(bearer(&full));
+        let status = test::call_service(&app, request.to_request())
+            .await
+            .status();
+        assert_eq!(status, StatusCode::NO_CONTENT);
+
+        for required in [false, true] {
+            auth.set_require_sign_in(required).await.unwrap();
+
+            for request in [
+                TestRequest::get().uri("/auth/devices"),
+                set(&limited_uri, DeviceRights::Full),
+                TestRequest::delete().uri(&full_uri),
+                TestRequest::post().uri("/auth/magic-token"),
+                TestRequest::post()
+                    .uri("/auth/settings")
+                    .set_json(AuthSettings {
+                        require_sign_in: false,
+                    }),
+            ] {
+                let request = request.insert_header(bearer(&limited)).to_request();
+                let refused = match test::try_call_service(&app, request).await {
+                    Ok(response) => response.into_parts().1.map_into_boxed_body(),
+                    Err(e) => e.error_response(),
+                };
+                assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+                let reason = actix_web::body::to_bytes(refused.into_body())
+                    .await
+                    .unwrap();
+                assert_eq!(reason, DeviceRights::Player.refusal());
+            }
+
+            // It may do what anyone may
+            let request = TestRequest::get()
+                .uri("/library")
+                .insert_header(bearer(&limited));
+            let result = test::try_call_service(&app, request.to_request()).await;
+            assert_eq!(result.is_ok(), !required);
+        }
+
+        // The last one that manages the others stays
+        for request in [
+            set(&full_uri, DeviceRights::Player),
+            TestRequest::delete().uri(&full_uri),
+        ] {
+            let request = request.insert_header(bearer(&full)).to_request();
+            let status = test::call_service(&app, request).await.status();
+            assert_eq!(status, StatusCode::CONFLICT);
+        }
+
+        // Every device may sign itself out
+        let request = TestRequest::delete()
+            .uri(&limited_uri)
+            .insert_header(bearer(&limited));
+        let status = test::call_service(&app, request.to_request())
+            .await
+            .status();
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+
+    #[test_log::test(actix_web::test)]
+    async fn a_device_gets_the_rights_it_was_approved_with() {
+        let auth = device_auth().await;
+        auth.set_require_sign_in(true).await.unwrap();
+        let app = test::init_service(
+            App::new()
+                .app_data(web::Data::new(auth.clone()))
+                .service(bind_services(web::scope("/auth")))
+                .wrap(
+                    DeviceAuthMiddleware::new(auth.clone()).with_rights(|_, route| {
+                        if route == moosicbox_auth_models::RIGHTS_PATH {
+                            DeviceRights::ListenOnly
+                        } else {
+                            DeviceRights::Full
+                        }
+                    }),
+                ),
+        )
+        .await;
+        let owner = auth.sign_in("Laptop").await.unwrap().access_token;
+
+        for (query, rights) in [
+            ("?rights=LISTEN_ONLY", DeviceRights::ListenOnly),
+            ("?rights=PLAYER", DeviceRights::Player),
+            // As an app from before there were rights approves it
+            ("", DeviceRights::Full),
+        ] {
+            let origin = PairingOrigin::new(None, false);
+            let pairing = auth.start_pairing("Phone", None, origin).unwrap();
+            let approve = |query| {
+                let code = &pairing.user_code;
+                TestRequest::post()
+                    .uri(&format!("/auth/devices/pending/{code}/approve{query}"))
+                    .insert_header(("authorization", owner.as_str()))
+                    .to_request()
+            };
+            let status = test::call_service(&app, approve("?rights=ALL"))
+                .await
+                .status();
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            let status = test::call_service(&app, approve(query)).await.status();
+            assert_eq!(status, StatusCode::NO_CONTENT);
+
+            let tokens = auth.poll(&pairing.device_code).await.unwrap();
+            let request = TestRequest::get()
+                .uri(moosicbox_auth_models::RIGHTS_PATH)
+                .insert_header(("authorization", tokens.access_token));
+            let own: Rights = test::call_and_read_body_json(&app, request.to_request()).await;
+            assert_eq!(own.rights, rights);
+        }
+    }
+
+    #[test_log::test(actix_web::test)]
     async fn a_renderer_reads_the_file_it_was_given_and_nothing_else() {
         let auth = device_auth().await;
         auth.set_require_sign_in(true).await.unwrap();
@@ -1136,12 +1371,11 @@ mod tests {
             test::call_service(&app, request).await.status(),
             StatusCode::OK
         );
+        let [secret, full] = crate::internal_headers(DeviceRights::Full).unwrap();
         let request = TestRequest::get()
             .uri("/library")
-            .insert_header((
-                crate::INTERNAL_AUTH_HEADER,
-                crate::internal_auth_secret().unwrap(),
-            ))
+            .insert_header(secret)
+            .insert_header(full)
             .to_request();
         assert_eq!(
             test::call_service(&app, request).await.status(),

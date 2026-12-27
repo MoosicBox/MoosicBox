@@ -15,6 +15,7 @@ use futures_util::{
     StreamExt as _,
     future::{Either, join, select},
 };
+use moosicbox_auth_models::DeviceRights;
 use switchy_async::{pin, sync::mpsc, time::interval};
 
 use crate::ws::{ConnId, server::WsServerHandle};
@@ -67,7 +68,8 @@ pub fn upgrade(
 /// * Sending outgoing messages from the server
 /// * Monitoring connection health via heartbeat mechanism
 /// * Gracefully closing the connection on timeout or client disconnect, or once `is_allowed`
-///   says that the client may not use the server anymore, such as a signed-out device
+///   says that the client may not use the server anymore, such as a signed-out device, or not
+///   with the same `rights`
 ///
 /// The client's messages are processed in order beside all the rest: one can take as long as
 /// a slow `UPnP` renderer does, and pings are answered meanwhile.
@@ -79,6 +81,7 @@ pub fn upgrade(
 pub async fn handle_ws(
     ws_server: WsServerHandle,
     profile: String,
+    rights: DeviceRights,
     mut session: actix_ws::Session,
     msg_stream: actix_ws::MessageStream,
     is_allowed: impl Fn() -> bool,
@@ -101,7 +104,7 @@ pub async fn handle_ws(
 
     let process = async {
         // This waits for what other clients have the server do as well
-        let conn_id = ws_server.connect(profile, conn_tx).await;
+        let conn_id = ws_server.connect(profile, rights, conn_tx).await;
         let mut name = None;
         while let Ok(text) = message_rx.recv_async().await {
             // It may have waited since before the client was signed out
@@ -145,7 +148,7 @@ pub async fn handle_ws(
             let next = select(messages, tick).await;
             // Before anything of it is done or told, and with each tick at the latest
             if !is_allowed() {
-                log::info!("client isn't signed in anymore; disconnecting");
+                log::info!("client isn't signed in with the same rights anymore; disconnecting");
                 break Some(CloseReason::from(CloseCode::Policy));
             }
 
@@ -326,7 +329,12 @@ mod tests {
                         let profile = "test".to_string();
                         let is_allowed = move || allowed.load(Ordering::SeqCst);
                         actix_web::rt::spawn(handle_ws(
-                            handle, profile, session, messages, is_allowed,
+                            handle,
+                            profile,
+                            DeviceRights::Full,
+                            session,
+                            messages,
+                            is_allowed,
                         ));
                         Ok::<_, actix_web::Error>(response)
                     }

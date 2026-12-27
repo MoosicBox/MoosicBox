@@ -14,6 +14,7 @@ use std::{
 };
 
 use moosicbox_async_service::async_trait;
+use moosicbox_auth_models::DeviceRights;
 use moosicbox_session::models::UpdateSession;
 use moosicbox_ws::{
     PlayerAction, WebsocketContext, WebsocketDisconnectError, WebsocketMessageError,
@@ -88,6 +89,8 @@ pub enum Command {
     Connect {
         /// Profile name for this connection.
         profile: String,
+        /// What its device may do.
+        rights: DeviceRights,
         /// Channel sender for messages to this connection.
         conn_tx: mpsc::Sender<Msg>,
         /// Channel to send back the assigned connection ID.
@@ -162,6 +165,8 @@ impl std::fmt::Display for Command {
 struct Connection {
     /// The profile name this connection is using.
     profile: String,
+    /// What its device may do. The connection ends when that changes.
+    rights: DeviceRights,
     /// Channel for sending messages to this connection.
     sender: mpsc::Sender<Msg>,
 }
@@ -303,7 +308,9 @@ impl WsServer {
         msg: impl Into<String> + Send,
     ) -> Result<(), WebsocketMessageError> {
         let connection_id = id.to_string();
-        let profile = self.connections.get(&id).unwrap().profile.clone();
+        let connection = self.connections.get(&id).unwrap();
+        let profile = connection.profile.clone();
+        let rights = connection.rights;
         log::trace!(
             "on_message connection_id={connection_id} player_actions.len={}",
             self.player_actions.len()
@@ -312,6 +319,7 @@ impl WsServer {
             connection_id,
             profile: Some(profile),
             player_actions: self.player_actions.clone(),
+            rights,
         };
         let payload = msg.into();
         let body = serde_json::from_str::<Value>(&payload)
@@ -353,7 +361,7 @@ impl WsServer {
     }
 
     /// Register new session and assign unique ID to this session
-    fn connect(&mut self, profile: String, tx: mpsc::Sender<Msg>) -> ConnId {
+    fn connect(&mut self, profile: String, rights: DeviceRights, tx: mpsc::Sender<Msg>) -> ConnId {
         log::debug!("Someone joined");
 
         // register session with random connection ID
@@ -362,6 +370,7 @@ impl WsServer {
             id,
             Connection {
                 profile: profile.clone(),
+                rights,
                 sender: tx,
             },
         );
@@ -377,6 +386,7 @@ impl WsServer {
             connection_id,
             profile: Some(profile),
             player_actions: self.player_actions.clone(),
+            rights,
         };
 
         let _ = moosicbox_ws::connect(self, &context);
@@ -404,6 +414,7 @@ impl WsServer {
             connection_id,
             profile: None,
             player_actions: self.player_actions.clone(),
+            rights: DeviceRights::default(),
         };
 
         moosicbox_ws::disconnect(&self.config_db, self, &context).await?;
@@ -430,10 +441,11 @@ impl WsServer {
 
             Command::Connect {
                 profile,
+                rights,
                 conn_tx,
                 res_tx,
             } => {
-                let conn_id = ctx.write().await.connect(profile, conn_tx);
+                let conn_id = ctx.write().await.connect(profile, rights, conn_tx);
                 res_tx
                     .send(conn_id)
                     .map_err(|e| std::io::Error::other(format!("Failed to send: {e:?}")))?;
@@ -651,12 +663,18 @@ impl WsServerHandle {
             .unwrap_or_else(|_| Err("The server stopped".to_string()))
     }
 
-    /// Register client message sender and obtain connection ID.
+    /// Register client message sender and obtain connection ID. The client's messages that
+    /// need more than `rights` are refused.
     ///
     /// # Panics
     ///
     /// * If the response channel from the WebSocket server is closed unexpectedly
-    pub async fn connect(&self, profile: String, conn_tx: mpsc::Sender<String>) -> ConnId {
+    pub async fn connect(
+        &self,
+        profile: String,
+        rights: DeviceRights,
+        conn_tx: mpsc::Sender<String>,
+    ) -> ConnId {
         log::trace!("Sending Connect command");
 
         let (res_tx, res_rx) = oneshot::channel();
@@ -667,6 +685,7 @@ impl WsServerHandle {
                 if let Err(e) = cmd_tx
                     .send_async(Command::Connect {
                         profile,
+                        rights,
                         conn_tx,
                         res_tx,
                     })

@@ -95,6 +95,35 @@ everyone who used a magic link through the tunnel, or before links gave each
 device its own tokens, has a copy of. Signing one out deletes it, and the
 tunnel connects again with a new one, which needs `TUNNEL_ACCESS_TOKEN`.
 
+### Rights
+
+A device has one of three levels, which whoever approves it chooses
+(`POST /auth/devices/pending/{code}/approve?rights=PLAYER`):
+
+* `FULL`: everything. The first device, the setup code and sign-in links give
+  this, devices from before there were levels have it, and so does an approval
+  without a level.
+* `PLAYER`: playback, queues and playlists. No settings, scans, sources,
+  downloads or devices.
+* `LISTEN_ONLY`: see what plays, the queues, the zones and the library, and
+  change nothing.
+
+A device with full rights changes the level with `PATCH /auth/devices/{id}`. The
+last one with full rights can't be reduced or signed out (`409`).
+`GET /auth/rights` tells a device its own level. Everyone who uses the server's
+access token for the tunnel shares that token's level.
+
+The middleware's `with_rights` says what each route needs. The server's list
+(`rights` in `packages/server`) opens routes to limited devices one by one, so a
+new route needs full rights. A refused request gets a `403` that says why, and a
+refused WebSocket message a `REFUSED` message. An open WebSocket ends within a
+second of its device's level changing and of a sign-out. Where sign-in isn't
+required, a request without credentials may do everything, as before, but a
+limited device that signs in stays limited.
+
+When a device with full rights is reduced or signed out, magic tokens that
+nobody used stop working, since it may have made them.
+
 ### Requiring sign-in
 
 `DeviceAuthMiddleware` works out who each request is from and puts a
@@ -109,7 +138,9 @@ images and WebSockets. The token can be:
 
 The server's own requests to itself, such as the tunnel passing on a request
 the tunnel server already checked, carry the `moosicbox-internal-auth` header
-with a secret made at startup that never leaves the process.
+with a secret made at startup that never leaves the process, and say with
+`moosicbox-internal-rights` what they may do. One that doesn't say may only
+listen. `internal_headers` makes both.
 
 Whether requests without credentials are turned away is the server's
 "Require sign-in" setting (`GET`/`POST /auth/settings`). It's on for new
@@ -176,8 +207,9 @@ headers on.
 * Credentials only travel in headers or the URL, never in cookies, so a page
   on another site can't make a browser send them: there's nothing for
   cross-site request forgery to use.
-* Any signed-in device can approve new devices, sign devices out and change
-  whether sign-in is required: the owner is the first device, not an admin.
+* Any device with full rights can approve new devices, change what others may do,
+  sign devices out and change whether sign-in is required: the owner is the
+  first device, not an admin.
 * Pairing is limited to 20 waiting requests, 3 from one address, each for 10
   minutes. Polling faster than the interval is slowed down. After 5 wrong
   setup codes the server makes a new one and takes none for a minute.

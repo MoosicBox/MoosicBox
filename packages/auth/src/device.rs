@@ -49,10 +49,29 @@
 //! good for reading that one file for [`MEDIA_URL_TTL`] and nothing else: the
 //! signature covers the whole address.
 //!
+//! # Rights
+//!
+//! Each device has its [`DeviceRights`], which are chosen when it's approved
+//! and can be changed later ([`DeviceAuth::set_device_rights`]). A device that
+//! signs in without one approving it, with a setup code or a magic link, has
+//! full rights, and so has every device from before there were rights. The
+//! server always keeps a device with full rights, which the others are managed
+//! from.
+//!
+//! The rights only count while the server requires sign-in, except for what
+//! needs a signed-in device even then: otherwise, a device could do more by
+//! not signing in.
+//!
 //! # Signing out
 //!
-//! Signing a device out takes effect at once: the server keeps the signed-in
-//! devices in memory and checks every access token against them.
+//! Signing a device out or changing its rights takes effect at once: the
+//! server keeps the signed-in devices and their rights in memory and checks
+//! every access token against them. What's still open, such as a `WebSocket`,
+//! is checked with [`DeviceAuth::still_allows`]. It outlives the access token
+//! that it was opened with, which only says who it's from.
+//!
+//! Magic tokens that nobody used are deleted when a device with full rights is
+//! signed out or loses them, since it may have made them.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -65,8 +84,8 @@ use std::{
 };
 
 use moosicbox_auth_models::{
-    DEVICE_CODE_GRANT_TYPE, Device, DeviceAuthorizationResponse, Devices, PendingDevice,
-    REFRESH_TOKEN_GRANT_TYPE, TokenErrorCode, TokenRequest, TokenResponse,
+    DEVICE_CODE_GRANT_TYPE, Device, DeviceAuthorizationResponse, DeviceRights, Devices,
+    PendingDevice, REFRESH_TOKEN_GRANT_TYPE, TokenErrorCode, TokenRequest, TokenResponse,
 };
 use moosicbox_json_utils::{ParseError, database::DatabaseFetchError, database::ToValue as _};
 use pasetors::{
@@ -217,6 +236,19 @@ impl From<DatabaseError> for TokenError {
     }
 }
 
+/// Why a device wasn't signed out, or its rights weren't changed.
+#[derive(Debug, Error)]
+pub enum DeviceChangeError {
+    /// It's the last one with full rights.
+    #[error(
+        "This is the last device with full rights, which the others are managed from. Give another one full rights first"
+    )]
+    LastFullDevice,
+    /// Storage failed.
+    #[error(transparent)]
+    DeviceAuth(#[from] DeviceAuthError),
+}
+
 /// Who a request comes from, as far as sign-in goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Principal {
@@ -250,6 +282,15 @@ impl Principal {
             _ => None,
         }
     }
+}
+
+/// What a request is let in with: who it's from, and what they may do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Grant {
+    /// Who the request is from.
+    pub principal: Principal,
+    /// What they may do.
+    pub rights: DeviceRights,
 }
 
 /// Where a pairing request comes from.
@@ -294,7 +335,7 @@ pub fn is_local_network_address(address: IpAddr) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PairingStatus {
     Pending,
-    Approved { owner: bool },
+    Approved { owner: bool, rights: DeviceRights },
     Denied,
 }
 
@@ -351,7 +392,13 @@ struct Inner {
     static_token: Option<String>,
     keys: RwLock<SigningKeys>,
     require_sign_in: AtomicBool,
-    active_devices: RwLock<BTreeSet<String>>,
+    /// The signed-in devices, and what each may do.
+    active_devices: RwLock<BTreeMap<String, DeviceRights>>,
+    /// Held while a device is signed out or its rights change, so that two of
+    /// those at once can't leave none with full rights.
+    changing_devices: switchy_async::sync::Mutex<()>,
+    /// What the shared tokens that were given other rights may do, by ID.
+    shared_token_rights: RwLock<BTreeMap<String, DeviceRights>>,
     /// The IDs of the shared tokens revoked since the server started.
     revoked_shared_tokens: RwLock<BTreeSet<String>>,
     pairings: Mutex<BTreeMap<String, Pairing>>,
@@ -407,6 +454,11 @@ impl DeviceAuth {
         let require_sign_in =
             static_token.is_some() || load_require_sign_in(&db).await?.unwrap_or(!built_in);
         let active_devices = load_active_devices(&db).await?;
+        let shared_token_rights = crate::db::get_client_access_tokens(&db)
+            .await?
+            .iter()
+            .map(|shared| (shared_token_id(&shared.token), shared.rights))
+            .collect();
 
         Ok(Self {
             inner: Arc::new(Inner {
@@ -416,6 +468,8 @@ impl DeviceAuth {
                 keys: RwLock::new(keys),
                 require_sign_in: AtomicBool::new(require_sign_in),
                 active_devices: RwLock::new(active_devices),
+                changing_devices: switchy_async::sync::Mutex::new(()),
+                shared_token_rights: RwLock::new(shared_token_rights),
                 revoked_shared_tokens: RwLock::new(BTreeSet::new()),
                 pairings: Mutex::new(BTreeMap::new()),
                 setup_code: Mutex::new(SetupCode {
@@ -470,20 +524,55 @@ impl DeviceAuth {
     }
 
     fn is_active(&self, device_id: &str) -> bool {
-        read(&self.inner.active_devices).contains(device_id)
+        read(&self.inner.active_devices).contains_key(device_id)
     }
 
-    /// Whether a connection that `principal` opened may stay open: a device's
-    /// until it's signed out, and an anonymous one until the server requires
-    /// sign-in.
-    #[must_use]
-    pub fn still_allows(&self, principal: &Principal) -> bool {
+    /// What `principal` may do by its own rights, or `None` if it isn't let in
+    /// anymore.
+    fn own_rights(&self, principal: &Principal) -> Option<DeviceRights> {
         match principal {
-            Principal::Device(id) => self.is_active(id),
-            Principal::SharedToken(id) => !read(&self.inner.revoked_shared_tokens).contains(id),
-            Principal::StaticToken | Principal::Internal => true,
-            Principal::Anonymous => !self.require_sign_in(),
+            Principal::Device(id) => read(&self.inner.active_devices).get(id).copied(),
+            Principal::SharedToken(id) => (!read(&self.inner.revoked_shared_tokens).contains(id))
+                .then(|| self.rights_of_shared_token(id)),
+            Principal::StaticToken | Principal::Internal => Some(DeviceRights::Full),
+            Principal::Anonymous => (!self.require_sign_in()).then_some(DeviceRights::Full),
         }
+    }
+
+    /// A shared token has full rights unless it was given others.
+    fn rights_of_shared_token(&self, id: &str) -> DeviceRights {
+        read(&self.inner.shared_token_rights)
+            .get(id)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// What whoever has `token`, one of the server's access tokens for the
+    /// tunnel, may do by its own rights.
+    #[must_use]
+    pub fn shared_token_rights(&self, token: &str) -> DeviceRights {
+        self.rights_of_shared_token(&shared_token_id(token))
+    }
+
+    /// What someone with `rights` may do in effect: everything while the
+    /// server doesn't require sign-in, since then anyone may.
+    #[must_use]
+    pub fn effective(&self, rights: DeviceRights) -> DeviceRights {
+        if self.require_sign_in() {
+            rights
+        } else {
+            DeviceRights::Full
+        }
+    }
+
+    /// Whether a connection opened with `grant`, whose rights are the
+    /// [`effective`](Self::effective) ones, may stay open: until its device is
+    /// signed out or may do more or less than before, and an anonymous one until
+    /// the server requires sign-in.
+    #[must_use]
+    pub fn still_allows(&self, grant: &Grant) -> bool {
+        self.own_rights(&grant.principal)
+            .is_some_and(|rights| self.effective(rights) == grant.rights)
     }
 
     /// Logs the one-time setup code while the server requires sign-in or no
@@ -570,9 +659,9 @@ impl DeviceAuth {
 
         // Only one device can become the owner, even if two ask at once
         let owner_taken = self.inner.signing_in_owner.load(Ordering::SeqCst)
-            || pairings
-                .values()
-                .any(|pairing| pairing.status == PairingStatus::Approved { owner: true });
+            || pairings.values().any(|pairing| {
+                matches!(pairing.status, PairingStatus::Approved { owner: true, .. })
+            });
         let owner = !self.has_devices() && !owner_taken;
         let is_approved = has_setup_code || (owner && origin.local_network);
 
@@ -593,7 +682,10 @@ impl DeviceAuth {
                 interval: POLL_INTERVAL_SECS,
                 last_poll: None,
                 status: if is_approved {
-                    PairingStatus::Approved { owner }
+                    PairingStatus::Approved {
+                        owner,
+                        rights: DeviceRights::Full,
+                    }
                 } else {
                     PairingStatus::Pending
                 },
@@ -697,9 +789,9 @@ impl DeviceAuth {
         let hash = hash_token(device_code);
         let now = now();
 
-        let (name, owner) = self.take_approved_pairing(&hash, now)?;
+        let (name, owner, rights) = self.take_approved_pairing(&hash, now)?;
 
-        let device_id = self.create_device(&name, owner).await;
+        let device_id = self.create_device(&name, owner, rights).await;
         if owner {
             self.inner.signing_in_owner.store(false, Ordering::SeqCst);
         }
@@ -709,12 +801,13 @@ impl DeviceAuth {
     }
 
     /// Takes an approved pairing out of the waiting ones, giving its device's
-    /// name and whether it becomes the owner, or says why it can't yet.
+    /// name, whether it becomes the owner and its rights, or says why it can't
+    /// yet.
     fn take_approved_pairing(
         &self,
         hash: &str,
         now: Duration,
-    ) -> Result<(String, bool), TokenErrorCode> {
+    ) -> Result<(String, bool, DeviceRights), TokenErrorCode> {
         let mut pairings = lock(&self.inner.pairings);
         let pairing = pairings.get_mut(hash).ok_or(TokenErrorCode::InvalidGrant)?;
 
@@ -731,13 +824,13 @@ impl DeviceAuth {
                 return Err(TokenErrorCode::SlowDown);
             }
             PairingStatus::Pending => return Err(TokenErrorCode::AuthorizationPending),
-            PairingStatus::Approved { owner } => {
+            PairingStatus::Approved { owner, rights } => {
                 let name = std::mem::take(&mut pairing.name);
                 pairings.remove(hash);
                 if owner {
                     self.inner.signing_in_owner.store(true, Ordering::SeqCst);
                 }
-                return Ok((name, owner));
+                return Ok((name, owner, rights));
             }
         };
 
@@ -748,12 +841,18 @@ impl DeviceAuth {
     }
 
     /// Approves the pairing request with `user_code`, signing its device in
-    /// the next time it asks.
+    /// with `rights` the next time it asks.
     ///
     /// Returns `false` if no request with that code is waiting.
     #[must_use]
-    pub fn approve(&self, user_code: &str) -> bool {
-        self.decide(user_code, PairingStatus::Approved { owner: false })
+    pub fn approve(&self, user_code: &str, rights: DeviceRights) -> bool {
+        self.decide(
+            user_code,
+            PairingStatus::Approved {
+                owner: false,
+                rights,
+            },
+        )
     }
 
     /// Turns down the pairing request with `user_code`.
@@ -898,7 +997,8 @@ impl DeviceAuth {
             "A refresh token for device {device_id} was used twice, which means it was copied, so \
              the device is signed out"
         );
-        self.revoke_device(device_id).await?;
+        // Even the last one with full rights: this is no mistake
+        self.sign_out_device(device_id).await?;
         Ok(())
     }
 
@@ -908,8 +1008,9 @@ impl DeviceAuth {
         &self.inner.db
     }
 
-    /// Signs in a new device called `name`, which the caller checked may do
-    /// so. An empty name becomes "Magic link", and a long one is cut off.
+    /// Signs in a new device called `name` with full rights, which the caller
+    /// checked may do so. An empty name becomes "Magic link", and a long one is
+    /// cut off.
     ///
     /// # Errors
     ///
@@ -920,12 +1021,17 @@ impl DeviceAuth {
             "" => "Magic link".to_string(),
             name => name.chars().take(MAX_NAME_LENGTH).collect(),
         };
-        let device_id = self.create_device(&name, false).await?;
+        let device_id = self.create_device(&name, false, DeviceRights::Full).await?;
         log::info!("'{name}' signed in with a magic link");
         self.issue_tokens(&device_id).await
     }
 
-    async fn create_device(&self, name: &str, owner: bool) -> Result<String, DeviceAuthError> {
+    async fn create_device(
+        &self,
+        name: &str,
+        owner: bool,
+        rights: DeviceRights,
+    ) -> Result<String, DeviceAuthError> {
         let db = &self.inner.db;
         let id = switchy_uuid::new_v4_string();
         let now = to_i64(now().as_secs());
@@ -933,11 +1039,12 @@ impl DeviceAuth {
             .value("id", id.as_str())
             .value("name", name)
             .value("owner", i64::from(owner))
+            .value("rights", rights.as_str())
             .value("created", now)
             .value("last_used", now)
             .execute(&**db)
             .await?;
-        write(&self.inner.active_devices).insert(id.clone());
+        write(&self.inner.active_devices).insert(id.clone(), rights);
         Ok(id)
     }
 
@@ -1082,9 +1189,10 @@ impl DeviceAuth {
         self.is_active(&claims.sub).then_some(claims.sub)
     }
 
-    /// Works out who a request is from, given its bearer token and the value
-    /// of its [`crate::INTERNAL_AUTH_HEADER`] header. Returns `None` when
-    /// neither is one the server takes.
+    /// Works out who a request is from and what they may do by their own
+    /// rights, given its bearer token and the value of its
+    /// [`crate::INTERNAL_AUTH_HEADER`] header. Returns `None` when neither is
+    /// one the server takes.
     ///
     /// The bearer token can be a device's access token, the static token, or
     /// the server's access token for the tunnel.
@@ -1097,9 +1205,9 @@ impl DeviceAuth {
         &self,
         token: Option<&str>,
         internal: Option<&str>,
-    ) -> Result<Option<Principal>, DeviceAuthError> {
+    ) -> Result<Option<Grant>, DeviceAuthError> {
         if internal.is_some_and(crate::is_internal_auth_secret) {
-            return Ok(Some(Principal::Internal));
+            return Ok(self.grant(Principal::Internal));
         }
 
         let Some(token) = token.filter(|token| !token.is_empty()) else {
@@ -1107,20 +1215,27 @@ impl DeviceAuth {
         };
 
         if token.starts_with(PublicToken::HEADER) {
-            return Ok(self.verify_access_token(token).map(Principal::Device));
+            return Ok(self
+                .verify_access_token(token)
+                .and_then(|id| self.grant(Principal::Device(id))));
         }
 
         if let Some(expected) = &self.inner.static_token
             && bool::from(token.as_bytes().ct_eq(expected.as_bytes()))
         {
-            return Ok(Some(Principal::StaticToken));
+            return Ok(self.grant(Principal::StaticToken));
         }
 
         let shared = crate::db::get_client_access_tokens(&self.inner.db).await?;
         Ok(shared
             .iter()
             .find(|shared| bool::from(token.as_bytes().ct_eq(shared.token.as_bytes())))
-            .map(|shared| Principal::SharedToken(shared_token_id(&shared.token))))
+            .and_then(|shared| self.grant(Principal::SharedToken(shared_token_id(&shared.token)))))
+    }
+
+    fn grant(&self, principal: Principal) -> Option<Grant> {
+        let rights = self.own_rights(&principal)?;
+        Some(Grant { principal, rights })
     }
 
     /// Calls `action` with each of the server's access tokens for the tunnel
@@ -1165,6 +1280,7 @@ impl DeviceAuth {
                     created: row.to_value("created")?,
                     last_used: row.to_value("last_used")?,
                     shared: false,
+                    rights: crate::db::rights(row)?,
                 })
             })
             .collect::<Result<Vec<_>, ParseError>>()?;
@@ -1186,6 +1302,7 @@ impl DeviceAuth {
                 created,
                 last_used: created,
                 shared: true,
+                rights: shared.rights,
             }
         }));
         devices.sort_by(|a, b| a.created.cmp(&b.created).then_with(|| a.id.cmp(&b.id)));
@@ -1209,6 +1326,85 @@ impl DeviceAuth {
         })
     }
 
+    /// Whether `device_id` is the last device with full rights, and has to
+    /// stay. While the server doesn't require sign-in, that's only for the sake
+    /// of other devices.
+    fn is_last_full_device(&self, device_id: &str) -> bool {
+        let devices = read(&self.inner.active_devices);
+        devices.get(device_id) == Some(&DeviceRights::Full)
+            && !devices
+                .iter()
+                .any(|(id, rights)| id != device_id && *rights == DeviceRights::Full)
+            && (self.require_sign_in() || devices.len() > 1)
+    }
+
+    /// Changes what a device may do, or whoever has one of the server's access
+    /// tokens for the tunnel. That counts at once.
+    ///
+    /// Returns `false` if it isn't signed in.
+    ///
+    /// # Errors
+    ///
+    /// * [`DeviceChangeError::LastFullDevice`] if it would leave no device with
+    ///   full rights
+    /// * [`DeviceChangeError::DeviceAuth`] if the device can't be updated
+    pub async fn set_device_rights(
+        &self,
+        device_id: &str,
+        rights: DeviceRights,
+    ) -> Result<bool, DeviceChangeError> {
+        let _changing = self.inner.changing_devices.lock().await;
+        let db = &self.inner.db;
+
+        if device_id.starts_with(SHARED_TOKEN_ID_PREFIX) {
+            let Some(shared) = self.shared_token(device_id).await? else {
+                return Ok(false);
+            };
+            crate::db::set_client_access_token_rights(db, &shared.token, rights)
+                .await
+                .map_err(DeviceAuthError::from)?;
+            let before = self.rights_of_shared_token(device_id);
+            write(&self.inner.shared_token_rights).insert(device_id.to_string(), rights);
+            self.lost_rights(before, rights).await?;
+        } else {
+            if !self.is_active(device_id) {
+                return Ok(false);
+            }
+            if rights != DeviceRights::Full && self.is_last_full_device(device_id) {
+                return Err(DeviceChangeError::LastFullDevice);
+            }
+            db.update("auth_devices")
+                .value("rights", rights.as_str())
+                .where_eq("id", device_id)
+                .execute(&**db)
+                .await
+                .map_err(DeviceAuthError::from)?;
+            // A refresh token used twice may have signed it out meanwhile
+            let before = write(&self.inner.active_devices)
+                .get_mut(device_id)
+                .map(|current| std::mem::replace(current, rights));
+            if let Some(before) = before {
+                self.lost_rights(before, rights).await?;
+            }
+        }
+        log::info!("Device {device_id} now has the rights {}", rights.as_str());
+        Ok(true)
+    }
+
+    /// Deletes the magic tokens nobody used if someone had full rights
+    /// `before`, but has fewer `now`: they could sign in again with one of
+    /// theirs, which gives full rights.
+    async fn lost_rights(
+        &self,
+        before: DeviceRights,
+        now: DeviceRights,
+    ) -> Result<(), DeviceAuthError> {
+        if before == DeviceRights::Full && now != before {
+            crate::db::delete_magic_tokens(&self.inner.db).await?;
+        }
+        Ok(())
+    }
+
     /// Signs a device out: its access token stops working at once, and its
     /// refresh tokens are deleted. Its row stays, marked as signed out.
     ///
@@ -1218,13 +1414,21 @@ impl DeviceAuth {
     ///
     /// # Errors
     ///
-    /// * [`DeviceAuthError::Database`] or [`DeviceAuthError::DatabaseFetch`]
-    ///   if the device can't be updated
-    pub async fn revoke_device(&self, device_id: &str) -> Result<bool, DeviceAuthError> {
+    /// * [`DeviceChangeError::LastFullDevice`] if it would leave no device with
+    ///   full rights
+    /// * [`DeviceChangeError::DeviceAuth`] if the device can't be updated
+    pub async fn revoke_device(&self, device_id: &str) -> Result<bool, DeviceChangeError> {
+        let _changing = self.inner.changing_devices.lock().await;
         if device_id.starts_with(SHARED_TOKEN_ID_PREFIX) {
-            return self.revoke_shared_token(device_id).await;
+            return Ok(self.revoke_shared_token(device_id).await?);
         }
+        if self.is_last_full_device(device_id) {
+            return Err(DeviceChangeError::LastFullDevice);
+        }
+        Ok(self.sign_out_device(device_id).await?)
+    }
 
+    async fn sign_out_device(&self, device_id: &str) -> Result<bool, DeviceAuthError> {
         let db = &self.inner.db;
         let revoked = db
             .update("auth_devices")
@@ -1237,22 +1441,32 @@ impl DeviceAuth {
             .where_eq("device_id", device_id)
             .execute(&**db)
             .await?;
-        let was_active = write(&self.inner.active_devices).remove(device_id);
+        let before = write(&self.inner.active_devices).remove(device_id);
+        let was_active = before.is_some();
 
-        if was_active {
+        if let Some(before) = before {
             log::info!("Device {device_id} was signed out");
             self.log_setup_code();
+            self.lost_rights(before, DeviceRights::ListenOnly).await?;
         }
         Ok(was_active || !revoked.is_empty())
     }
 
-    async fn revoke_shared_token(&self, id: &str) -> Result<bool, DeviceAuthError> {
-        let db = &self.inner.db;
-        let Some(shared) = crate::db::get_client_access_tokens(db)
+    /// The server's access token for the tunnel that has `id` in the list of
+    /// devices.
+    async fn shared_token(
+        &self,
+        id: &str,
+    ) -> Result<Option<crate::db::ClientAccessToken>, DeviceAuthError> {
+        Ok(crate::db::get_client_access_tokens(&self.inner.db)
             .await?
             .into_iter()
-            .find(|shared| shared_token_id(&shared.token) == id)
-        else {
+            .find(|shared| shared_token_id(&shared.token) == id))
+    }
+
+    async fn revoke_shared_token(&self, id: &str) -> Result<bool, DeviceAuthError> {
+        let db = &self.inner.db;
+        let Some(shared) = self.shared_token(id).await? else {
             return Ok(false);
         };
 
@@ -1262,6 +1476,8 @@ impl DeviceAuth {
         if let Some(action) = self.inner.on_shared_token_revoked.get() {
             action(&shared.token);
         }
+        self.lost_rights(shared.rights, DeviceRights::ListenOnly)
+            .await?;
         Ok(true)
     }
 }
@@ -1339,15 +1555,17 @@ async fn load_require_sign_in(db: &ConfigDatabase) -> Result<Option<bool>, Devic
         .transpose()?)
 }
 
-async fn load_active_devices(db: &ConfigDatabase) -> Result<BTreeSet<String>, DeviceAuthError> {
+async fn load_active_devices(
+    db: &ConfigDatabase,
+) -> Result<BTreeMap<String, DeviceRights>, DeviceAuthError> {
     Ok(db
         .select("auth_devices")
         .where_eq("revoked", DatabaseValue::Null)
         .execute(&**db)
         .await?
         .iter()
-        .map(|row| row.to_value("id"))
-        .collect::<Result<_, _>>()?)
+        .map(|row| Ok((row.to_value("id")?, crate::db::rights(row)?)))
+        .collect::<Result<_, ParseError>>()?)
 }
 
 /// SHA-256 of a token, in hex. Tokens are 256 random bits, so a fast hash is
@@ -1487,7 +1705,7 @@ mod tests {
     /// Pairs another device, approved by code.
     async fn paired(auth: &DeviceAuth, name: &str) -> TokenResponse {
         let pairing = auth.start_pairing(name, None, LAN).unwrap();
-        assert!(auth.approve(&pairing.user_code));
+        assert!(auth.approve(&pairing.user_code, DeviceRights::Full));
         auth.poll(&pairing.device_code).await.unwrap()
     }
 
@@ -1537,7 +1755,7 @@ mod tests {
         // saved yet
         assert_eq!(
             auth.take_approved_pairing(&hash_token(&first.device_code), now()),
-            Ok(("First".to_string(), true))
+            Ok(("First".to_string(), true, DeviceRights::Full))
         );
         let second = auth.start_pairing("Second", None, LAN).unwrap();
         assert_eq!(
@@ -1565,8 +1783,11 @@ mod tests {
 
         // People can type the code in lower case, without the dash
         let typed = pairing.user_code.replace('-', "").to_lowercase();
-        assert!(auth.approve(&typed));
-        assert!(!auth.approve(&typed), "a code can only be approved once");
+        assert!(auth.approve(&typed, DeviceRights::Full));
+        assert!(
+            !auth.approve(&typed, DeviceRights::Full),
+            "a code can only be approved once"
+        );
 
         forget_last_poll(&auth);
         let tokens = auth.poll(&pairing.device_code).await.unwrap();
@@ -1712,7 +1933,7 @@ mod tests {
             pairing.expires = now().saturating_sub(Duration::from_secs(1));
         }
 
-        assert!(!auth.approve(&pairing.user_code));
+        assert!(!auth.approve(&pairing.user_code, DeviceRights::Full));
         assert_eq!(auth.devices(None).await.unwrap().pending, vec![]);
         assert_eq!(
             rejected(auth.poll(&pairing.device_code).await),
@@ -1876,22 +2097,226 @@ mod tests {
             .unwrap();
         let auth = DeviceAuth::init(db, None, false).await.unwrap();
         let tokens = owner(&auth).await;
-        let device = Principal::Device(tokens.device_id.clone());
-        let shared = Principal::SharedToken(shared_token_id("shared"));
+        // Another one stays with full rights
+        paired(&auth, "Laptop").await;
+        let grant = |principal| Grant {
+            principal,
+            rights: DeviceRights::Full,
+        };
+        let device = grant(Principal::Device(tokens.device_id.clone()));
+        let shared = grant(Principal::SharedToken(shared_token_id("shared")));
+        let anonymous = grant(Principal::Anonymous);
 
         auth.set_require_sign_in(false).await.unwrap();
-        for principal in [&device, &shared, &Principal::Anonymous] {
-            assert!(auth.still_allows(principal), "{principal:?}");
+        for grant in [&device, &shared, &anonymous] {
+            assert!(auth.still_allows(grant), "{grant:?}");
         }
         auth.set_require_sign_in(true).await.unwrap();
-        assert!(!auth.still_allows(&Principal::Anonymous));
-        for principal in [&device, &shared] {
-            assert!(auth.still_allows(principal), "{principal:?}");
-            let id = principal.device_id().unwrap();
+        assert!(!auth.still_allows(&anonymous));
+        for grant in [&device, &shared] {
+            assert!(auth.still_allows(grant), "{grant:?}");
+
+            let id = grant.principal.device_id().unwrap();
+            assert!(
+                auth.set_device_rights(id, DeviceRights::Player)
+                    .await
+                    .unwrap()
+            );
+            assert!(!auth.still_allows(grant), "{grant:?}");
+            let player = Grant {
+                rights: DeviceRights::Player,
+                ..grant.clone()
+            };
+            assert!(auth.still_allows(&player), "{player:?}");
+            // It could do as much without signing in
+            auth.set_require_sign_in(false).await.unwrap();
+            assert!(auth.still_allows(grant), "{grant:?}");
+            auth.set_require_sign_in(true).await.unwrap();
+
             assert!(auth.revoke_device(id).await.unwrap());
-            assert!(!auth.still_allows(principal), "{principal:?}");
+            assert!(!auth.still_allows(&player), "{player:?}");
         }
-        assert!(auth.still_allows(&Principal::Internal));
+        assert!(auth.still_allows(&grant(Principal::Internal)));
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn an_access_token_grants_what_its_device_may() {
+        let auth = auth().await;
+        owner(&auth).await;
+        let pairing = auth.start_pairing("Display", None, LAN).unwrap();
+        assert!(auth.approve(&pairing.user_code, DeviceRights::ListenOnly));
+        let tokens = auth.poll(&pairing.device_code).await.unwrap();
+
+        let grant = auth
+            .authenticate(Some(&tokens.access_token), None)
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(grant.principal, Principal::Device(tokens.device_id));
+        assert_eq!(grant.rights, DeviceRights::ListenOnly);
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn rights_are_kept_across_restarts() {
+        let db = config_db().await;
+        db.insert("client_access_tokens")
+            .value("token", "shared")
+            .value("client_id", "client")
+            .execute(&*db)
+            .await
+            .unwrap();
+        let auth = DeviceAuth::init(db.clone(), None, false).await.unwrap();
+        owner(&auth).await;
+        let phone = paired(&auth, "Phone").await.device_id;
+        let shared = shared_token_id("shared");
+        for id in [&phone, &shared] {
+            assert!(
+                auth.set_device_rights(id, DeviceRights::ListenOnly)
+                    .await
+                    .unwrap()
+            );
+        }
+        assert!(
+            !auth
+                .set_device_rights("nobody", DeviceRights::Player)
+                .await
+                .unwrap()
+        );
+
+        let auth = DeviceAuth::init(db, None, false).await.unwrap();
+
+        assert_eq!(auth.shared_token_rights("shared"), DeviceRights::ListenOnly);
+        let mut devices = auth.devices(None).await.unwrap().devices;
+        devices.sort_by(|a, b| a.name.cmp(&b.name));
+        assert_eq!(
+            devices
+                .iter()
+                .map(|x| (x.name.as_str(), x.rights))
+                .collect::<Vec<_>>(),
+            [
+                ("Magic links", DeviceRights::ListenOnly),
+                ("Owner's laptop", DeviceRights::Full),
+                ("Phone", DeviceRights::ListenOnly),
+            ]
+        );
+        let grant = Grant {
+            principal: Principal::Device(phone),
+            rights: DeviceRights::ListenOnly,
+        };
+        assert!(auth.still_allows(&grant));
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn who_loses_full_rights_keeps_no_magic_token() {
+        let auth = auth().await;
+        owner(&auth).await;
+        let laptop = paired(&auth, "Laptop").await.device_id;
+        let tablet = paired(&auth, "Tablet").await.device_id;
+        let set = async |id: &str, rights| {
+            assert!(auth.set_device_rights(id, rights).await.unwrap());
+        };
+        let link = async || crate::create_magic_token(auth.db(), None).await.unwrap();
+        let works =
+            async |token: &str| crate::db::take_magic_token(auth.db(), token).await.unwrap();
+
+        let token = link().await;
+        set(&laptop, DeviceRights::Full).await;
+        assert!(works(&token).await);
+
+        let token = link().await;
+        set(&laptop, DeviceRights::Player).await;
+        assert!(!works(&token).await);
+
+        // It couldn't make one anymore
+        let token = link().await;
+        set(&laptop, DeviceRights::ListenOnly).await;
+        assert!(auth.revoke_device(&laptop).await.unwrap());
+        assert!(works(&token).await);
+
+        let token = link().await;
+        assert!(auth.revoke_device(&tablet).await.unwrap());
+        assert!(!works(&token).await);
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn the_last_device_with_full_rights_stays() {
+        let auth = auth().await;
+        let first = owner(&auth).await.device_id;
+        let last = |result| matches!(result, Err(DeviceChangeError::LastFullDevice));
+
+        assert!(last(
+            auth.set_device_rights(&first, DeviceRights::Player).await
+        ));
+        assert!(last(auth.revoke_device(&first).await));
+
+        let second = paired(&auth, "Phone").await.device_id;
+        // Only one of two at once gets through
+        let (a, b) = switchy_async::join!(
+            auth.set_device_rights(&first, DeviceRights::ListenOnly),
+            auth.set_device_rights(&second, DeviceRights::ListenOnly),
+        );
+        assert_ne!(last(a), last(b));
+
+        // A server that everyone may use only keeps it for other devices
+        auth.set_require_sign_in(false).await.unwrap();
+        let (full, limited) = {
+            let devices = read(&auth.inner.active_devices);
+            if devices[&first] == DeviceRights::Full {
+                (first, second)
+            } else {
+                (second, first)
+            }
+        };
+        assert!(last(auth.revoke_device(&full).await));
+        assert!(auth.revoke_device(&limited).await.unwrap());
+        assert!(auth.revoke_device(&full).await.unwrap());
+        assert!(!auth.has_devices());
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn devices_from_before_there_were_rights_have_full_rights() {
+        let db = ConfigDatabase {
+            database: Arc::new(
+                switchy::database_connection::init_sqlite_sqlx(None)
+                    .await
+                    .unwrap(),
+            ),
+        };
+        MigrationTestBuilder::new(get_sqlite_config_migrations().await.unwrap())
+            .with_table_name("__moosicbox_schema_migrations")
+            .with_data_before("2026-12-27-140000_add_rights_to_devices", |db| {
+                Box::pin(async move {
+                    db.insert("auth_devices")
+                        .value("id", "old")
+                        .value("name", "Old")
+                        .value("created", 1)
+                        .value("last_used", 1)
+                        .execute(db)
+                        .await?;
+                    db.insert("client_access_tokens")
+                        .value("token", "shared")
+                        .value("client_id", "client")
+                        .execute(db)
+                        .await?;
+                    Ok(())
+                })
+            })
+            .run(&*db)
+            .await
+            .unwrap();
+
+        let auth = DeviceAuth::init(db, None, false).await.unwrap();
+
+        let devices = auth.devices(None).await.unwrap().devices;
+        assert_eq!(devices.len(), 2);
+        for device in devices {
+            assert_eq!(device.rights, DeviceRights::Full, "{}", device.name);
+        }
+        assert_eq!(
+            auth.own_rights(&Principal::Device("old".to_string())),
+            Some(DeviceRights::Full)
+        );
     }
 
     #[test_log::test(switchy_async::test)]
@@ -2064,7 +2489,10 @@ mod tests {
 
         let check = |token: &'static str| {
             let auth = auth.clone();
-            async move { auth.authenticate(Some(token), None).await.unwrap() }
+            async move {
+                let grant = auth.authenticate(Some(token), None).await.unwrap();
+                grant.map(|grant| grant.principal)
+            }
         };
         assert_eq!(check("static-secret").await, Some(Principal::StaticToken));
         assert_eq!(
@@ -2076,13 +2504,15 @@ mod tests {
         assert_eq!(
             auth.authenticate(Some(&tokens.access_token), None)
                 .await
-                .unwrap(),
+                .unwrap()
+                .map(|grant| grant.principal),
             Some(Principal::Device(tokens.device_id))
         );
         assert_eq!(
             auth.authenticate(None, crate::internal_auth_secret())
                 .await
-                .unwrap(),
+                .unwrap()
+                .map(|grant| grant.principal),
             Some(Principal::Internal)
         );
         assert_eq!(auth.authenticate(None, Some("guess")).await.unwrap(), None);
@@ -2147,8 +2577,12 @@ mod tests {
             move |token| lock(&revoked).push(token.to_string())
         });
 
-        let principal = auth.authenticate(Some("old"), None).await.unwrap().unwrap();
-        let mut devices = auth.devices(principal.device_id()).await.unwrap().devices;
+        let grant = auth.authenticate(Some("old"), None).await.unwrap().unwrap();
+        let mut devices = auth
+            .devices(grant.principal.device_id())
+            .await
+            .unwrap()
+            .devices;
         devices.sort_by(|a, b| a.name.cmp(&b.name));
         assert_eq!(
             devices

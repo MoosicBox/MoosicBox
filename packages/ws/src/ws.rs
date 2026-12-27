@@ -16,6 +16,7 @@ use std::{
 
 use async_trait::async_trait;
 use moosicbox_audio_zone::models::CreateAudioZone;
+use moosicbox_auth_models::DeviceRights;
 use moosicbox_json_utils::database::DatabaseFetchError;
 use moosicbox_session::{
     get_session_playlist,
@@ -35,8 +36,8 @@ use thiserror::Error;
 
 use crate::models::{
     AudioZoneWithSessionsPayload, ConnectionIdPayload, ConnectionsPayload, DownloadEventPayload,
-    InboundPayload, OutboundPayload, PlaybackError, PlaybackErrorPayload, ScanEventPayload,
-    SessionUpdatedPayload, SessionsPayload, YoutubeAuthHealthPayload,
+    InboundPayload, OutboundPayload, PlaybackError, PlaybackErrorPayload, Refused, RefusedPayload,
+    ScanEventPayload, SessionUpdatedPayload, SessionsPayload, YoutubeAuthHealthPayload,
 };
 
 /// The ID of the connection the server's own outputs are registered with.
@@ -64,6 +65,8 @@ pub struct WebsocketContext {
     pub profile: Option<String>,
     /// Registered player actions that execute when sessions are updated.
     pub player_actions: Vec<(u64, PlayerAction)>,
+    /// What the client's device may do.
+    pub rights: DeviceRights,
 }
 
 /// Errors that can occur when sending websocket messages.
@@ -211,6 +214,10 @@ pub async fn disconnect(
 
 /// Processes an incoming websocket message and routes it to the appropriate handler.
 ///
+/// Every message of a client comes through here, whether straight from it or through the
+/// tunnel. One that the client's device doesn't have the rights for does nothing: the client
+/// is told so ([`OutboundPayload::Refused`]).
+///
 /// # Errors
 ///
 /// * If the incoming JSON cannot be deserialized into [`InboundPayload`]
@@ -231,6 +238,7 @@ pub async fn disconnect(
 ///     connection_id: "client-1".to_string(),
 ///     profile: Some("default".to_string()),
 ///     player_actions: vec![],
+///     ..Default::default()
 /// };
 /// let body = json!({"type": "PING"});
 ///
@@ -250,7 +258,48 @@ pub async fn process_message(
         WebsocketMessageError::InvalidMessageType
     })?;
 
+    if context.rights < payload.required_rights() {
+        return refuse(sender, &payload, &context).await;
+    }
+
     message(config_db, sender, payload, &context).await
+}
+
+/// Tells the client why `payload` isn't done.
+async fn refuse(
+    sender: &impl WebsocketSender,
+    payload: &InboundPayload,
+    context: &WebsocketContext,
+) -> Result<Response, WebsocketMessageError> {
+    let rights = context.rights;
+    log::warn!(
+        "Refused {payload} from {} with the rights {}",
+        context.connection_id,
+        rights.as_str()
+    );
+    let message_type = serde_json::to_value(payload)?["type"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let refused = OutboundPayload::Refused(RefusedPayload {
+        payload: Refused {
+            message_type,
+            rights,
+            required_rights: payload.required_rights(),
+            message: rights.refusal().to_string(),
+        },
+    });
+    sender
+        .send(
+            &context.connection_id,
+            &serde_json::to_value(refused)?.to_string(),
+        )
+        .await?;
+
+    Ok(Response {
+        status_code: 403,
+        body: rights.refusal().into(),
+    })
 }
 
 /// Errors that can occur when processing a websocket message.
@@ -1050,6 +1099,7 @@ async fn get_connection_id(
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+    use strum::VariantNames as _;
 
     #[test_log::test]
     fn test_websocket_context_default() {
@@ -1066,6 +1116,7 @@ mod tests {
             connection_id: "test-123".to_string(),
             profile: Some("my-profile".to_string()),
             player_actions: vec![],
+            rights: DeviceRights::Full,
         };
 
         let context2 = context1.clone();
@@ -1181,6 +1232,92 @@ mod tests {
         }
     }
 
+    /// Every message a client can send, and the rights it needs.
+    fn messages() -> Vec<(serde_json::Value, DeviceRights)> {
+        use DeviceRights::{Full, ListenOnly, Player};
+        let target = serde_json::json!({"type": "AUDIO_ZONE", "audioZoneId": 1});
+        [
+            ("PING", ListenOnly, serde_json::json!({})),
+            ("GET_CONNECTION_ID", ListenOnly, serde_json::json!({})),
+            ("GET_SESSIONS", ListenOnly, serde_json::json!({})),
+            (
+                "CREATE_SESSION",
+                Player,
+                serde_json::json!({"name": "a", "playlist": {"items": []}}),
+            ),
+            (
+                "UPDATE_SESSION",
+                Player,
+                serde_json::json!({"sessionId": 1, "profile": "a", "playbackTarget": target}),
+            ),
+            (
+                "DELETE_SESSION",
+                Player,
+                serde_json::json!({"sessionId": 1}),
+            ),
+            (
+                "REGISTER_CONNECTION",
+                Player,
+                serde_json::json!({"connectionId": "a", "name": "a", "players": []}),
+            ),
+            ("REGISTER_PLAYERS", Player, serde_json::json!([])),
+            (
+                "SET_SEEK",
+                Player,
+                serde_json::json!({
+                    "sessionId": 1, "profile": "a", "playbackTarget": target, "seek": 1,
+                }),
+            ),
+            ("CREATE_AUDIO_ZONE", Full, serde_json::json!({"name": "a"})),
+        ]
+        .into_iter()
+        .map(|(type_, rights, payload)| {
+            (
+                serde_json::json!({"type": type_, "payload": payload}),
+                rights,
+            )
+        })
+        .collect()
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn a_message_needs_the_rights_that_the_table_says() {
+        let mut known = std::collections::BTreeSet::new();
+        let database = switchy_database_connection::init_sqlite_sqlx(None)
+            .await
+            .unwrap();
+        let config_db: ConfigDatabase =
+            Arc::new(database as Box<dyn switchy_database::Database>).into();
+
+        for (message, required) in messages() {
+            let payload: InboundPayload = serde_json::from_value(message.clone()).unwrap();
+            assert_eq!(payload.required_rights(), required, "{message}");
+            known.insert(payload.as_ref().to_string());
+
+            for rights in DeviceRights::ALL.into_iter().filter(|x| *x < required) {
+                let sender = RecordingMockSender::new();
+                let context = WebsocketContext {
+                    connection_id: "1".to_string(),
+                    rights,
+                    ..WebsocketContext::default()
+                };
+                let response = process_message(&config_db, message.clone(), context, &sender)
+                    .await
+                    .unwrap();
+                assert_eq!(response.status_code, 403, "{message} with {rights:?}");
+                assert!(sender.send_called.load(Ordering::SeqCst));
+                assert!(!sender.send_all_called.load(Ordering::SeqCst));
+                assert!(!sender.send_all_except_called.load(Ordering::SeqCst));
+            }
+        }
+
+        let all = InboundPayload::VARIANTS
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(known, all, "a message isn't in the table");
+    }
+
     #[test_log::test]
     fn test_connect_returns_success_response() {
         let sender = MockWebsocketSender;
@@ -1188,6 +1325,7 @@ mod tests {
             connection_id: "test-conn-123".to_string(),
             profile: Some("default".to_string()),
             player_actions: vec![],
+            rights: DeviceRights::Full,
         };
 
         let response = connect(&sender, &context);
@@ -1384,6 +1522,7 @@ mod tests {
             connection_id: "test-conn".to_string(),
             profile: None,
             player_actions: vec![],
+            rights: DeviceRights::Full,
         };
 
         let result =
@@ -1425,6 +1564,7 @@ mod tests {
             connection_id: "test-conn".to_string(),
             profile: None,
             player_actions: vec![],
+            rights: DeviceRights::Full,
         };
 
         let result =
@@ -1514,6 +1654,7 @@ mod tests {
             connection_id: "scan-conn".to_string(),
             profile: None,
             player_actions: vec![],
+            rights: DeviceRights::Full,
         };
 
         let result =
@@ -1555,6 +1696,7 @@ mod tests {
             connection_id: "scan-conn".to_string(),
             profile: None,
             player_actions: vec![],
+            rights: DeviceRights::Full,
         };
 
         let result =
