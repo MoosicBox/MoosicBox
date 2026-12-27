@@ -2,7 +2,8 @@
 //!
 //! This crate provides high-level helper functions for common music API operations,
 //! simplifying tasks like enabling scanning, checking scan status, and performing
-//! scans across different music sources.
+//! scans across different music sources. [`tracks`] lists tracks by ID for the
+//! services that answer only one at a time.
 //!
 //! # Features
 //!
@@ -14,3 +15,4 @@
 
 #[cfg(feature = "scan")]
 pub mod scan;
+pub mod tracks;

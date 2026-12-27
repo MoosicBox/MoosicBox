@@ -37,6 +37,12 @@ let enabled = scan::scan_enabled(&music_api, &db).await?;
 scan::scan(&music_api, &db).await?;
 ```
 
+The `tracks` module lists tracks by ID for services that answer only one track
+at a time:
+
+- `tracks_by_ids` - Fetches the tracks a few at a time, in the order asked for,
+  as pages. Tracks the service doesn't have any more are left out
+
 ## License
 
 See the [LICENSE](../../../LICENSE) file for license details.

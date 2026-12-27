@@ -58,7 +58,6 @@ pub mod models;
 
 use std::sync::{Arc, LazyLock};
 
-use itertools::Itertools as _;
 use models::{TidalAlbum, TidalArtist, TidalSearchResults, TidalTrack};
 #[cfg(feature = "db")]
 use switchy::database::{DatabaseError, profiles::LibraryDatabase};
@@ -3634,69 +3633,28 @@ impl MusicApi for TidalMusicApi {
             .inner_into());
         };
 
-        let offset = offset.unwrap_or(0) as usize;
-        let offset = if offset > track_ids.len() {
-            track_ids.len()
-        } else {
-            offset
-        };
-        let limit = limit.unwrap_or(30) as usize;
-        let limit = if limit > track_ids.len() {
-            track_ids.len()
-        } else {
-            limit
-        };
+        #[cfg(feature = "db")]
+        let db = self.db.clone();
 
-        let track_ids = &track_ids[offset..limit];
-        let mut all_tracks = vec![];
+        moosicbox_music_api_helpers::tracks::tracks_by_ids(track_ids, offset, limit, move |id| {
+            #[cfg(feature = "db")]
+            let db = db.clone();
 
-        let chunks = track_ids
-            .iter()
-            .chunks(10)
-            .into_iter()
-            .map(|x| x.into_iter().collect_vec())
-            .collect_vec();
-
-        for chunk in chunks {
-            let mut tracks = vec![];
-
-            for track_id in chunk {
-                tracks.push(track(
+            async move {
+                Ok(track(
                     #[cfg(feature = "db")]
-                    &self.db,
-                    track_id,
+                    &db,
+                    &id,
                     None,
                     None,
                     None,
                     None,
-                ));
+                )
+                .await?
+                .into())
             }
-
-            let tracks = futures::future::join_all(tracks).await;
-            let tracks = tracks.into_iter().collect::<Result<Vec<_>, _>>();
-            let tracks = match tracks {
-                Ok(tracks) => tracks,
-                Err(e) => {
-                    moosicbox_assert::die_or_err!(
-                        moosicbox_music_api::Error::Other(Box::new(e)),
-                        "Failed to fetch track: {e:?}",
-                    );
-                }
-            };
-            all_tracks.extend(tracks);
-        }
-
-        Ok(PagingResponse {
-            page: Page::WithTotal {
-                items: all_tracks.into_iter().map(Into::into).collect(),
-                offset: u32::try_from(offset).unwrap(),
-                limit: u32::try_from(limit).unwrap(),
-                total: u32::try_from(track_ids.len()).unwrap(),
-            },
-            fetch: Arc::new(Mutex::new(Box::new(move |_offset, _count| {
-                Box::pin(async move { unimplemented!("Fetching tracks is not implemented") })
-            }))),
         })
+        .await
     }
 
     async fn album_tracks(

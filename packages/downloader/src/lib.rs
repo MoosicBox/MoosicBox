@@ -645,10 +645,14 @@ pub async fn get_create_download_tasks(
     Ok(tasks)
 }
 
+/// Tracks the source doesn't have any more are left out, unless that leaves
+/// none.
+///
 /// # Errors
 ///
 /// * If there is a database error
 /// * If there are errors fetching track/album/artist info
+/// * If the source has none of the tracks
 /// * If IDs fail to parse
 /// * If given an invalid `ApiSource`
 pub async fn get_create_download_tasks_for_track_ids(
@@ -663,6 +667,10 @@ pub async fn get_create_download_tasks_for_track_ids(
         "get_create_download_tasks_for_track_ids: track_ids={track_ids:?} tracks={:?}",
         tracks.items()
     );
+
+    if tracks.is_empty() && !track_ids.is_empty() {
+        return Err(GetCreateDownloadTasksError::NotFound);
+    }
 
     get_create_download_tasks_for_tracks(api, &tracks, download_path, source, quality).await
 }
@@ -1767,6 +1775,39 @@ mod test {
             result.unwrap(),
             DownloadApiSource::Api(TIDAL_API_SOURCE.clone())
         );
+    }
+
+    /// Which of the tracks `asked` for by ID get a download, from a service
+    /// that only has track 1.
+    async fn downloads_of(
+        asked: &[Id],
+    ) -> Result<Vec<CreateDownloadTask>, GetCreateDownloadTasksError> {
+        let api = moosicbox_media_api::test_utils::FakeMusicApi::new(TIDAL_API_SOURCE.clone())
+            .with_tracks(vec![Track {
+                id: 1.into(),
+                track_source: TIDAL_API_SOURCE.clone().into(),
+                api_source: TIDAL_API_SOURCE.clone(),
+                ..Default::default()
+            }]);
+        get_create_download_tasks_for_track_ids(&api, asked, Path::new("/music"), None, None).await
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn tracks_that_are_gone_are_left_out_unless_all_are() {
+        let tasks = downloads_of(&[1.into(), 2.into()]).await.unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert!(matches!(
+            &tasks[0].item,
+            DownloadItem::Track { track_id, .. } if *track_id == Id::Number(1)
+        ));
+
+        assert!(matches!(
+            downloads_of(&[2.into(), 3.into()]).await,
+            Err(GetCreateDownloadTasksError::NotFound)
+        ));
+
+        // Nothing asked for isn't an error
+        assert_eq!(downloads_of(&[]).await.unwrap().len(), 0);
     }
 
     #[test_log::test]
