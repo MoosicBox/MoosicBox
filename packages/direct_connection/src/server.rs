@@ -52,7 +52,8 @@ impl DirectServer {
                     if devices.contains(&peer.peer) {
                         Ok(Admitted::new())
                     } else {
-                        log::warn!("Refused a direct connection from {}", peer.peer);
+                        // Anyone can try, as often as they like
+                        log::debug!("Refused a direct connection from {}", peer.peer);
                         Err(LinkRefusal::new(UNKNOWN_DEVICE, "unknown device"))
                     }
                 })
