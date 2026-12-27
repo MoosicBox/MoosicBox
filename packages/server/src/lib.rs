@@ -61,6 +61,8 @@ mod backup;
 mod cors;
 #[cfg(feature = "sqlite")]
 pub(crate) mod db;
+#[cfg(feature = "simulator")]
+mod direct;
 mod events;
 mod http_server;
 #[cfg(feature = "player")]
@@ -881,6 +883,9 @@ pub async fn run<T>(
             }
         };
 
+    #[cfg(feature = "simulator")]
+    let direct_app = app.clone();
+
     let (http_server_handle, http_server, ip) = match listener {
         // In a simulation the address is one of the simulated network
         #[cfg(feature = "simulator")]
@@ -1027,6 +1032,14 @@ pub async fn run<T>(
         }
     }
 
+    // Nothing after this ends the start early, which would leave them open
+    #[cfg(feature = "simulator")]
+    let direct_closed = direct::start(direct_app, cancellation_token.clone())
+        .await
+        .inspect_err(|e| log::error!("Can't take direct connections: {e}"))
+        .ok()
+        .flatten();
+
     let resp = on_startup(http_server_handle);
 
     log::info!("MoosicBox Server started on {ip}:{service_port}");
@@ -1136,6 +1149,14 @@ pub async fn run<T>(
                 moosicbox_downloader::stop_all_downloads().await;
             }
             cancellation_token.cancel();
+
+            #[cfg(feature = "simulator")]
+            if let Some(closed) = direct_closed {
+                log::debug!("Closing direct connections...");
+                if let Err(e) = closed.await {
+                    log::error!("Failed to close direct connections: {e:?}");
+                }
+            }
 
             #[cfg(feature = "tunnel")]
             if let Some(handle) = tunnel_handle {

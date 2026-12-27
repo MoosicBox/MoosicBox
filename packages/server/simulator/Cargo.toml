@@ -15,6 +15,10 @@ examples = false
 
 # The server does not start without a database
 [[test]]
+name              = "direct_connection"
+required-features = ["sqlite"]
+
+[[test]]
 name              = "whole_run"
 required-features = ["sqlite"]
 
@@ -51,10 +55,16 @@ serde_json = { workspace = true, features = ["std"] }
 strum      = { workspace = true, features = ["derive", "std"] }
 
 [dev-dependencies]
-moosicbox_schema  = { workspace = true, features = ["sqlite"] }
-moosicbox_session = { workspace = true, features = ["events"] }
+moosicbox_app_state         = { workspace = true }
+moosicbox_direct_connection = { workspace = true, features = ["simulator"] }
+moosicbox_schema            = { workspace = true, features = ["sqlite"] }
+moosicbox_session           = { workspace = true, features = ["events"] }
 
+switchy_connect  = { workspace = true, features = ["simulator"] }
 switchy_database = { workspace = true, features = ["simulator"] }
+switchy_env      = { workspace = true, features = ["simulator"] }
+switchy_http     = { workspace = true, features = ["simulator"] }
+switchy_p2p      = { workspace = true, features = ["simulator"] }
 
 test-log = { workspace = true }
 
