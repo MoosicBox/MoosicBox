@@ -372,8 +372,10 @@ impl AppState {
             .map_err(SendWsMessageError::WebsocketSend)?;
         self.watch_outbox(outbox);
 
-        if handle_update {
-            self.apply_own_update(message);
+        if handle_update && let Some(update) = own_update(message) {
+            // The next command builds on it, even when a player is slow to follow
+            self.apply_session_update(&update).await;
+            self.play_own_update(update, true);
         }
 
         Ok(())
@@ -439,25 +441,20 @@ impl AppState {
             .queue(outgoing(&message))
             .map_err(SendWsMessageError::WebsocketSend)?;
 
-        if handle_update {
-            self.apply_own_update(message);
+        if handle_update && let Some(update) = own_update(message) {
+            self.play_own_update(update, false);
         }
 
         Ok(())
     }
 
     /// Applies an update that was sent to the server to local players as well, after
-    /// those before it.
-    fn apply_own_update(&self, message: InboundPayload) {
-        let update = match message {
-            InboundPayload::UpdateSession(payload) => payload.payload.into(),
-            InboundPayload::SetSeek(payload) => seek_update(payload.payload),
-            _ => return,
-        };
+    /// those before it, and to its session unless it is `applied` there already.
+    fn play_own_update(&self, update: ApiUpdateSession, applied: bool) {
         let state = self.clone();
         self.ws_updates
             .spawn("moosicbox_app_state: apply own update", async move {
-                if let Err(e) = state.handle_playback_update(&update, true).await {
+                if let Err(e) = state.play_update(&update, true, applied).await {
                     log::error!("Failed to apply own update: {e:?}");
                 }
             });
@@ -659,7 +656,7 @@ impl AppState {
             if let Some(active) = update.active {
                 session.active = active;
             }
-            if let Some(playing) = update.playing {
+            if let Some(playing) = update.sets_playing() {
                 session.playing = playing;
             }
             if let Some(volume) = update.volume {
@@ -692,7 +689,7 @@ impl AppState {
         drop(binding);
 
         // A paused or stopped session isn't waiting for audio
-        let halted = update.playing == Some(false) || update.stop == Some(true);
+        let halted = update.sets_playing() == Some(false);
         let buffering = if halted {
             Some(false)
         } else {
@@ -770,11 +767,22 @@ impl AppState {
     /// # Ok(())
     /// # }
     /// ```
-    #[allow(clippy::cognitive_complexity)]
     pub async fn handle_playback_update(
         &self,
         update: &ApiUpdateSession,
         trigger_events: bool,
+    ) -> Result<(), AppStateError> {
+        self.play_update(update, trigger_events, false).await
+    }
+
+    /// [`Self::handle_playback_update`], for an update that may be `applied` to its session
+    /// already: doing that again could undo a later one.
+    #[allow(clippy::cognitive_complexity)]
+    async fn play_update(
+        &self,
+        update: &ApiUpdateSession,
+        trigger_events: bool,
+        applied: bool,
     ) -> Result<(), AppStateError> {
         log::debug!("handle_playback_update: {update:?}");
 
@@ -784,7 +792,9 @@ impl AppState {
             }
         }
 
-        self.apply_session_update(update).await;
+        if !applied {
+            self.apply_session_update(update).await;
+        }
 
         let players = self
             .get_players(update.session_id, Some(&update.playback_target))
@@ -847,6 +857,15 @@ impl AppState {
         }
 
         Ok(())
+    }
+}
+
+/// What a message to the server changes about a session, if anything.
+fn own_update(message: InboundPayload) -> Option<ApiUpdateSession> {
+    match message {
+        InboundPayload::UpdateSession(payload) => Some(payload.payload.into()),
+        InboundPayload::SetSeek(payload) => Some(seek_update(payload.payload)),
+        _ => None,
     }
 }
 
@@ -1006,6 +1025,52 @@ mod tests {
         switchy_async::time::sleep(std::time::Duration::from_millis(1500)).await;
         assert_eq!(told.load(Ordering::SeqCst), 1);
         assert!(state.ws_outbox.read().await.is_empty());
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_a_command_shows_in_its_session_at_once_even_when_players_are_slow() {
+        let state =
+            crate::AppState::new().with_on_before_handle_playback_update_listener(|_| async {
+                switchy_async::time::sleep(std::time::Duration::from_millis(100)).await;
+            });
+        *state.current_sessions.write().await = vec![create_test_session(1, "Session")];
+
+        for position in 1..=3 {
+            state
+                .queue_ws_message(update(|x| x.position = Some(position)), true)
+                .await
+                .unwrap();
+            let sessions = state.current_sessions.read().await.clone();
+            assert_eq!(sessions[0].position, Some(position));
+        }
+
+        // The players catching up must not bring back what was before
+        for _ in 0..40 {
+            switchy_async::time::sleep(std::time::Duration::from_millis(10)).await;
+            let sessions = state.current_sessions.read().await.clone();
+            assert_eq!(sessions[0].position, Some(3));
+        }
+    }
+
+    type Set = fn(&mut UpdateSession);
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_starting_and_stopping_a_session_shows_whether_it_plays() {
+        let state = crate::AppState::new();
+        *state.current_sessions.write().await = vec![create_test_session(1, "Session")];
+
+        let changes: [(Set, bool); 5] = [
+            (|x| x.play = Some(true), true),
+            (|x| x.stop = Some(true), false),
+            (|x| x.playing = Some(true), true),
+            (|x| x.position = Some(1), true),
+            (|x| x.playing = Some(false), false),
+        ];
+        for (set, playing) in changes {
+            state.queue_ws_message(update(set), true).await.unwrap();
+            let sessions = state.current_sessions.read().await.clone();
+            assert_eq!(sessions[0].playing, playing);
+        }
     }
 
     #[test_log::test]

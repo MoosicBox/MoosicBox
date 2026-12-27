@@ -1624,11 +1624,12 @@ pub fn session_updated(
 
         partials.extend(play_queue::play_queue_content(state));
     }
-    if let Some(playing) = update.playing {
+    let sets_playing = update.sets_playing();
+    if let Some(playing) = sets_playing {
         log::debug!("session_updated: rendering play button");
         partials.extend(player_play_button(playing));
     }
-    if update.seek.is_some() || update.playing.is_some() || update.buffering.is_some() {
+    if update.seek.is_some() || sets_playing.is_some() || update.buffering.is_some() {
         // The state's item, which knows a video's chapters even when the
         // queue doesn't
         let item = state
@@ -3078,6 +3079,27 @@ mod tests {
             &session,
         ));
         assert!(html.contains("The middle"), "{html}");
+    }
+
+    #[test]
+    fn starting_or_stopping_a_session_shows_in_the_play_button() {
+        let play_button = |update: &ApiUpdateSession| {
+            markup(&session_updated(
+                &State::default(),
+                update,
+                &ApiSession::default(),
+            ))
+        };
+        let started = play_button(&ApiUpdateSession {
+            play: Some(true),
+            ..Default::default()
+        });
+        assert!(started.contains("pause-button"), "{started}");
+        let stopped = play_button(&ApiUpdateSession {
+            stop: Some(true),
+            ..Default::default()
+        });
+        assert!(stopped.contains("play-button-white.svg"), "{stopped}");
     }
 
     #[test]

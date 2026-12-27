@@ -498,6 +498,19 @@ pub struct ApiUpdateSession {
     pub buffering: Option<bool>,
 }
 
+impl ApiUpdateSession {
+    /// Whether the session plays from this update on, when the update says: one that starts it
+    /// (`play`) or stops it (`stop`) does, as much as one that sets `playing`.
+    #[must_use]
+    pub const fn sets_playing(&self) -> Option<bool> {
+        match (self.stop, self.play) {
+            (Some(true), _) => Some(false),
+            (_, Some(true)) => Some(true),
+            _ => self.playing,
+        }
+    }
+}
+
 /// API representation of updated playlist data for a session.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
