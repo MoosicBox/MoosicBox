@@ -19,7 +19,6 @@ use std::{
 
 use async_trait::async_trait;
 use futures::{Stream, StreamExt};
-#[cfg(any(feature = "raw-sql", feature = "schema"))]
 use sqlx::Connection as _;
 use sqlx::{
     Column, Executor, MySql, MySqlConnection, MySqlPool, Row, Statement, Transaction, TypeInfo,
@@ -351,6 +350,7 @@ impl<T: Expression + ?Sized> ToParam for T {
 #[derive(Debug)]
 pub struct MysqlSqlxTransaction {
     transaction: Arc<Mutex<Option<Transaction<'static, MySql>>>>,
+    interrupted: Arc<AtomicBool>,
 }
 
 impl MysqlSqlxTransaction {
@@ -359,6 +359,49 @@ impl MysqlSqlxTransaction {
     pub fn new(transaction: Transaction<'static, MySql>) -> Self {
         Self {
             transaction: Arc::new(Mutex::new(Some(transaction))),
+            interrupted: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
+/// Run a statement of a transaction, while its lock is held. `interrupted` stays set if the
+/// statement is cancelled: it may have run or not, and sqlx may have rolled back all of the
+/// transaction, after which the server would commit each further statement by itself.
+async fn run_in_transaction<T>(
+    interrupted: &AtomicBool,
+    statement: impl Future<Output = Result<T, DatabaseError>> + Send,
+) -> Result<T, DatabaseError> {
+    if interrupted.swap(true, Ordering::SeqCst) {
+        return Err(DatabaseError::TransactionInterrupted);
+    }
+    let result = statement.await;
+    interrupted.store(false, Ordering::SeqCst);
+    result
+}
+
+/// Begin a transaction that is rolled back if this is cancelled.
+///
+/// sqlx only knows of the transaction once the server has answered `BEGIN`. Cancelled before that,
+/// it would return the connection to the pool with the transaction open. So a task of its own
+/// waits for the answer, and drops the transaction if nobody takes it.
+async fn begin(pool: &MySqlPool) -> Result<Transaction<'static, MySql>, sqlx::Error> {
+    let pool = pool.clone();
+    tokio::spawn(async move { pool.begin().await })
+        .await
+        .map_err(|e| sqlx::Error::Io(std::io::Error::other(e)))?
+}
+
+/// Where a statement that takes several queries runs them, in a transaction of its own.
+enum Session<'a> {
+    Pool(&'a MySqlPool),
+    Transaction(&'a mut MySqlConnection),
+}
+
+impl Session<'_> {
+    async fn begin(&mut self) -> Result<Transaction<'_, MySql>, sqlx::Error> {
+        match self {
+            Self::Pool(pool) => begin(pool).await,
+            Self::Transaction(connection) => sqlx::Connection::begin(&mut **connection).await,
         }
     }
 }
@@ -551,10 +594,9 @@ impl Database for MySqlSqlxDatabase {
         statement: &DeleteStatement<'_>,
     ) -> Result<Vec<crate::Row>, DatabaseError> {
         let pool = self.connection.lock().await;
-        let mut connection = pool.acquire().await.map_err(SqlxDatabaseError::Sqlx)?;
 
         Ok(delete(
-            &mut connection,
+            &mut Session::Pool(&pool),
             statement.table_name,
             statement.filters.as_deref(),
             statement.limit,
@@ -567,10 +609,9 @@ impl Database for MySqlSqlxDatabase {
         statement: &DeleteStatement<'_>,
     ) -> Result<Option<crate::Row>, DatabaseError> {
         let pool = self.connection.lock().await;
-        let mut connection = pool.acquire().await.map_err(SqlxDatabaseError::Sqlx)?;
 
         Ok(delete(
-            &mut connection,
+            &mut Session::Pool(&pool),
             statement.table_name,
             statement.filters.as_deref(),
             Some(1),
@@ -585,9 +626,13 @@ impl Database for MySqlSqlxDatabase {
         statement: &InsertStatement<'_>,
     ) -> Result<crate::Row, DatabaseError> {
         let pool = self.connection.lock().await;
-        let mut connection = pool.acquire().await.map_err(SqlxDatabaseError::Sqlx)?;
 
-        Ok(insert_and_get_row(&mut connection, statement.table_name, &statement.values).await?)
+        Ok(insert_and_get_row(
+            &mut Session::Pool(&pool),
+            statement.table_name,
+            &statement.values,
+        )
+        .await?)
     }
 
     async fn exec_update(
@@ -595,10 +640,9 @@ impl Database for MySqlSqlxDatabase {
         statement: &UpdateStatement<'_>,
     ) -> Result<Vec<crate::Row>, DatabaseError> {
         let pool = self.connection.lock().await;
-        let mut connection = pool.acquire().await.map_err(SqlxDatabaseError::Sqlx)?;
 
         Ok(update_and_get_rows(
-            &mut connection,
+            &mut Session::Pool(&pool),
             statement.table_name,
             &statement.values,
             statement.filters.as_deref(),
@@ -612,10 +656,9 @@ impl Database for MySqlSqlxDatabase {
         statement: &UpdateStatement<'_>,
     ) -> Result<Option<crate::Row>, DatabaseError> {
         let pool = self.connection.lock().await;
-        let mut connection = pool.acquire().await.map_err(SqlxDatabaseError::Sqlx)?;
 
         Ok(update_and_get_rows(
-            &mut connection,
+            &mut Session::Pool(&pool),
             statement.table_name,
             &statement.values,
             statement.filters.as_deref(),
@@ -631,10 +674,9 @@ impl Database for MySqlSqlxDatabase {
         statement: &UpsertStatement<'_>,
     ) -> Result<Vec<crate::Row>, DatabaseError> {
         let pool = self.connection.lock().await;
-        let mut connection = pool.acquire().await.map_err(SqlxDatabaseError::Sqlx)?;
 
         Ok(upsert(
-            &mut connection,
+            &mut Session::Pool(&pool),
             statement.table_name,
             &statement.values,
             statement.filters.as_deref(),
@@ -648,10 +690,9 @@ impl Database for MySqlSqlxDatabase {
         statement: &UpsertStatement<'_>,
     ) -> Result<crate::Row, DatabaseError> {
         let pool = self.connection.lock().await;
-        let mut connection = pool.acquire().await.map_err(SqlxDatabaseError::Sqlx)?;
 
         Ok(upsert_and_get_row(
-            &mut connection,
+            &mut Session::Pool(&pool),
             statement.table_name,
             &statement.values,
             statement.filters.as_deref(),
@@ -665,11 +706,10 @@ impl Database for MySqlSqlxDatabase {
         statement: &UpsertMultiStatement<'_>,
     ) -> Result<Vec<crate::Row>, DatabaseError> {
         let pool = self.connection.lock().await;
-        let mut connection = pool.acquire().await.map_err(SqlxDatabaseError::Sqlx)?;
 
         let rows = {
-            upsert_multi(
-                &mut connection,
+            upsert_chunks(
+                &mut Session::Pool(&pool),
                 statement.table_name,
                 statement
                     .unique
@@ -969,7 +1009,7 @@ impl Database for MySqlSqlxDatabase {
     ) -> Result<Box<dyn crate::DatabaseTransaction>, DatabaseError> {
         let tx = {
             let pool = self.connection.lock().await;
-            pool.begin().await.map_err(SqlxDatabaseError::Sqlx)?
+            begin(&pool).await.map_err(SqlxDatabaseError::Sqlx)?
         };
 
         Ok(Box::new(MysqlSqlxTransaction::new(tx)))
@@ -1035,18 +1075,21 @@ impl Database for MysqlSqlxTransaction {
             .as_mut()
             .ok_or(DatabaseError::TransactionCommitted)?;
 
-        Ok(select(
-            &mut *tx,
-            Some(query),
-            query.table_name,
-            query.distinct,
-            query.columns,
-            query.filters.as_deref(),
-            query.joins.as_deref(),
-            query.sorts.as_deref(),
-            query.limit,
-        )
-        .await?)
+        run_in_transaction(&self.interrupted, async {
+            Ok(select(
+                &mut *tx,
+                Some(query),
+                query.table_name,
+                query.distinct,
+                query.columns,
+                query.filters.as_deref(),
+                query.joins.as_deref(),
+                query.sorts.as_deref(),
+                query.limit,
+            )
+            .await?)
+        })
+        .await
     }
 
     #[allow(clippy::significant_drop_tightening)]
@@ -1074,15 +1117,18 @@ impl Database for MysqlSqlxTransaction {
             .as_mut()
             .ok_or(DatabaseError::TransactionCommitted)?;
 
-        Ok(find_row(
-            &mut *tx,
-            Some(query),
-            (query.table_name, query.distinct, query.columns),
-            query.filters.as_deref(),
-            query.joins.as_deref(),
-            query.sorts.as_deref(),
-        )
-        .await?)
+        run_in_transaction(&self.interrupted, async {
+            Ok(find_row(
+                &mut *tx,
+                Some(query),
+                (query.table_name, query.distinct, query.columns),
+                query.filters.as_deref(),
+                query.joins.as_deref(),
+                query.sorts.as_deref(),
+            )
+            .await?)
+        })
+        .await
     }
 
     #[allow(clippy::significant_drop_tightening)]
@@ -1095,13 +1141,16 @@ impl Database for MysqlSqlxTransaction {
             .as_mut()
             .ok_or(DatabaseError::TransactionCommitted)?;
 
-        Ok(delete(
-            &mut *tx,
-            statement.table_name,
-            statement.filters.as_deref(),
-            statement.limit,
-        )
-        .await?)
+        run_in_transaction(&self.interrupted, async {
+            Ok(delete(
+                &mut Session::Transaction(tx),
+                statement.table_name,
+                statement.filters.as_deref(),
+                statement.limit,
+            )
+            .await?)
+        })
+        .await
     }
 
     #[allow(clippy::significant_drop_tightening)]
@@ -1114,15 +1163,18 @@ impl Database for MysqlSqlxTransaction {
             .as_mut()
             .ok_or(DatabaseError::TransactionCommitted)?;
 
-        Ok(delete(
-            &mut *tx,
-            statement.table_name,
-            statement.filters.as_deref(),
-            Some(1),
-        )
-        .await?
-        .into_iter()
-        .next())
+        run_in_transaction(&self.interrupted, async {
+            Ok(delete(
+                &mut Session::Transaction(tx),
+                statement.table_name,
+                statement.filters.as_deref(),
+                Some(1),
+            )
+            .await?
+            .into_iter()
+            .next())
+        })
+        .await
     }
 
     #[allow(clippy::significant_drop_tightening)]
@@ -1135,7 +1187,15 @@ impl Database for MysqlSqlxTransaction {
             .as_mut()
             .ok_or(DatabaseError::TransactionCommitted)?;
 
-        Ok(insert_and_get_row(&mut *tx, statement.table_name, &statement.values).await?)
+        run_in_transaction(&self.interrupted, async {
+            Ok(insert_and_get_row(
+                &mut Session::Transaction(tx),
+                statement.table_name,
+                &statement.values,
+            )
+            .await?)
+        })
+        .await
     }
 
     #[allow(clippy::significant_drop_tightening)]
@@ -1148,14 +1208,17 @@ impl Database for MysqlSqlxTransaction {
             .as_mut()
             .ok_or(DatabaseError::TransactionCommitted)?;
 
-        Ok(update_and_get_rows(
-            &mut *tx,
-            statement.table_name,
-            &statement.values,
-            statement.filters.as_deref(),
-            statement.limit,
-        )
-        .await?)
+        run_in_transaction(&self.interrupted, async {
+            Ok(update_and_get_rows(
+                &mut Session::Transaction(tx),
+                statement.table_name,
+                &statement.values,
+                statement.filters.as_deref(),
+                statement.limit,
+            )
+            .await?)
+        })
+        .await
     }
 
     #[allow(clippy::significant_drop_tightening)]
@@ -1168,16 +1231,19 @@ impl Database for MysqlSqlxTransaction {
             .as_mut()
             .ok_or(DatabaseError::TransactionCommitted)?;
 
-        Ok(update_and_get_rows(
-            &mut *tx,
-            statement.table_name,
-            &statement.values,
-            statement.filters.as_deref(),
-            statement.limit,
-        )
-        .await?
-        .into_iter()
-        .next())
+        run_in_transaction(&self.interrupted, async {
+            Ok(update_and_get_rows(
+                &mut Session::Transaction(tx),
+                statement.table_name,
+                &statement.values,
+                statement.filters.as_deref(),
+                statement.limit,
+            )
+            .await?
+            .into_iter()
+            .next())
+        })
+        .await
     }
 
     #[allow(clippy::significant_drop_tightening)]
@@ -1190,14 +1256,17 @@ impl Database for MysqlSqlxTransaction {
             .as_mut()
             .ok_or(DatabaseError::TransactionCommitted)?;
 
-        Ok(upsert(
-            &mut *tx,
-            statement.table_name,
-            &statement.values,
-            statement.filters.as_deref(),
-            statement.limit,
-        )
-        .await?)
+        run_in_transaction(&self.interrupted, async {
+            Ok(upsert(
+                &mut Session::Transaction(tx),
+                statement.table_name,
+                &statement.values,
+                statement.filters.as_deref(),
+                statement.limit,
+            )
+            .await?)
+        })
+        .await
     }
 
     #[allow(clippy::significant_drop_tightening)]
@@ -1210,14 +1279,17 @@ impl Database for MysqlSqlxTransaction {
             .as_mut()
             .ok_or(DatabaseError::TransactionCommitted)?;
 
-        Ok(upsert_and_get_row(
-            &mut *tx,
-            statement.table_name,
-            &statement.values,
-            statement.filters.as_deref(),
-            statement.limit,
-        )
-        .await?)
+        run_in_transaction(&self.interrupted, async {
+            Ok(upsert_and_get_row(
+                &mut Session::Transaction(tx),
+                statement.table_name,
+                &statement.values,
+                statement.filters.as_deref(),
+                statement.limit,
+            )
+            .await?)
+        })
+        .await
     }
 
     #[allow(clippy::significant_drop_tightening)]
@@ -1230,19 +1302,22 @@ impl Database for MysqlSqlxTransaction {
             .as_mut()
             .ok_or(DatabaseError::TransactionCommitted)?;
 
-        let rows = {
-            upsert_multi(
-                &mut *tx,
-                statement.table_name,
-                statement
-                    .unique
-                    .as_ref()
-                    .ok_or(SqlxDatabaseError::MissingUnique)?,
-                &statement.values,
-            )
-            .await?
-        };
-        Ok(rows)
+        run_in_transaction(&self.interrupted, async {
+            let rows = {
+                upsert_chunks(
+                    &mut Session::Transaction(tx),
+                    statement.table_name,
+                    statement
+                        .unique
+                        .as_ref()
+                        .ok_or(SqlxDatabaseError::MissingUnique)?,
+                    &statement.values,
+                )
+                .await?
+            };
+            Ok(rows)
+        })
+        .await
     }
 
     #[allow(clippy::significant_drop_tightening)]
@@ -1263,9 +1338,12 @@ impl Database for MysqlSqlxTransaction {
             .as_mut()
             .ok_or(DatabaseError::TransactionCommitted)?;
 
-        mysql_sqlx_exec_create_table(&mut *tx, statement).await?;
+        run_in_transaction(&self.interrupted, async {
+            mysql_sqlx_exec_create_table(&mut *tx, statement).await?;
 
-        Ok(())
+            Ok(())
+        })
+        .await
     }
 
     #[cfg(feature = "schema")]
@@ -1279,23 +1357,26 @@ impl Database for MysqlSqlxTransaction {
             .as_mut()
             .ok_or(DatabaseError::TransactionCommitted)?;
 
-        #[cfg(feature = "cascade")]
-        {
-            use crate::schema::DropBehavior;
-            match statement.behavior {
-                DropBehavior::Cascade => {
-                    return mysql_sqlx_exec_drop_table_cascade(&mut *tx, statement).await;
+        run_in_transaction(&self.interrupted, async {
+            #[cfg(feature = "cascade")]
+            {
+                use crate::schema::DropBehavior;
+                match statement.behavior {
+                    DropBehavior::Cascade => {
+                        return mysql_sqlx_exec_drop_table_cascade(&mut *tx, statement).await;
+                    }
+                    DropBehavior::Restrict => {
+                        return mysql_sqlx_exec_drop_table_restrict(&mut *tx, statement).await;
+                    }
+                    DropBehavior::Default => {}
                 }
-                DropBehavior::Restrict => {
-                    return mysql_sqlx_exec_drop_table_restrict(&mut *tx, statement).await;
-                }
-                DropBehavior::Default => {}
             }
-        }
 
-        mysql_sqlx_exec_drop_table(&mut *tx, statement).await?;
+            mysql_sqlx_exec_drop_table(&mut *tx, statement).await?;
 
-        Ok(())
+            Ok(())
+        })
+        .await
     }
 
     #[cfg(feature = "schema")]
@@ -1314,9 +1395,12 @@ impl Database for MysqlSqlxTransaction {
             .as_mut()
             .ok_or(DatabaseError::TransactionCommitted)?;
 
-        mysql_sqlx_exec_create_index(&mut *tx, statement).await?;
+        run_in_transaction(&self.interrupted, async {
+            mysql_sqlx_exec_create_index(&mut *tx, statement).await?;
 
-        Ok(())
+            Ok(())
+        })
+        .await
     }
 
     #[cfg(feature = "schema")]
@@ -1330,9 +1414,12 @@ impl Database for MysqlSqlxTransaction {
             .as_mut()
             .ok_or(DatabaseError::TransactionCommitted)?;
 
-        mysql_sqlx_exec_drop_index(&mut *tx, statement).await?;
+        run_in_transaction(&self.interrupted, async {
+            mysql_sqlx_exec_drop_index(&mut *tx, statement).await?;
 
-        Ok(())
+            Ok(())
+        })
+        .await
     }
 
     #[cfg(feature = "schema")]
@@ -1351,9 +1438,12 @@ impl Database for MysqlSqlxTransaction {
             .as_mut()
             .ok_or(DatabaseError::TransactionCommitted)?;
 
-        mysql_sqlx_exec_alter_table(&mut *tx, statement).await?;
+        run_in_transaction(&self.interrupted, async {
+            mysql_sqlx_exec_alter_table(&mut *tx, statement).await?;
 
-        Ok(())
+            Ok(())
+        })
+        .await
     }
 
     #[cfg(feature = "schema")]
@@ -1363,7 +1453,11 @@ impl Database for MysqlSqlxTransaction {
         let tx = transaction_guard
             .as_mut()
             .ok_or(DatabaseError::TransactionCommitted)?;
-        super::mysql_introspection::mysql_sqlx_table_exists(&mut *tx, table_name).await
+
+        run_in_transaction(&self.interrupted, async {
+            super::mysql_introspection::mysql_sqlx_table_exists(&mut *tx, table_name).await
+        })
+        .await
     }
 
     #[cfg(feature = "schema")]
@@ -1373,7 +1467,11 @@ impl Database for MysqlSqlxTransaction {
         let tx = transaction_guard
             .as_mut()
             .ok_or(DatabaseError::TransactionCommitted)?;
-        super::mysql_introspection::mysql_sqlx_list_tables(&mut *tx).await
+
+        run_in_transaction(&self.interrupted, async {
+            super::mysql_introspection::mysql_sqlx_list_tables(&mut *tx).await
+        })
+        .await
     }
 
     #[cfg(feature = "schema")]
@@ -1386,7 +1484,11 @@ impl Database for MysqlSqlxTransaction {
         let tx = transaction_guard
             .as_mut()
             .ok_or(DatabaseError::TransactionCommitted)?;
-        super::mysql_introspection::mysql_sqlx_get_table_info(&mut *tx, table_name).await
+
+        run_in_transaction(&self.interrupted, async {
+            super::mysql_introspection::mysql_sqlx_get_table_info(&mut *tx, table_name).await
+        })
+        .await
     }
 
     #[cfg(feature = "schema")]
@@ -1399,7 +1501,11 @@ impl Database for MysqlSqlxTransaction {
         let tx = transaction_guard
             .as_mut()
             .ok_or(DatabaseError::TransactionCommitted)?;
-        super::mysql_introspection::mysql_sqlx_get_table_columns(&mut *tx, table_name).await
+
+        run_in_transaction(&self.interrupted, async {
+            super::mysql_introspection::mysql_sqlx_get_table_columns(&mut *tx, table_name).await
+        })
+        .await
     }
 
     #[cfg(feature = "schema")]
@@ -1413,8 +1519,12 @@ impl Database for MysqlSqlxTransaction {
         let tx = transaction_guard
             .as_mut()
             .ok_or(DatabaseError::TransactionCommitted)?;
-        super::mysql_introspection::mysql_sqlx_column_exists(&mut *tx, table_name, column_name)
-            .await
+
+        run_in_transaction(&self.interrupted, async {
+            super::mysql_introspection::mysql_sqlx_column_exists(&mut *tx, table_name, column_name)
+                .await
+        })
+        .await
     }
 
     #[cfg(feature = "schema")]
@@ -1424,7 +1534,11 @@ impl Database for MysqlSqlxTransaction {
         let tx = transaction_guard
             .as_mut()
             .ok_or(DatabaseError::TransactionCommitted)?;
-        super::mysql_introspection::mysql_sqlx_list_schemas(&mut *tx).await
+
+        run_in_transaction(&self.interrupted, async {
+            super::mysql_introspection::mysql_sqlx_list_schemas(&mut *tx).await
+        })
+        .await
     }
 
     #[cfg(feature = "schema")]
@@ -1434,7 +1548,11 @@ impl Database for MysqlSqlxTransaction {
         let tx = transaction_guard
             .as_mut()
             .ok_or(DatabaseError::TransactionCommitted)?;
-        super::mysql_introspection::mysql_sqlx_list_databases(&mut *tx).await
+
+        run_in_transaction(&self.interrupted, async {
+            super::mysql_introspection::mysql_sqlx_list_databases(&mut *tx).await
+        })
+        .await
     }
 
     #[cfg(feature = "schema")]
@@ -1447,7 +1565,11 @@ impl Database for MysqlSqlxTransaction {
         let tx = transaction_guard
             .as_mut()
             .ok_or(DatabaseError::TransactionCommitted)?;
-        super::mysql_introspection::mysql_sqlx_list_relations(&mut *tx, schema).await
+
+        run_in_transaction(&self.interrupted, async {
+            super::mysql_introspection::mysql_sqlx_list_relations(&mut *tx, schema).await
+        })
+        .await
     }
 
     #[cfg(all(feature = "schema", feature = "raw-sql"))]
@@ -1519,7 +1641,11 @@ impl Database for MysqlSqlxTransaction {
         let tx = transaction_guard
             .as_mut()
             .ok_or(DatabaseError::TransactionCommitted)?;
-        super::mysql_introspection::mysql_sqlx_get_relation_info(&mut *tx, relation).await
+
+        run_in_transaction(&self.interrupted, async {
+            super::mysql_introspection::mysql_sqlx_get_relation_info(&mut *tx, relation).await
+        })
+        .await
     }
 
     #[cfg(feature = "schema")]
@@ -1532,7 +1658,11 @@ impl Database for MysqlSqlxTransaction {
         let tx = transaction_guard
             .as_mut()
             .ok_or(DatabaseError::TransactionCommitted)?;
-        super::mysql_introspection::mysql_sqlx_get_view_definition(&mut *tx, relation).await
+
+        run_in_transaction(&self.interrupted, async {
+            super::mysql_introspection::mysql_sqlx_get_view_definition(&mut *tx, relation).await
+        })
+        .await
     }
 
     #[cfg(feature = "raw-sql")]
@@ -1547,7 +1677,12 @@ impl Database for MysqlSqlxTransaction {
             let tx = transaction_guard
                 .as_mut()
                 .ok_or(DatabaseError::TransactionCommitted)?;
-            if let Some(result) = mysql_query_raw_result(&mut *tx, query, params).await? {
+            let result = run_in_transaction(
+                &self.interrupted,
+                mysql_query_raw_result(&mut *tx, query, params),
+            )
+            .await?;
+            if let Some(result) = result {
                 return Ok(result);
             }
         }
@@ -1590,6 +1725,7 @@ impl Database for MysqlSqlxTransaction {
 struct MysqlSqlxSavepoint {
     name: String,
     transaction: Arc<Mutex<Option<Transaction<'static, MySql>>>>,
+    interrupted: Arc<AtomicBool>,
     released: AtomicBool,
     rolled_back: AtomicBool,
 }
@@ -1614,12 +1750,16 @@ impl crate::Savepoint for MysqlSqlxSavepoint {
 
         let mut transaction_guard = self.transaction.lock().await;
         if let Some(tx) = transaction_guard.as_mut() {
-            tx.execute(sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-                "RELEASE SAVEPOINT {}",
-                self.name
-            ))))
-            .await
-            .map_err(SqlxDatabaseError::Sqlx)?;
+            run_in_transaction(&self.interrupted, async {
+                tx.execute(sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                    "RELEASE SAVEPOINT {}",
+                    self.name
+                ))))
+                .await
+                .map_err(SqlxDatabaseError::Sqlx)?;
+                Ok(())
+            })
+            .await?;
         } else {
             return Err(DatabaseError::TransactionCommitted);
         }
@@ -1645,12 +1785,16 @@ impl crate::Savepoint for MysqlSqlxSavepoint {
 
         let mut transaction_guard = self.transaction.lock().await;
         if let Some(tx) = transaction_guard.as_mut() {
-            tx.execute(sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-                "ROLLBACK TO SAVEPOINT {}",
-                self.name
-            ))))
-            .await
-            .map_err(SqlxDatabaseError::Sqlx)?;
+            run_in_transaction(&self.interrupted, async {
+                tx.execute(sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                    "ROLLBACK TO SAVEPOINT {}",
+                    self.name
+                ))))
+                .await
+                .map_err(SqlxDatabaseError::Sqlx)?;
+                Ok(())
+            })
+            .await?;
         } else {
             return Err(DatabaseError::TransactionCommitted);
         }
@@ -1672,6 +1816,9 @@ impl crate::DatabaseTransaction for MysqlSqlxTransaction {
             .take()
             .ok_or(DatabaseError::TransactionCommitted)?;
 
+        if self.interrupted.load(Ordering::SeqCst) {
+            return Err(DatabaseError::TransactionInterrupted); // Dropping `tx` rolls it back
+        }
         tx.commit().await.map_err(SqlxDatabaseError::Sqlx)?;
 
         Ok(())
@@ -1680,9 +1827,15 @@ impl crate::DatabaseTransaction for MysqlSqlxTransaction {
     #[allow(clippy::significant_drop_tightening)]
     async fn rollback(self: Box<Self>) -> Result<(), DatabaseError> {
         let mut transaction_guard = self.transaction.lock().await;
-        let tx = transaction_guard
+        let mut tx = transaction_guard
             .take()
             .ok_or(DatabaseError::TransactionCommitted)?;
+
+        if self.interrupted.load(Ordering::SeqCst) {
+            // Takes the answers that are still due to the cancelled statement. One can be an error
+            // that says nothing about the rollback: sqlx undoes a savepoint that may be gone.
+            let _ = tx.ping().await;
+        }
 
         tx.rollback().await.map_err(SqlxDatabaseError::Sqlx)?;
 
@@ -1694,11 +1847,15 @@ impl crate::DatabaseTransaction for MysqlSqlxTransaction {
 
         // Execute SAVEPOINT SQL
         if let Some(tx) = self.transaction.lock().await.as_mut() {
-            tx.execute(sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-                "SAVEPOINT {name}"
-            ))))
-            .await
-            .map_err(SqlxDatabaseError::Sqlx)?;
+            run_in_transaction(&self.interrupted, async {
+                tx.execute(sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                    "SAVEPOINT {name}"
+                ))))
+                .await
+                .map_err(SqlxDatabaseError::Sqlx)?;
+                Ok(())
+            })
+            .await?;
         } else {
             return Err(DatabaseError::TransactionCommitted);
         }
@@ -1706,6 +1863,7 @@ impl crate::DatabaseTransaction for MysqlSqlxTransaction {
         Ok(Box::new(MysqlSqlxSavepoint {
             name: name.to_string(),
             transaction: Arc::clone(&self.transaction),
+            interrupted: Arc::clone(&self.interrupted),
             released: AtomicBool::new(false),
             rolled_back: AtomicBool::new(false),
         }))
@@ -2944,17 +3102,16 @@ fn from_row(column_names: &[String], row: &MySqlRow) -> Result<crate::Row, SqlxD
 }
 
 async fn update_and_get_rows(
-    connection: &mut MySqlConnection,
+    session: &mut Session<'_>,
     table_name: &str,
     values: &[(&str, Box<dyn Expression>)],
     filters: Option<&[Box<dyn BooleanExpression>]>,
     limit: Option<usize>,
 ) -> Result<Vec<crate::Row>, SqlxDatabaseError> {
     // MySQL doesn't support RETURNING, so we emulate it with SELECT + UPDATE + SELECT
-    use sqlx::Connection;
 
     // Start a transaction to ensure atomicity
-    let mut tx = connection.begin().await?;
+    let mut tx = session.begin().await?;
 
     // Step 1: SELECT the keys of rows that will be updated (with FOR UPDATE lock)
     let keys = primary_key_names(&mut tx, table_name).await?;
@@ -3360,18 +3517,16 @@ async fn select(
 }
 
 async fn delete(
-    connection: &mut MySqlConnection,
+    session: &mut Session<'_>,
     table_name: &str,
     filters: Option<&[Box<dyn BooleanExpression>]>,
     limit: Option<usize>,
 ) -> Result<Vec<crate::Row>, SqlxDatabaseError> {
     // MySQL doesn't support RETURNING, so we emulate it with SELECT + DELETE + transaction
-    use sqlx::Connection;
-
     let table_name = crate::query::render_identifier(table_name, '`');
 
     // Start a transaction to ensure atomicity
-    let mut tx = connection.begin().await?;
+    let mut tx = session.begin().await?;
 
     // Step 1: SELECT the rows that will be deleted
     let select_query = format!(
@@ -3649,15 +3804,14 @@ fn inserted_row_filter(
 }
 
 async fn insert_and_get_row(
-    connection: &mut MySqlConnection,
+    session: &mut Session<'_>,
     table_name: &str,
     values: &[(&str, Box<dyn Expression>)],
 ) -> Result<crate::Row, SqlxDatabaseError> {
     // MySQL doesn't support RETURNING, so we emulate it with INSERT + SELECT
-    use sqlx::Connection;
 
     // Start a transaction to ensure atomicity
-    let mut tx = connection.begin().await?;
+    let mut tx = session.begin().await?;
 
     let column_names = values
         .iter()
@@ -3720,6 +3874,16 @@ pub async fn upsert_multi(
     unique: &[Box<dyn Expression>],
     values: &[Vec<(&str, Box<dyn Expression>)>],
 ) -> Result<Vec<crate::Row>, SqlxDatabaseError> {
+    let mut session = Session::Transaction(connection);
+    upsert_chunks(&mut session, table_name, unique, values).await
+}
+
+async fn upsert_chunks(
+    session: &mut Session<'_>,
+    table_name: &str,
+    unique: &[Box<dyn Expression>],
+    values: &[Vec<(&str, Box<dyn Expression>)>],
+) -> Result<Vec<crate::Row>, SqlxDatabaseError> {
     let mut results = vec![];
 
     if values.is_empty() {
@@ -3733,9 +3897,8 @@ pub async fn upsert_multi(
     for value in values {
         let count = value.len();
         if pos + count >= (i16::MAX - 1) as usize {
-            results.append(
-                &mut upsert_chunk(connection, table_name, unique, &values[last_i..i]).await?,
-            );
+            results
+                .append(&mut upsert_chunk(session, table_name, unique, &values[last_i..i]).await?);
             last_i = i;
             pos = 0;
         }
@@ -3744,20 +3907,18 @@ pub async fn upsert_multi(
     }
 
     if i > last_i {
-        results.append(&mut upsert_chunk(connection, table_name, unique, &values[last_i..]).await?);
+        results.append(&mut upsert_chunk(session, table_name, unique, &values[last_i..]).await?);
     }
 
     Ok(results)
 }
 
 async fn upsert_chunk(
-    connection: &mut MySqlConnection,
+    session: &mut Session<'_>,
     table_name: &str,
     unique: &[Box<dyn Expression>],
     values: &[Vec<(&str, Box<dyn Expression>)>],
 ) -> Result<Vec<crate::Row>, SqlxDatabaseError> {
-    use sqlx::Connection;
-
     #[cfg(not(feature = "raw-sql"))]
     let table_name = crate::query::render_identifier(table_name, '`');
     let format_identifier = |name: &str| {
@@ -3832,7 +3993,7 @@ async fn upsert_chunk(
     log::trace!("Running upsert chunk query: {query} with params: {all_values:?}");
 
     // MySQL doesn't support RETURNING, so the rows are read back in the same transaction
-    let mut tx = connection.begin().await?;
+    let mut tx = session.begin().await?;
 
     bind_values(sqlx::query(sqlx::AssertSqlSafe(query)), Some(&all_values))?
         .execute(&mut *tx)
@@ -3870,16 +4031,16 @@ async fn upsert_chunk(
 }
 
 async fn upsert(
-    connection: &mut MySqlConnection,
+    session: &mut Session<'_>,
     table_name: &str,
     values: &[(&str, Box<dyn Expression>)],
     filters: Option<&[Box<dyn BooleanExpression>]>,
     limit: Option<usize>,
 ) -> Result<Vec<crate::Row>, SqlxDatabaseError> {
-    let rows = update_and_get_rows(connection, table_name, values, filters, limit).await?;
+    let rows = update_and_get_rows(session, table_name, values, filters, limit).await?;
 
     Ok(if rows.is_empty() {
-        vec![insert_and_get_row(connection, table_name, values).await?]
+        vec![insert_and_get_row(session, table_name, values).await?]
     } else {
         rows
     })
@@ -3887,30 +4048,31 @@ async fn upsert(
 
 #[allow(unused)]
 async fn upsert_and_get_row(
-    connection: &mut MySqlConnection,
+    session: &mut Session<'_>,
     table_name: &str,
     values: &[(&str, Box<dyn Expression>)],
     filters: Option<&[Box<dyn BooleanExpression>]>,
     limit: Option<usize>,
 ) -> Result<crate::Row, SqlxDatabaseError> {
-    match find_row(
-        connection,
-        None,
-        (table_name, false, &["*"]),
-        filters,
-        None,
-        None,
-    )
-    .await?
-    {
+    let columns = (table_name, false, &["*"][..]);
+    let found = match &mut *session {
+        Session::Pool(pool) => {
+            let mut connection = pool.acquire().await?;
+            find_row(&mut connection, None, columns, filters, None, None).await?
+        }
+        Session::Transaction(connection) => {
+            find_row(connection, None, columns, filters, None, None).await?
+        }
+    };
+    match found {
         Some(row) => {
-            let Some(updated) = update_and_get_rows(connection, table_name, values, filters, limit)
+            let Some(updated) = update_and_get_rows(session, table_name, values, filters, limit)
                 .await?
                 .into_iter()
                 .next()
             else {
                 // The row disappeared between the lookup and the update.
-                return insert_and_get_row(connection, table_name, values).await;
+                return insert_and_get_row(session, table_name, values).await;
             };
 
             let str1 = format!("{row:?}");
@@ -3924,7 +4086,7 @@ async fn upsert_and_get_row(
 
             Ok(updated)
         }
-        None => Ok(insert_and_get_row(connection, table_name, values).await?),
+        None => Ok(insert_and_get_row(session, table_name, values).await?),
     }
 }
 
@@ -4182,6 +4344,7 @@ impl MySqlSqlxDatabase {
 
 impl MysqlSqlxTransaction {
     #[cfg(feature = "raw-sql")]
+    #[allow(clippy::significant_drop_tightening)]
     pub(crate) async fn exec_raw_internal(&self, statement: &str) -> Result<(), DatabaseError> {
         log::trace!("exec_raw: query:\n{statement}");
 
@@ -4190,17 +4353,18 @@ impl MysqlSqlxTransaction {
             .as_mut()
             .ok_or(DatabaseError::TransactionCommitted)?;
 
-        if super::changes_tables(statement) {
-            tx.clear_cached_statements()
+        run_in_transaction(&self.interrupted, async {
+            if super::changes_tables(statement) {
+                tx.clear_cached_statements()
+                    .await
+                    .map_err(SqlxDatabaseError::Sqlx)?;
+            }
+            tx.execute(sqlx::AssertSqlSafe((statement).to_string()))
                 .await
                 .map_err(SqlxDatabaseError::Sqlx)?;
-        }
-        tx.execute(sqlx::AssertSqlSafe((statement).to_string()))
-            .await
-            .map_err(SqlxDatabaseError::Sqlx)?;
-        drop(transaction_guard);
-
-        Ok(())
+            Ok(())
+        })
+        .await
     }
 }
 
@@ -4215,10 +4379,13 @@ impl MysqlSqlxTransaction {
             .as_mut()
             .ok_or(DatabaseError::TransactionCommitted)?;
 
-        let result = sqlx::query(sqlx::AssertSqlSafe((query).to_string()))
-            .fetch_all(&mut **tx)
-            .await
-            .map_err(|e| DatabaseError::QueryFailed(e.to_string()))?;
+        let result = run_in_transaction(&self.interrupted, async {
+            sqlx::query(sqlx::AssertSqlSafe((query).to_string()))
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(|e| DatabaseError::QueryFailed(e.to_string()))
+        })
+        .await?;
         drop(transaction_guard);
 
         if result.is_empty() {
@@ -4247,6 +4414,7 @@ impl MysqlSqlxTransaction {
 
 impl MysqlSqlxTransaction {
     #[cfg(feature = "raw-sql")]
+    #[allow(clippy::significant_drop_tightening)]
     pub(crate) async fn exec_raw_params_internal(
         &self,
         query: &str,
@@ -4265,14 +4433,16 @@ impl MysqlSqlxTransaction {
 
         let result = {
             let mut transaction_guard = self.transaction.lock().await;
-            query_builder
-                .execute(
-                    &mut **transaction_guard
-                        .as_mut()
-                        .ok_or(DatabaseError::TransactionCommitted)?,
-                )
-                .await
-                .map_err(|e| DatabaseError::QueryFailed(e.to_string()))?
+            let tx = transaction_guard
+                .as_mut()
+                .ok_or(DatabaseError::TransactionCommitted)?;
+            run_in_transaction(&self.interrupted, async {
+                query_builder
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(|e| DatabaseError::QueryFailed(e.to_string()))
+            })
+            .await?
         };
 
         Ok(result.rows_affected())
@@ -4281,6 +4451,7 @@ impl MysqlSqlxTransaction {
 
 impl MysqlSqlxTransaction {
     #[cfg(feature = "raw-sql")]
+    #[allow(clippy::significant_drop_tightening)]
     pub(crate) async fn query_raw_params_internal(
         &self,
         query: &str,
@@ -4299,14 +4470,16 @@ impl MysqlSqlxTransaction {
 
         let result = {
             let mut transaction_guard = self.transaction.lock().await;
-            query_builder
-                .fetch_all(
-                    &mut **transaction_guard
-                        .as_mut()
-                        .ok_or(DatabaseError::TransactionCommitted)?,
-                )
-                .await
-                .map_err(|e| DatabaseError::QueryFailed(e.to_string()))?
+            let tx = transaction_guard
+                .as_mut()
+                .ok_or(DatabaseError::TransactionCommitted)?;
+            run_in_transaction(&self.interrupted, async {
+                query_builder
+                    .fetch_all(&mut **tx)
+                    .await
+                    .map_err(|e| DatabaseError::QueryFailed(e.to_string()))
+            })
+            .await?
         };
 
         if result.is_empty() {
