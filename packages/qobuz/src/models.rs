@@ -303,7 +303,7 @@ impl TryFrom<QobuzAlbum> for Album {
             artist: value.artist,
             artist_id: value.artist_id.into(),
             album_type: value.album_type.into(),
-            date_released: Some(parse_date_time(&value.release_date_original)?),
+            date_released: parse_date_time(&value.release_date_original).ok(),
             date_added: None,
             artwork,
             directory: None,
@@ -1876,6 +1876,18 @@ mod tests {
         assert_eq!(album.album_type, moosicbox_music_models::AlbumType::Live);
         assert_eq!(album.artwork, Some("mega.jpg".to_string()));
         assert!(album.date_released.is_some());
+    }
+
+    #[test_log::test]
+    fn test_qobuz_album_to_album_with_unreadable_release_date() {
+        let album: moosicbox_music_models::Album = QobuzAlbum {
+            release_date_original: String::new(),
+            ..Default::default()
+        }
+        .try_into()
+        .unwrap();
+
+        assert_eq!(album.date_released, None);
     }
 
     #[test_log::test]

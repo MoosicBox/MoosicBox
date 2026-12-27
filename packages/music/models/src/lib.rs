@@ -854,11 +854,11 @@ pub struct Album {
 impl TryFrom<&Track> for Album {
     type Error = chrono::ParseError;
 
-    /// Attempts to convert a track reference to an album.
+    /// Converts a track reference to an album.
     ///
     /// # Errors
     ///
-    /// * If date parsing fails
+    /// * Never fails: a date that can't be parsed becomes `None`.
     fn try_from(value: &Track) -> Result<Self, Self::Error> {
         value.clone().try_into()
     }
@@ -867,11 +867,11 @@ impl TryFrom<&Track> for Album {
 impl TryFrom<Track> for Album {
     type Error = chrono::ParseError;
 
-    /// Attempts to convert a track to an album.
+    /// Converts a track to an album.
     ///
     /// # Errors
     ///
-    /// * If date parsing fails for `date_released` or `date_added` fields
+    /// * Never fails: a date that can't be parsed becomes `None`.
     fn try_from(value: Track) -> Result<Self, Self::Error> {
         Ok(Self {
             directory: value.directory(),
@@ -883,13 +883,11 @@ impl TryFrom<Track> for Album {
             date_released: value
                 .date_released
                 .as_deref()
-                .map(parse_date_time)
-                .transpose()?,
+                .and_then(|x| parse_date_time(x).ok()),
             date_added: value
                 .date_added
                 .as_deref()
-                .map(parse_date_time)
-                .transpose()?,
+                .and_then(|x| parse_date_time(x).ok()),
             artwork: value.artwork,
             blur: value.blur,
             explicit: value.explicit,

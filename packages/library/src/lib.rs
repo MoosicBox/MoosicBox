@@ -351,6 +351,14 @@ pub fn filter_albums<'a>(
         })
 }
 
+/// Compares when two albums were released, by the text of their dates.
+///
+/// Dashes don't count, so that `20030512` is before `2003-12-31`.
+fn compare_release_dates(a: &LibraryAlbum, b: &LibraryAlbum) -> Ordering {
+    let date = |album: &'_ LibraryAlbum| album.date_released.as_ref().map(|x| x.replace('-', ""));
+    date(a).cmp(&date(b))
+}
+
 /// Sorts albums based on the provided request criteria.
 #[must_use]
 pub fn sort_albums<'a>(
@@ -385,7 +393,7 @@ pub fn sort_albums<'a>(
                 return Ordering::Less;
             }
 
-            a.date_released.cmp(&b.date_released)
+            compare_release_dates(a, b)
         }),
         Some(AlbumSort::ReleaseDateDesc) => albums.sort_by(|a, b| {
             if a.date_released.is_none() {
@@ -395,7 +403,7 @@ pub fn sort_albums<'a>(
                 return Ordering::Less;
             }
 
-            b.date_released.cmp(&a.date_released)
+            compare_release_dates(b, a)
         }),
         Some(AlbumSort::DateAddedAsc) => albums.sort_by(|a, b| a.date_added.cmp(&b.date_added)),
         Some(AlbumSort::DateAddedDesc) => albums.sort_by(|b, a| a.date_added.cmp(&b.date_added)),
@@ -2372,6 +2380,37 @@ mod test {
 
         // None values should be sorted to the end (Greater)
         assert_eq!(result, vec![&new, &old, &no_date]);
+    }
+
+    #[test_log::test]
+    fn sort_albums_by_release_dates_with_and_without_dashes() {
+        let dates = [
+            "2002-12-31",
+            "2003",
+            "2003-05",
+            "20030512",
+            "2003-12-31",
+            "20040101",
+        ];
+        let mixed = [3, 0, 5, 4, 1, 2].map(|i| LibraryAlbum {
+            date_released: Some(dates[i].to_string()),
+            ..Default::default()
+        });
+        let sorted = |sort| {
+            let request = AlbumsRequest {
+                sort: Some(sort),
+                ..Default::default()
+            };
+            sort_albums(mixed.iter().collect(), &request)
+                .into_iter()
+                .filter_map(|album| album.date_released.clone())
+                .collect::<Vec<_>>()
+        };
+
+        let mut expected = dates.to_vec();
+        assert_eq!(sorted(AlbumSort::ReleaseDateAsc), expected);
+        expected.reverse();
+        assert_eq!(sorted(AlbumSort::ReleaseDateDesc), expected);
     }
 
     #[test_log::test]

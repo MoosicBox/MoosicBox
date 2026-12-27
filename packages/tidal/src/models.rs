@@ -300,8 +300,7 @@ impl TryFrom<TidalAlbum> for Album {
             date_released: value
                 .release_date
                 .as_deref()
-                .map(parse_date_time)
-                .transpose()?,
+                .and_then(|x| parse_date_time(x).ok()),
             date_added: None,
             artwork,
             directory: None,
@@ -1459,6 +1458,18 @@ mod tests {
         assert_eq!(album.id, Id::from(67890_u64));
         assert!(album.date_released.is_none());
         assert_eq!(album.artwork, None);
+    }
+
+    #[test_log::test]
+    fn test_tidal_album_to_album_conversion_with_unreadable_release_date() {
+        let album: Album = TidalAlbum {
+            release_date: Some("soon".to_string()),
+            ..Default::default()
+        }
+        .try_into()
+        .unwrap();
+
+        assert_eq!(album.date_released, None);
     }
 
     #[test_log::test]

@@ -291,11 +291,11 @@ impl From<Album> for ApiAlbum {
 impl TryFrom<ApiAlbum> for Album {
     type Error = chrono::ParseError;
 
-    /// Attempts to convert an API album to an album.
+    /// Converts an API album to an album.
     ///
     /// # Errors
     ///
-    /// * If date parsing fails for `date_released` or `date_added` fields
+    /// * Never fails: a date that can't be parsed becomes `None`.
     fn try_from(value: ApiAlbum) -> Result<Self, Self::Error> {
         Ok(Self {
             id: value.album_id.clone(),
@@ -306,13 +306,11 @@ impl TryFrom<ApiAlbum> for Album {
             date_released: value
                 .date_released
                 .as_deref()
-                .map(parse_date_time)
-                .transpose()?,
+                .and_then(|x| parse_date_time(x).ok()),
             date_added: value
                 .date_added
                 .as_deref()
-                .map(parse_date_time)
-                .transpose()?,
+                .and_then(|x| parse_date_time(x).ok()),
             artwork: if value.contains_cover {
                 Some(value.album_id.to_string())
             } else {

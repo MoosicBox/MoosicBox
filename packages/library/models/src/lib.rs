@@ -254,7 +254,7 @@ impl TryFrom<LibraryAlbum> for Album {
     ///
     /// # Errors
     ///
-    /// * If `date_released` or `date_added` contains an invalid date string
+    /// * Never fails: a date that can't be parsed becomes `None`.
     fn try_from(value: LibraryAlbum) -> Result<Self, Self::Error> {
         Ok(Self {
             id: value.id.into(),
@@ -265,13 +265,11 @@ impl TryFrom<LibraryAlbum> for Album {
             date_released: value
                 .date_released
                 .as_deref()
-                .map(parse_date_time)
-                .transpose()?,
+                .and_then(|x| parse_date_time(x).ok()),
             date_added: value
                 .date_added
                 .as_deref()
-                .map(parse_date_time)
-                .transpose()?,
+                .and_then(|x| parse_date_time(x).ok()),
             artwork: value.artwork,
             directory: value.directory,
             blur: value.blur,
