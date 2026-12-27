@@ -2581,111 +2581,7 @@ fn rusqlite_exec_create_table(
 
         if let Some(default) = &column.default {
             query.push_str(" DEFAULT ");
-
-            match default {
-                DatabaseValue::Null
-                | DatabaseValue::StringOpt(None)
-                | DatabaseValue::BoolOpt(None)
-                | DatabaseValue::Int8Opt(None)
-                | DatabaseValue::Int16Opt(None)
-                | DatabaseValue::Int32Opt(None)
-                | DatabaseValue::Int64Opt(None)
-                | DatabaseValue::UInt8Opt(None)
-                | DatabaseValue::UInt16Opt(None)
-                | DatabaseValue::UInt32Opt(None)
-                | DatabaseValue::UInt64Opt(None)
-                | DatabaseValue::Real64Opt(None)
-                | DatabaseValue::Real32Opt(None) => {
-                    query.push_str("NULL");
-                }
-                #[cfg(feature = "decimal")]
-                DatabaseValue::DecimalOpt(None) => {
-                    query.push_str("NULL");
-                }
-                #[cfg(feature = "uuid")]
-                DatabaseValue::UuidOpt(None) => {
-                    query.push_str("NULL");
-                }
-                DatabaseValue::StringOpt(Some(x)) | DatabaseValue::String(x) => {
-                    query.push('\'');
-                    query.push_str(x);
-                    query.push('\'');
-                }
-                DatabaseValue::BoolOpt(Some(x)) | DatabaseValue::Bool(x) => {
-                    query.push_str(if *x { "1" } else { "0" });
-                }
-                DatabaseValue::Int8Opt(Some(x)) | DatabaseValue::Int8(x) => {
-                    query.push_str(&x.to_string());
-                }
-                DatabaseValue::Int16Opt(Some(x)) | DatabaseValue::Int16(x) => {
-                    query.push_str(&x.to_string());
-                }
-                DatabaseValue::Int32Opt(Some(x)) | DatabaseValue::Int32(x) => {
-                    query.push_str(&x.to_string());
-                }
-                DatabaseValue::Int64Opt(Some(x)) | DatabaseValue::Int64(x) => {
-                    query.push_str(&x.to_string());
-                }
-                DatabaseValue::UInt8Opt(Some(x)) | DatabaseValue::UInt8(x) => {
-                    query.push_str(&x.to_string());
-                }
-                DatabaseValue::UInt16Opt(Some(x)) | DatabaseValue::UInt16(x) => {
-                    query.push_str(&x.to_string());
-                }
-                DatabaseValue::UInt32Opt(Some(x)) | DatabaseValue::UInt32(x) => {
-                    query.push_str(&x.to_string());
-                }
-                DatabaseValue::UInt64Opt(Some(x)) | DatabaseValue::UInt64(x) => {
-                    query.push_str(&x.to_string());
-                }
-                DatabaseValue::Real64Opt(Some(x)) | DatabaseValue::Real64(x) => {
-                    query.push_str(&x.to_string());
-                }
-                DatabaseValue::Real32Opt(Some(x)) | DatabaseValue::Real32(x) => {
-                    query.push_str(&x.to_string());
-                }
-                #[cfg(feature = "decimal")]
-                DatabaseValue::DecimalOpt(Some(x)) | DatabaseValue::Decimal(x) => {
-                    query.push('\'');
-                    query.push_str(&x.to_string());
-                    query.push('\'');
-                }
-                #[cfg(feature = "uuid")]
-                DatabaseValue::Uuid(u) | DatabaseValue::UuidOpt(Some(u)) => {
-                    query.push('\'');
-                    query.push_str(&u.to_string());
-                    query.push('\'');
-                }
-                DatabaseValue::NowPlus(interval) => {
-                    let modifiers = format_sqlite_interval(interval);
-                    let modifier_str = modifiers
-                        .iter()
-                        .map(|m| format!("'{m}'"))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    {
-                        use std::fmt::Write;
-                        write!(
-                            query,
-                            "(strftime('%Y-%m-%dT%H:%M:%f', datetime('now', {modifier_str})))"
-                        )
-                        .unwrap();
-                    }
-                }
-                DatabaseValue::Now => {
-                    query.push_str("(strftime('%Y-%m-%dT%H:%M:%f', 'now'))");
-                }
-                DatabaseValue::DateTime(x) => {
-                    query.push('\'');
-                    query.push_str(&x.and_utc().to_rfc3339());
-                    query.push('\'');
-                }
-                other => {
-                    let literal = crate::sqlite_common::sqlite_literal_for_value(other)
-                        .unwrap_or_else(|| "NULL".to_string());
-                    query.push_str(&literal);
-                }
-            }
+            query.push_str(&crate::sqlite_common::sqlite_literal(default));
         }
     }
 
@@ -3122,40 +3018,9 @@ pub(crate) fn rusqlite_exec_alter_table(
                 };
 
                 let nullable_str = if *nullable { "" } else { " NOT NULL" };
-                let default_str = match default {
-                    Some(val) => {
-                        let val_str = match val {
-                            crate::DatabaseValue::String(s) => {
-                                format!("'{}'", s.replace('\'', "''"))
-                            }
-                            crate::DatabaseValue::Int64(n) => n.to_string(),
-                            crate::DatabaseValue::UInt64(n) => n.to_string(),
-                            crate::DatabaseValue::Bool(b) => if *b { "1" } else { "0" }.to_string(),
-                            crate::DatabaseValue::Real64(r) => r.to_string(),
-                            crate::DatabaseValue::Real32(r) => r.to_string(),
-                            crate::DatabaseValue::Null => "NULL".to_string(),
-                            crate::DatabaseValue::Now => "CURRENT_TIMESTAMP".to_string(),
-                            #[cfg(feature = "decimal")]
-                            crate::DatabaseValue::Decimal(d)
-                            | crate::DatabaseValue::DecimalOpt(Some(d)) => {
-                                format!("'{d}'")
-                            }
-                            #[cfg(feature = "uuid")]
-                            crate::DatabaseValue::Uuid(u)
-                            | crate::DatabaseValue::UuidOpt(Some(u)) => {
-                                format!("'{u}'")
-                            }
-                            _ => {
-                                return Err(DatabaseError::InvalidSchema(
-                                    "Unsupported default value type for ALTER TABLE ADD COLUMN"
-                                        .to_string(),
-                                ));
-                            }
-                        };
-                        format!(" DEFAULT {val_str}")
-                    }
-                    None => String::new(),
-                };
+                let default_str = default.as_ref().map_or_else(String::new, |value| {
+                    format!(" DEFAULT {}", crate::sqlite_common::sqlite_literal(value))
+                });
 
                 let check = statement
                     .column_checks
@@ -3683,8 +3548,7 @@ fn modify_create_table_sql(
             crate::DatabaseValue::DateTime(dt) => format!("'{}'", dt.format("%Y-%m-%d %H:%M:%S")),
             crate::DatabaseValue::Now => "CURRENT_TIMESTAMP".to_string(),
             crate::DatabaseValue::NowPlus(_) => return Err(RusqliteDatabaseError::InvalidRequest),
-            other => crate::sqlite_common::sqlite_literal_for_value(other)
-                .ok_or(RusqliteDatabaseError::InvalidRequest)?,
+            other => crate::sqlite_common::sqlite_literal(other),
         };
 
         write!(new_column_def, " DEFAULT {default_str}").unwrap();

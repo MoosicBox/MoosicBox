@@ -11,7 +11,7 @@
 use std::fmt::Write as _;
 
 use crate::schema::{AlterOperation, DataType};
-use crate::{DatabaseError, DatabaseValue, sqlite_common::format_sqlite_interval};
+use crate::{DatabaseError, DatabaseValue, sqlite_common::sqlite_literal};
 
 use super::Executor;
 
@@ -60,50 +60,6 @@ fn type_sql(data_type: &DataType) -> String {
     }
 }
 
-/// A column default as an `SQLite` literal or expression.
-fn default_sql(value: &DatabaseValue) -> String {
-    if crate::query::Expression::is_null(value) {
-        return "NULL".to_string();
-    }
-    let quote = |text: &str| format!("'{}'", text.replace('\'', "''"));
-    match value {
-        DatabaseValue::String(text) | DatabaseValue::StringOpt(Some(text)) => quote(text),
-        DatabaseValue::Bool(value) | DatabaseValue::BoolOpt(Some(value)) => {
-            if *value { "1" } else { "0" }.to_string()
-        }
-        DatabaseValue::Int8(value) | DatabaseValue::Int8Opt(Some(value)) => value.to_string(),
-        DatabaseValue::Int16(value) | DatabaseValue::Int16Opt(Some(value)) => value.to_string(),
-        DatabaseValue::Int32(value) | DatabaseValue::Int32Opt(Some(value)) => value.to_string(),
-        DatabaseValue::Int64(value) | DatabaseValue::Int64Opt(Some(value)) => value.to_string(),
-        DatabaseValue::UInt8(value) | DatabaseValue::UInt8Opt(Some(value)) => value.to_string(),
-        DatabaseValue::UInt16(value) | DatabaseValue::UInt16Opt(Some(value)) => value.to_string(),
-        DatabaseValue::UInt32(value) | DatabaseValue::UInt32Opt(Some(value)) => value.to_string(),
-        DatabaseValue::UInt64(value) | DatabaseValue::UInt64Opt(Some(value)) => value.to_string(),
-        DatabaseValue::Real32(value) | DatabaseValue::Real32Opt(Some(value)) => value.to_string(),
-        DatabaseValue::Real64(value) | DatabaseValue::Real64Opt(Some(value)) => value.to_string(),
-        #[cfg(feature = "decimal")]
-        DatabaseValue::Decimal(value) | DatabaseValue::DecimalOpt(Some(value)) => {
-            quote(&value.to_string())
-        }
-        #[cfg(feature = "uuid")]
-        DatabaseValue::Uuid(value) | DatabaseValue::UuidOpt(Some(value)) => {
-            quote(&value.to_string())
-        }
-        DatabaseValue::Now => "(strftime('%Y-%m-%dT%H:%M:%f', 'now'))".to_string(),
-        DatabaseValue::NowPlus(interval) => format!(
-            "(strftime('%Y-%m-%dT%H:%M:%f', datetime('now', {})))",
-            format_sqlite_interval(interval)
-                .iter()
-                .map(|modifier| quote(modifier))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        DatabaseValue::DateTime(value) => quote(&value.and_utc().to_rfc3339()),
-        other => crate::sqlite_common::sqlite_literal_for_value(other)
-            .unwrap_or_else(|| "NULL".to_string()),
-    }
-}
-
 /// `CREATE TABLE` for `statement`.
 ///
 /// # Errors
@@ -149,7 +105,7 @@ pub(super) fn create_table_sql(
             pk_inline = true;
         }
         if let Some(default) = &column.default {
-            write!(sql, " DEFAULT {}", default_sql(default)).ok();
+            write!(sql, " DEFAULT {}", sqlite_literal(default)).ok();
         }
     }
     if let Some(primary_key) = statement.primary_key
@@ -385,7 +341,7 @@ pub(super) fn alter_table_sql(
                     sql.push_str(" NOT NULL");
                 }
                 if let Some(default) = default {
-                    write!(sql, " DEFAULT {}", default_sql(default)).ok();
+                    write!(sql, " DEFAULT {}", sqlite_literal(default)).ok();
                 }
                 if let Some(check) = statement.column_checks.get(name) {
                     write!(sql, " CHECK ({})", check.render('"')?).ok();

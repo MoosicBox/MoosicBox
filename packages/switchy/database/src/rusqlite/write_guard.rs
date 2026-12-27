@@ -146,7 +146,7 @@ fn scalar(value: &GuardScalar) -> Result<String, DatabaseError> {
             if value.contains('\0') {
                 return Err(invalid());
             }
-            format!("'{}'", value.replace('\'', "''"))
+            crate::sqlite_common::sqlite_text_literal(value)
         }
     })
 }

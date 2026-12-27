@@ -241,26 +241,71 @@ pub fn sqlite_text_for_value(value: &crate::DatabaseValue) -> Option<String> {
     }
 }
 
-/// Render a value as an `SQLite` SQL literal for the newer variants
-/// (`Bytes`, `Date`, `Time`, `DateTimeTz`, `Json`, `Array`, `Other`).
-///
-/// Returns `None` for variants not covered here; nulls render as `NULL`.
+/// Quote text as an `SQLite` string literal (`'it''s'`).
 #[must_use]
-pub fn sqlite_literal_for_value(value: &crate::DatabaseValue) -> Option<String> {
+pub fn sqlite_text_literal(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "''"))
+}
+
+/// Render a value as `SQLite` SQL, for statements that take no parameters (such as the
+/// defaults of columns).
+///
+/// `Now` and `NowPlus` become an expression in parentheses that writes the time as
+/// [`DatabaseValue::DateTime`](crate::DatabaseValue::DateTime)s are written. Not-a-number,
+/// which `SQLite` cannot store, becomes `NULL`.
+#[must_use]
+pub fn sqlite_literal(value: &crate::DatabaseValue) -> String {
     use crate::DatabaseValue;
 
     match value {
-        DatabaseValue::Bytes(bytes) | DatabaseValue::BytesOpt(Some(bytes)) => {
-            Some(sqlite_blob_literal(bytes))
+        DatabaseValue::String(x) | DatabaseValue::StringOpt(Some(x)) => sqlite_text_literal(x),
+        DatabaseValue::Bool(x) | DatabaseValue::BoolOpt(Some(x)) => i32::from(*x).to_string(),
+        DatabaseValue::Int8(x) | DatabaseValue::Int8Opt(Some(x)) => x.to_string(),
+        DatabaseValue::Int16(x) | DatabaseValue::Int16Opt(Some(x)) => x.to_string(),
+        DatabaseValue::Int32(x) | DatabaseValue::Int32Opt(Some(x)) => x.to_string(),
+        DatabaseValue::Int64(x) | DatabaseValue::Int64Opt(Some(x)) => x.to_string(),
+        DatabaseValue::UInt8(x) | DatabaseValue::UInt8Opt(Some(x)) => x.to_string(),
+        DatabaseValue::UInt16(x) | DatabaseValue::UInt16Opt(Some(x)) => x.to_string(),
+        DatabaseValue::UInt32(x) | DatabaseValue::UInt32Opt(Some(x)) => x.to_string(),
+        DatabaseValue::UInt64(x) | DatabaseValue::UInt64Opt(Some(x)) => x.to_string(),
+        DatabaseValue::Real32(x) | DatabaseValue::Real32Opt(Some(x)) => {
+            sqlite_real_literal(f64::from(*x), x)
         }
-        DatabaseValue::BytesOpt(None)
-        | DatabaseValue::DateOpt(None)
-        | DatabaseValue::TimeOpt(None)
-        | DatabaseValue::DateTimeTzOpt(None)
-        | DatabaseValue::ArrayOpt(None) => Some("NULL".to_string()),
-        #[cfg(feature = "json")]
-        DatabaseValue::JsonOpt(None) => Some("NULL".to_string()),
-        other => sqlite_text_for_value(other).map(|text| format!("'{}'", text.replace('\'', "''"))),
+        DatabaseValue::Real64(x) | DatabaseValue::Real64Opt(Some(x)) => sqlite_real_literal(*x, x),
+        #[cfg(feature = "decimal")]
+        DatabaseValue::Decimal(x) | DatabaseValue::DecimalOpt(Some(x)) => {
+            sqlite_text_literal(&x.to_string())
+        }
+        #[cfg(feature = "uuid")]
+        DatabaseValue::Uuid(x) | DatabaseValue::UuidOpt(Some(x)) => {
+            sqlite_text_literal(&x.to_string())
+        }
+        DatabaseValue::Now => "(strftime('%Y-%m-%dT%H:%M:%f', 'now'))".to_string(),
+        DatabaseValue::NowPlus(interval) => format!(
+            "(strftime('%Y-%m-%dT%H:%M:%f', datetime('now', {})))",
+            format_sqlite_interval(interval)
+                .iter()
+                .map(|modifier| sqlite_text_literal(modifier))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        DatabaseValue::DateTime(x) => sqlite_text_literal(&x.and_utc().to_rfc3339()),
+        DatabaseValue::Bytes(x) | DatabaseValue::BytesOpt(Some(x)) => sqlite_blob_literal(x),
+        // What is left has a text form, or is null.
+        other => sqlite_text_for_value(other)
+            .map_or_else(|| "NULL".to_string(), |text| sqlite_text_literal(&text)),
+    }
+}
+
+/// `value` as an `SQLite` number; `shortest` is the same number at its own precision.
+fn sqlite_real_literal(value: f64, shortest: &impl std::fmt::Debug) -> String {
+    if value.is_nan() {
+        "NULL".to_string()
+    } else if value.is_infinite() {
+        // There is no word for infinity, but a number out of range is read as it.
+        if value > 0.0 { "9e999" } else { "-9e999" }.to_string()
+    } else {
+        format!("{shortest:?}")
     }
 }
 
@@ -415,10 +460,7 @@ mod tests {
         use crate::DatabaseValue;
 
         assert_eq!(sqlite_blob_literal(&[0x0a, 0xff]), "X'0aff'");
-        assert_eq!(
-            sqlite_literal_for_value(&DatabaseValue::Bytes(vec![1, 2])).as_deref(),
-            Some("X'0102'")
-        );
+        assert_eq!(sqlite_literal(&DatabaseValue::Bytes(vec![1, 2])), "X'0102'");
         let date = chrono::NaiveDate::from_ymd_opt(2024, 2, 29).unwrap();
         assert_eq!(
             sqlite_text_for_value(&DatabaseValue::Date(date)).as_deref(),
@@ -430,18 +472,26 @@ mod tests {
             Some("01:02:03.500")
         );
         assert_eq!(
-            sqlite_literal_for_value(&DatabaseValue::Other {
+            sqlite_literal(&DatabaseValue::Other {
                 type_name: "x".into(),
                 text: "it's".into()
-            })
-            .as_deref(),
-            Some("'it''s'")
+            }),
+            "'it''s'"
         );
-        assert_eq!(
-            sqlite_literal_for_value(&DatabaseValue::DateOpt(None)).as_deref(),
-            Some("NULL")
-        );
-        assert!(sqlite_literal_for_value(&DatabaseValue::Int64(1)).is_none());
+        for (value, literal) in [
+            (DatabaseValue::DateOpt(None), "NULL"),
+            (DatabaseValue::StringOpt(None), "NULL"),
+            (DatabaseValue::String("it's".into()), "'it''s'"),
+            (DatabaseValue::Bool(true), "1"),
+            (DatabaseValue::Int64(i64::MIN), "-9223372036854775808"),
+            (DatabaseValue::Real64(1.0), "1.0"),
+            (DatabaseValue::Real32(0.1), "0.1"),
+            (DatabaseValue::Real64(f64::NEG_INFINITY), "-9e999"),
+            (DatabaseValue::Real64(f64::NAN), "NULL"),
+            (DatabaseValue::Now, "(strftime('%Y-%m-%dT%H:%M:%f', 'now'))"),
+        ] {
+            assert_eq!(sqlite_literal(&value), literal, "{value:?}");
+        }
         assert_eq!(
             sqlite_pragma_sql(Some("aux"), "table_info", "t"),
             "PRAGMA \"aux\".table_info(\"t\")"

@@ -514,46 +514,6 @@ pub(crate) fn database_value_to_turso_value(
     }
 }
 
-/// Render a value as an inline `SQLite` literal for DDL contexts (e.g. column defaults).
-///
-/// Returns `None` for values that have no literal representation here (e.g. `Now`).
-#[cfg(feature = "schema")]
-fn new_variant_sql_literal(value: &DatabaseValue) -> Option<String> {
-    use std::fmt::Write as _;
-
-    let quote = |text: &str| format!("'{}'", text.replace('\'', "''"));
-    match value {
-        DatabaseValue::Bytes(bytes) | DatabaseValue::BytesOpt(Some(bytes)) => {
-            let mut literal = String::with_capacity(bytes.len() * 2 + 3);
-            literal.push_str("X'");
-            for byte in bytes {
-                let _ = write!(literal, "{byte:02X}");
-            }
-            literal.push('\'');
-            Some(literal)
-        }
-        DatabaseValue::Date(date) | DatabaseValue::DateOpt(Some(date)) => {
-            Some(quote(&date.format("%Y-%m-%d").to_string()))
-        }
-        DatabaseValue::Time(time) | DatabaseValue::TimeOpt(Some(time)) => {
-            Some(quote(&time.format("%H:%M:%S%.f").to_string()))
-        }
-        DatabaseValue::DateTimeTz(dt) | DatabaseValue::DateTimeTzOpt(Some(dt)) => {
-            Some(quote(&dt.to_rfc3339()))
-        }
-        #[cfg(feature = "json")]
-        DatabaseValue::Json(json) | DatabaseValue::JsonOpt(Some(json)) => {
-            Some(quote(&json.to_string()))
-        }
-        DatabaseValue::Array(array) | DatabaseValue::ArrayOpt(Some(array)) => {
-            Some(quote(&array.to_json()))
-        }
-        DatabaseValue::Other { text, .. } => Some(quote(text)),
-        value if value.is_null() => Some("NULL".to_string()),
-        _ => None,
-    }
-}
-
 pub(crate) fn to_turso_params(
     params: &[DatabaseValue],
 ) -> Result<Vec<TursoValue>, TursoDatabaseError> {
@@ -2081,112 +2041,7 @@ async fn exec_create_table(
 
         if let Some(default) = &column.default {
             query.push_str(" DEFAULT ");
-
-            match default {
-                crate::DatabaseValue::Null
-                | crate::DatabaseValue::StringOpt(None)
-                | crate::DatabaseValue::BoolOpt(None)
-                | crate::DatabaseValue::Int8Opt(None)
-                | crate::DatabaseValue::Int16Opt(None)
-                | crate::DatabaseValue::Int32Opt(None)
-                | crate::DatabaseValue::Int64Opt(None)
-                | crate::DatabaseValue::UInt8Opt(None)
-                | crate::DatabaseValue::UInt16Opt(None)
-                | crate::DatabaseValue::UInt32Opt(None)
-                | crate::DatabaseValue::UInt64Opt(None)
-                | crate::DatabaseValue::Real64Opt(None)
-                | crate::DatabaseValue::Real32Opt(None) => {
-                    query.push_str("NULL");
-                }
-                #[cfg(feature = "decimal")]
-                crate::DatabaseValue::DecimalOpt(None) => {
-                    query.push_str("NULL");
-                }
-                #[cfg(feature = "uuid")]
-                crate::DatabaseValue::UuidOpt(None) => {
-                    query.push_str("NULL");
-                }
-                crate::DatabaseValue::StringOpt(Some(x)) | crate::DatabaseValue::String(x) => {
-                    query.push('\'');
-                    query.push_str(x);
-                    query.push('\'');
-                }
-                crate::DatabaseValue::BoolOpt(Some(x)) | crate::DatabaseValue::Bool(x) => {
-                    query.push_str(if *x { "1" } else { "0" });
-                }
-                crate::DatabaseValue::Int8Opt(Some(x)) | crate::DatabaseValue::Int8(x) => {
-                    query.push_str(&x.to_string());
-                }
-                crate::DatabaseValue::Int16Opt(Some(x)) | crate::DatabaseValue::Int16(x) => {
-                    query.push_str(&x.to_string());
-                }
-                crate::DatabaseValue::Int32Opt(Some(x)) | crate::DatabaseValue::Int32(x) => {
-                    query.push_str(&x.to_string());
-                }
-                crate::DatabaseValue::Int64Opt(Some(x)) | crate::DatabaseValue::Int64(x) => {
-                    query.push_str(&x.to_string());
-                }
-                crate::DatabaseValue::UInt8Opt(Some(x)) | crate::DatabaseValue::UInt8(x) => {
-                    query.push_str(&x.to_string());
-                }
-                crate::DatabaseValue::UInt16Opt(Some(x)) | crate::DatabaseValue::UInt16(x) => {
-                    query.push_str(&x.to_string());
-                }
-                crate::DatabaseValue::UInt32Opt(Some(x)) | crate::DatabaseValue::UInt32(x) => {
-                    query.push_str(&x.to_string());
-                }
-                crate::DatabaseValue::UInt64Opt(Some(x)) | crate::DatabaseValue::UInt64(x) => {
-                    query.push_str(&x.to_string());
-                }
-                crate::DatabaseValue::Real64Opt(Some(x)) | crate::DatabaseValue::Real64(x) => {
-                    query.push_str(&x.to_string());
-                }
-                crate::DatabaseValue::Real32Opt(Some(x)) | crate::DatabaseValue::Real32(x) => {
-                    query.push_str(&x.to_string());
-                }
-                #[cfg(feature = "decimal")]
-                crate::DatabaseValue::DecimalOpt(Some(x)) | crate::DatabaseValue::Decimal(x) => {
-                    query.push('\'');
-                    query.push_str(&x.to_string());
-                    query.push('\'');
-                }
-                #[cfg(feature = "uuid")]
-                crate::DatabaseValue::Uuid(u) | crate::DatabaseValue::UuidOpt(Some(u)) => {
-                    query.push('\'');
-                    query.push_str(&u.to_string());
-                    query.push('\'');
-                }
-                crate::DatabaseValue::NowPlus(interval) => {
-                    let modifiers = format_sqlite_interval(interval);
-                    let modifier_str = modifiers
-                        .iter()
-                        .map(|m| format!("'{m}'"))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    {
-                        use std::fmt::Write;
-                        write!(
-                            query,
-                            "(strftime('%Y-%m-%dT%H:%M:%f', datetime('now', {modifier_str})))"
-                        )
-                        .unwrap();
-                    }
-                }
-                crate::DatabaseValue::Now => {
-                    query.push_str("(strftime('%Y-%m-%dT%H:%M:%f', 'now'))");
-                }
-                crate::DatabaseValue::DateTime(x) => {
-                    query.push('\'');
-                    query.push_str(&x.and_utc().to_rfc3339());
-                    query.push('\'');
-                }
-                // Bytes, Date, Time, DateTimeTz, Json, Other and their nullable forms
-                other => {
-                    query.push_str(
-                        &new_variant_sql_literal(other).unwrap_or_else(|| "NULL".to_string()),
-                    );
-                }
-            }
+            query.push_str(&crate::sqlite_common::sqlite_literal(default));
         }
     }
 
@@ -2589,7 +2444,7 @@ fn modify_create_table_sql(
                 ));
             }
             // Bytes, Date, Time, DateTimeTz, Json, Other and their nullable forms
-            other => new_variant_sql_literal(other).unwrap_or_else(|| "NULL".to_string()),
+            other => crate::sqlite_common::sqlite_literal(other),
         };
 
         write!(new_column_def, " DEFAULT {default_str}").unwrap();
@@ -3116,38 +2971,9 @@ async fn exec_alter_table(
                 };
 
                 let nullable_str = if *nullable { "" } else { " NOT NULL" };
-                let default_str = match default {
-                    Some(val) => {
-                        let val_str = match val {
-                            crate::DatabaseValue::String(s) => format!("'{s}'"),
-                            crate::DatabaseValue::Int64(n) => n.to_string(),
-                            crate::DatabaseValue::UInt64(n) => n.to_string(),
-                            crate::DatabaseValue::Bool(b) => if *b { "1" } else { "0" }.to_string(),
-                            crate::DatabaseValue::Real64(r) => r.to_string(),
-                            crate::DatabaseValue::Real32(r) => r.to_string(),
-                            crate::DatabaseValue::Null => "NULL".to_string(),
-                            crate::DatabaseValue::Now => "CURRENT_TIMESTAMP".to_string(),
-                            #[cfg(feature = "decimal")]
-                            crate::DatabaseValue::Decimal(d)
-                            | crate::DatabaseValue::DecimalOpt(Some(d)) => {
-                                format!("'{d}'")
-                            }
-                            #[cfg(feature = "uuid")]
-                            crate::DatabaseValue::Uuid(u)
-                            | crate::DatabaseValue::UuidOpt(Some(u)) => {
-                                format!("'{u}'")
-                            }
-                            _ => {
-                                return Err(crate::DatabaseError::InvalidSchema(
-                                    "Unsupported default value type for ALTER TABLE ADD COLUMN"
-                                        .to_string(),
-                                ));
-                            }
-                        };
-                        format!(" DEFAULT {val_str}")
-                    }
-                    None => String::new(),
-                };
+                let default_str = default.as_ref().map_or_else(String::new, |value| {
+                    format!(" DEFAULT {}", crate::sqlite_common::sqlite_literal(value))
+                });
 
                 let sql = format!(
                     "ALTER TABLE {} ADD COLUMN `{}` {}{}{}",
