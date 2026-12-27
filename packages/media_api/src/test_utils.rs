@@ -346,13 +346,19 @@ impl MusicApi for FakeMusicApi {
 
     async fn album_tracks(
         &self,
-        _album_id: &Id,
-        _offset: Option<u32>,
-        _limit: Option<u32>,
+        album_id: &Id,
+        offset: Option<u32>,
+        limit: Option<u32>,
         _order: Option<TrackOrder>,
         _order_direction: Option<TrackOrderDirection>,
     ) -> PagingResult<Track, moosicbox_music_api::Error> {
-        Ok(PagingResponse::empty())
+        let tracks = self
+            .tracks
+            .iter()
+            .filter(|x| &x.album_id == album_id)
+            .cloned()
+            .collect();
+        Ok(paged(tracks, offset, limit))
     }
 
     async fn add_track(&self, _track_id: &Id) -> Result<(), moosicbox_music_api::Error> {

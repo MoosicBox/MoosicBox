@@ -26,7 +26,6 @@ moosicbox_paging            = { workspace = true }
 moosicbox_profiles          = { workspace = true, optional = true, features = ["api"] }
 moosicbox_scan              = { workspace = true }
 moosicbox_search            = { workspace = true }
-moosicbox_session           = { workspace = true }
 switchy_async               = { workspace = true, features = ["sync", "tokio"] }
 switchy_database            = { workspace = true }
 switchy_time                = { workspace = true, features = ["std"] }
@@ -40,7 +39,15 @@ serde     = { workspace = true, features = ["derive", "std"] }
 thiserror = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
-test-log = { workspace = true }
+moosicbox_config            = { workspace = true }
+moosicbox_media_api         = { workspace = true, features = ["test-utils"] }
+moosicbox_schema            = { workspace = true, features = ["sqlite"] }
+pretty_assertions           = { workspace = true }
+serial_test                 = { workspace = true }
+switchy_async               = { workspace = true, features = ["macros"] }
+switchy_database_connection = { workspace = true, features = ["sqlite-rusqlite"] }
+tempfile                    = { workspace = true }
+test-log                    = { workspace = true }
 
 [features]
 default = ["api", "local", "openapi"]
@@ -58,7 +65,6 @@ fail-on-warnings = [
     "moosicbox_profiles?/fail-on-warnings",
     "moosicbox_scan/fail-on-warnings",
     "moosicbox_search/fail-on-warnings",
-    "moosicbox_session/fail-on-warnings",
     "switchy_async/fail-on-warnings",
     "switchy_database/fail-on-warnings",
     "switchy_time/fail-on-warnings",
@@ -78,7 +84,6 @@ api = [
     "moosicbox_profiles?/api",
     "moosicbox_scan/api",
     "moosicbox_search/api",
-    "moosicbox_session/api",
     "switchy_database/api",
 ]
 openapi = [
@@ -91,5 +96,4 @@ openapi = [
     "moosicbox_paging/openapi",
     "moosicbox_scan/openapi",
     "moosicbox_search/openapi",
-    "moosicbox_session/openapi",
 ]

@@ -20,7 +20,7 @@ use moosicbox_library_music_api::LibraryMusicApi;
 use moosicbox_media_api::MediaApis;
 use moosicbox_menu_models::api::ApiAlbumVersion;
 use moosicbox_music_api::{
-    SourceToMusicApi as _,
+    MusicApis, SourceToMusicApi as _,
     models::{AlbumFilters, AlbumsRequest},
 };
 use moosicbox_music_models::{
@@ -930,19 +930,30 @@ pub async fn add_album_endpoint(
     media_apis: MediaApis,
 ) -> Result<Json<ApiAlbum>> {
     let music_apis = media_apis.music_apis();
+    let album = add_album(
+        &**music_apis
+            .get(&query.source)
+            .ok_or_else(|| ErrorBadRequest("Invalid source"))?,
+        &library_api,
+        &db,
+        &album_id_for_source(&query.album_id, &query.source)?,
+    )
+    .await;
+    clear_library_api_cache(&music_apis).await;
+
     Ok(Json(
-        add_album(
-            &**music_apis
-                .get(&query.source)
-                .ok_or_else(|| ErrorBadRequest("Invalid source"))?,
-            &library_api,
-            &db,
-            &album_id_for_source(&query.album_id, &query.source)?,
-        )
-        .await
-        .map_err(|e| ErrorInternalServerError(format!("Failed to add album: {e:?}")))?
-        .into(),
+        album
+            .map_err(|e| ErrorInternalServerError(format!("Failed to add album: {e:?}")))?
+            .into(),
     ))
+}
+
+/// Forgets what the library's music API remembers, else it would answer with
+/// what was changed or deleted, and with it for whatever reuses the IDs.
+async fn clear_library_api_cache(music_apis: &MusicApis) {
+    if let Some(api) = music_apis.get(&ApiSource::library()) {
+        api.clear_cache().await;
+    }
 }
 
 /// Query parameters for removing an album from the library.
@@ -992,18 +1003,21 @@ pub async fn remove_album_endpoint(
     media_apis: MediaApis,
 ) -> Result<Json<ApiAlbum>> {
     let music_apis = media_apis.music_apis();
+    let album = remove_album(
+        &**music_apis
+            .get(&query.source)
+            .ok_or_else(|| ErrorBadRequest("Invalid source"))?,
+        &library_api,
+        &db,
+        &album_id_for_source(&query.album_id, &query.source)?,
+    )
+    .await;
+    clear_library_api_cache(&music_apis).await;
+
     Ok(Json(
-        remove_album(
-            &**music_apis
-                .get(&query.source)
-                .ok_or_else(|| ErrorBadRequest("Invalid source"))?,
-            &library_api,
-            &db,
-            &album_id_for_source(&query.album_id, &query.source)?,
-        )
-        .await
-        .map_err(|e| ErrorInternalServerError(format!("Failed to remove album: {e:?}")))?
-        .into(),
+        album
+            .map_err(|e| ErrorInternalServerError(format!("Failed to remove album: {e:?}")))?
+            .into(),
     ))
 }
 
@@ -1054,17 +1068,20 @@ pub async fn refavorite_album_endpoint(
     media_apis: MediaApis,
 ) -> Result<Json<ApiAlbum>> {
     let music_apis = media_apis.music_apis();
+    let album = refavorite_album(
+        &**music_apis
+            .get(&query.source)
+            .ok_or_else(|| ErrorBadRequest("Invalid source"))?,
+        &library_api,
+        &db,
+        &album_id_for_source(&query.album_id, &query.source)?,
+    )
+    .await;
+    clear_library_api_cache(&music_apis).await;
+
     Ok(Json(
-        refavorite_album(
-            &**music_apis
-                .get(&query.source)
-                .ok_or_else(|| ErrorBadRequest("Invalid source"))?,
-            &library_api,
-            &db,
-            &album_id_for_source(&query.album_id, &query.source)?,
-        )
-        .await
-        .map_err(|e| ErrorInternalServerError(format!("Failed to re-favorite album: {e:?}")))?
-        .into(),
+        album
+            .map_err(|e| ErrorInternalServerError(format!("Failed to re-favorite album: {e:?}")))?
+            .into(),
     ))
 }
