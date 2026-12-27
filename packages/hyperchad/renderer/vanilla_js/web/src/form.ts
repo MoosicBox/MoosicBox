@@ -1,6 +1,11 @@
 import { appendQueryParams, elementFetch } from './core';
 import { withCsrfHeader } from './csrf';
-import { handleNavigation } from './nav-base';
+import {
+    beginNavigation,
+    dropPrefetches,
+    readPage,
+    showAnswer,
+} from './nav-base';
 import { processRoute, waitForPendingRoutes } from './routing';
 
 const pendingSubmissions = new WeakSet<HTMLFormElement>();
@@ -55,6 +60,7 @@ function initFormHandler() {
 
             if (pendingSubmissions.has(element)) return false;
             const endSubmission = beginSubmission(element);
+            const isLatest = action ? beginNavigation() : undefined;
 
             try {
                 // Preserve request ordering when a change-triggered draft save is
@@ -78,7 +84,9 @@ function initFormHandler() {
 
                 // Step 1: Execute hx-* route first (if present)
                 if (hasHxRoute) {
-                    await processRoute(element, { body: formData });
+                    const ok = await processRoute(element, { body: formData });
+                    // What it says about the error must stay to be read
+                    if (!ok) return false;
                 }
 
                 // Step 2: Execute action navigation (if present)
@@ -100,18 +108,26 @@ function initFormHandler() {
                     }
 
                     // Fetch and trigger swapDom (same as anchor navigation)
-                    const response = await elementFetch(
+                    const answer = await readPage(
                         url,
-                        fetchOptions,
-                        element,
+                        method,
+                        elementFetch(url, fetchOptions, element),
                     );
-                    const html = await response.text();
 
-                    handleNavigation(url, html);
+                    // What was sent and failed is reported in any case
+                    const report =
+                        method !== 'GET' && answer.type === 'failure';
+                    if (!isLatest?.() && !report) return false;
+                    if (answer.type === 'other' && method === 'GET') {
+                        window.location.assign(url);
+                    } else {
+                        showAnswer(answer);
+                    }
                 }
 
                 return false;
             } finally {
+                dropPrefetches();
                 endSubmission();
             }
         },

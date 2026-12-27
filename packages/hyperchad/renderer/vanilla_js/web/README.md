@@ -10,7 +10,7 @@ The HyperChad VanillaJS Web Library is the client-side counterpart to the HyperC
 - **HTMX-style routing** with declarative HTTP requests
 - **Action system** for server communication
 - **Server-sent events (SSE)** for real-time updates
-- **Client-side navigation** with caching and prefetching
+- **Client-side navigation** with prefetching
 - **Form handling** with automatic serialization
 - **Canvas integration** for graphics rendering
 - **Tauri integration** for desktop applications
@@ -48,9 +48,9 @@ The HyperChad VanillaJS Web Library is the client-side counterpart to the HyperC
 ### Navigation
 
 - Client-side routing with history management
-- Document caching and prefetching
-- Link interception and handling
-- Fallback to server navigation
+- Prefetching: hovering a link begins its request, which the click then uses
+- Link handling that leaves new tabs, other targets and downloads to the browser
+- Failed requests keep the page and raise an event
 
 ### Form Handling
 
@@ -141,7 +141,7 @@ user that the content may be old:
 
 ```css
 [data-hc-load-failed]::before {
-    content: 'Not up to date';
+    content: "Not up to date";
 }
 ```
 
@@ -239,13 +239,49 @@ import { navigate } from '@hyperchad/vanilla-js';
 // Programmatic navigation
 navigate('/dashboard');
 
-// Navigation is automatically set up for links with proper attributes
+// Links to other pages of the site (`href="/…"`) are handled automatically
 ```
 
 ```html
-<!-- Automatic link handling -->
-<a href="/page" data-nav>Navigate to Page</a>
+<a href="/page">Navigate to Page</a>
+<!-- Left to the browser, and not prefetched -->
+<a href="/login" target="_self">Load the page as a whole</a>
 ```
+
+Hovering a link begins to load its page. A click within 10 seconds shows that
+page rather than loading it again, unless something else was clicked, a form was
+submitted, an action or a request other than a GET ended, or the server sent an
+update meanwhile. A page that takes longer than 30 seconds counts as failed.
+Only the newest navigation is shown, be it a click, a
+form, `navigate()` or the back button.
+
+The browser keeps middle clicks, clicks with Cmd, Ctrl, Shift or Alt, links with
+a `target` or `download`, and those to another part of the same page. What isn't
+HTML, such as a file, is handed to the browser too.
+
+A link that the server redirects to another site, such as to log in, needs
+`target="_self"`: only the browser can follow it there.
+
+### Failed Requests
+
+A request that fails keeps the page as it is and raises `v-request-failed` on
+`window`. This holds for links, forms, `hx-*` routes that a user triggers, and
+actions:
+
+```typescript
+window.addEventListener('v-request-failed', (event) => {
+    // `status` is left out if no answer came
+    const { url, method, status, error } = (event as CustomEvent).detail;
+});
+```
+
+A template can show something with `fx-global-request-failed=fx { show("error") }`.
+
+An error status with HTML of the app is shown instead: a page as a page, and a
+part of one in the target of its route. HTML with a 502, 503 or 504 counts as a
+failure, since it's mostly from a proxy, unless it's a page that loads the
+HyperChad script. Elements that load by themselves (`hx-trigger="load"`) try
+again instead.
 
 ### Form Handling
 
@@ -341,8 +377,7 @@ onAttrValue('data-type', 'modal', ({ element, attr }) => {
 
 ### Navigation Functions
 
-- `navigate(url: string)` - Navigate to URL with caching
-- `setupLinkHandlers()` - Set up automatic link handling
+- `navigate(url: string)` - Navigate to URL
 
 ### Utility Functions
 
@@ -405,9 +440,8 @@ The library uses an event-driven architecture where:
 
 ### Performance Features
 
-- **Request caching** for navigation
+- **Prefetching** of hovered links
 - **Throttling** for action evaluation
-- **Lazy loading** for route prefetching
 - **Efficient DOM updates** with targeted swapping
 
 ## Browser Compatibility

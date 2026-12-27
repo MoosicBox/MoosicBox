@@ -1,15 +1,29 @@
 import { withCsrfHeader } from './csrf';
+import { dropPrefetches } from './nav-base';
+import { errorText, requestFailed, statusText } from './response';
 import { getUiState, setUiState, toggleUiState } from './ui-state';
 
 export function triggerAction(action: {
     action: unknown;
     value?: unknown | undefined;
 }) {
-    fetch('$action', {
-        method: 'POST',
+    const url = '$action';
+    const method = 'POST';
+
+    fetch(url, {
+        method,
         headers: withCsrfHeader({ 'content-type': 'application/json' }),
         body: JSON.stringify(action),
-    });
+    })
+        .then(
+            (resp) => {
+                if (resp.ok) return;
+                const { status } = resp;
+                requestFailed({ url, method, status, error: statusText(resp) });
+            },
+            (error) => requestFailed({ url, method, error: errorText(error) }),
+        )
+        .finally(dropPrefetches);
 }
 
 const throttles: { [id: string]: { last: number } } = {};

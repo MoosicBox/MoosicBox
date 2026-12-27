@@ -10,6 +10,15 @@ import {
     splitHtml,
     triggerHandlers,
 } from './core';
+import { dropPrefetches } from './nav-base';
+import {
+    LOAD_TIMEOUT_MS,
+    errorText,
+    isGatewayError,
+    isHtml,
+    requestFailed,
+    statusText,
+} from './response';
 
 const METHODS = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'] as const;
 const pendingRoutes = new WeakMap<HTMLElement, Promise<unknown>>();
@@ -127,22 +136,53 @@ function parseResponse(responseText: string, headers: Headers): ParsedResponse {
     return { primary, fragments, deleteSelectors };
 }
 
-async function handleHtmlResponse(
+/**
+ * Requests a route of `element`, and applies the HTML it answers with. A
+ * failure without any raises the `v-request-failed` event. Never rejects.
+ * Returns whether the request succeeded.
+ */
+async function requestRoute(
     element: HTMLElement,
-    response: Promise<Response>,
+    url: string,
+    options: RequestInit & { method: string },
     signal?: AbortSignal,
-): Promise<void> {
-    const resp = await response;
-    if (signal?.aborted || resp.status === 204 || !isHtml(resp)) return;
+): Promise<boolean> {
+    let resp: Response | undefined;
+    let text: string;
 
-    const responseText = await resp.text();
-    if (signal?.aborted) return;
+    try {
+        resp = await elementFetch(url, options, element);
+        if (signal?.aborted) return false;
 
-    applyHtmlResponse(element, resp, responseText);
-}
+        if (!resp.ok && (!isHtml(resp) || isGatewayError(resp.status))) {
+            throw new Error(statusText(resp));
+        }
+        if (resp.status === 204 || !isHtml(resp)) return true;
 
-function isHtml(resp: Response): boolean {
-    return resp.headers.get('content-type')?.includes('text/html') ?? false;
+        text = await resp.text();
+    } catch (error) {
+        // A newer request took its place
+        if (signal?.aborted) return false;
+
+        requestFailed({
+            url,
+            method: options.method,
+            ...(resp && { status: resp.status }),
+            error: errorText(error),
+        });
+        return false;
+    } finally {
+        if (options.method !== 'GET') dropPrefetches();
+    }
+    if (signal?.aborted) return false;
+
+    if (!resp.ok && /^\s*<(!doctype|html)\b/i.test(text)) {
+        // The error page of the app, which doesn't fit in an element
+        triggerHandlers('swapDom', { html: text });
+    } else {
+        applyHtmlResponse(element, resp, text);
+    }
+    return resp.ok;
 }
 
 function applyHtmlResponse(
@@ -198,6 +238,8 @@ function applyHtmlResponse(
 
 /**
  * This will mutate the options argument passed in
+ *
+ * Returns whether the element has a route, and its request succeeded.
  */
 export async function processRoute(
     element: HTMLElement,
@@ -212,28 +254,18 @@ export async function processRoute(
     for (const method of METHODS) {
         let route = element.getAttribute(`hx-${method}`);
         if (route) {
-            options.method = method;
-
             // GET requests can't have body - convert FormData to query params
             if (method === 'GET' && options.body instanceof FormData) {
                 route = appendQueryParams(route, options.body);
                 delete options.body;
             }
 
-            await handleHtmlResponse(
-                element,
-                elementFetch(route, options, element),
-            );
-            return true;
+            return requestRoute(element, route, { ...options, method });
         }
     }
 
     return false;
 }
-
-// How long a load may take, its content included. One that gets no answer, such
-// as when the network changed meanwhile, must not end a page's updates.
-const LOAD_TIMEOUT_MS = 30_000;
 
 // Set while an element's own load fails, for styles that tell the user: with
 // `retrying`, or `final` when it isn't tried again
@@ -421,19 +453,10 @@ for (const method of methods) {
 
         e.preventDefault();
 
-        handleHtmlResponse(
-            element,
-            elementFetch(
-                route,
-                {
-                    method,
-                    headers: {
-                        'hx-request': 'true',
-                    },
-                },
-                element,
-            ),
-        );
+        void requestRoute(element, route, {
+            method,
+            headers: { 'hx-request': 'true' },
+        });
 
         return false;
     });
@@ -482,7 +505,7 @@ function sendValue(element: HTMLElement) {
         const controller = new AbortController();
         valueRequests.set(element, controller);
 
-        const options: RequestInit = {
+        const options: RequestInit & { method: string } = {
             method,
             headers: { 'hx-request': 'true' },
         };
@@ -505,14 +528,7 @@ function sendValue(element: HTMLElement) {
         void enqueueRoute(element, async () => {
             try {
                 if (controller.signal.aborted) return;
-                await handleHtmlResponse(
-                    element,
-                    elementFetch(route, options, element),
-                    controller.signal,
-                );
-            } catch (error) {
-                // A superseded request rejects as aborted; nothing to report
-                if (!controller.signal.aborted) throw error;
+                await requestRoute(element, route, options, controller.signal);
             } finally {
                 if (valueRequests.get(element) === controller) {
                     valueRequests.delete(element);

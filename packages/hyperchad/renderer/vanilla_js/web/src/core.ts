@@ -56,6 +56,8 @@ export type EventPayloads = {
         html: string | HTMLElement;
         url?: string | undefined;
         replace?: boolean | undefined;
+        /** Whether the user went back or forward to it */
+        restored?: boolean | undefined;
     };
     swapHtml: {
         target: string | HTMLElement;

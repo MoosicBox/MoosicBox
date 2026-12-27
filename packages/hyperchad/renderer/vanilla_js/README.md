@@ -405,6 +405,9 @@ Provides client-side navigation capabilities:
 - **Navigation Actions**: Use `ActionType::Navigate { url }` for programmatic navigation
 - **Browser History**: Integration with browser history API
 - **SPA Support**: Single-page application routing
+- **Failed requests**: Keep the page and raise an event that a template can
+  show, like `fx-global-request-failed=fx { show("error") }` (see
+  [web/README.md](web/README.md))
 
 ### Idiomorph Plugin (`plugin-idiomorph`)
 

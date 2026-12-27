@@ -87,10 +87,18 @@ export function swapInnerHtml(
     });
 }
 
-export function swapDom(html: string | HTMLElement, url?: string | undefined) {
+export function swapDom(
+    html: string | HTMLElement,
+    url?: string | undefined,
+    replace: boolean = false,
+) {
     if (typeof url === 'string') {
         console.debug('Navigating to', url);
-        history.pushState({}, '', url);
+        if (replace) {
+            history.replaceState({}, '', url);
+        } else {
+            history.pushState({}, '', url);
+        }
     }
 
     // Clear processed elements cache for full document swaps
@@ -107,7 +115,7 @@ export function swapDom(html: string | HTMLElement, url?: string | undefined) {
     });
 }
 
-on('swapDom', ({ html, url }) => swapDom(html, url));
+on('swapDom', ({ html, url, replace }) => swapDom(html, url, replace));
 on('swapHtml', ({ target, html, strategy }) => {
     // For replace.ts, we only support children and this
     // Other strategies are handled by idiomorph.ts

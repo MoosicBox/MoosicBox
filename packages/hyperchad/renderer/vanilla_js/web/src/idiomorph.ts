@@ -51,7 +51,7 @@ function keepDetails(root: Element, anotherPage: boolean): ConfigCallbacks {
     };
 }
 
-on('swapDom', ({ html, url, replace }) => {
+on('swapDom', ({ html, url, replace, restored }) => {
     if (typeof url === 'string') {
         console.debug('Navigating to', url);
         if (replace) {
@@ -72,7 +72,7 @@ on('swapDom', ({ html, url, replace }) => {
         head: { style: 'morph' },
         callbacks: keepDetails(
             document.documentElement,
-            typeof url === 'string' && !replace,
+            typeof url === 'string' && (!replace || restored === true),
         ),
     });
     renewDelivered(document.documentElement, true);

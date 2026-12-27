@@ -1,98 +1,116 @@
 import { triggerHandlers } from './core';
+import {
+    RequestFailure,
+    errorText,
+    isGatewayError,
+    isHtml,
+    requestFailed,
+    statusText,
+} from './response';
 
-export const cache: { [url: string]: string } = {};
-export const pending: { [url: string]: Promise<string | void> } = {};
+/** What a request for a page brought */
+export type Answer =
+    | { type: 'page'; url: string; html: string; ok: boolean }
+    | { type: 'failure'; failure: RequestFailure }
+    // Such as a download
+    | { type: 'other' };
 
-export function isSelfTarget(target: string | null): boolean {
-    return target === null || target === 'self';
+/** The path and query of `url`, which name a page, without its fragment */
+export function pageOf(url: string): string {
+    const { pathname, search } = new URL(url, window.location.href);
+    return pathname + search;
 }
 
-export function handleNavigation(
+export function currentPage(): string {
+    return window.location.pathname + window.location.search;
+}
+
+/** The pages that hovering their links began to load */
+export const prefetches = new Map<string, Promise<Answer>>();
+
+/**
+ * Drops the pages that were loaded ahead, since they can be older than what
+ * just changed. Call it once a request that may change something has ended, and
+ * for each update from the server.
+ */
+export function dropPrefetches(): void {
+    prefetches.clear();
+}
+
+let latestNavigation = 0;
+
+/**
+ * Begins a navigation, which replaces any that is still loading. Returns
+ * whether it's still the newest one, and so the one to show.
+ */
+export function beginNavigation(): () => boolean {
+    const navigation = ++latestNavigation;
+    return () => navigation === latestNavigation;
+}
+
+// Any page of an app loads its script, unlike one of a proxy in front of it
+function isAppPage(html: string): boolean {
+    return /<script[^>]*\ssrc=["']?[^"'\s>]*hyperchad[^"'\s>]*\.js/i.test(html);
+}
+
+// Where a request ended up, if it was redirected within this site
+function finalUrl(url: string, resp: Response): string {
+    if (!resp.redirected) return url;
+    const { origin, pathname, search } = new URL(resp.url);
+    if (origin !== window.location.origin) return url;
+    const { hash } = new URL(url, window.location.href);
+    return pathname + search + hash;
+}
+
+/** Reads the page that `request` brings. Never rejects. */
+export async function readPage(
     url: string,
-    html: string,
-    replace: boolean = false,
-) {
-    triggerHandlers('swapDom', {
-        html,
-        url,
-        replace,
+    method: string,
+    request: Promise<Response>,
+): Promise<Answer> {
+    let status: number | undefined;
+    const failure = (error: string): Answer => ({
+        type: 'failure',
+        failure: { url, method, ...(status && { status }), error },
     });
-}
 
-export function handleLinkClick(event: MouseEvent, href: string | null) {
-    if (!href || href[0] !== '/') return false; // Only handle links for this site
-    const link = (event.target as HTMLElement).closest('a');
-    if (!link) return false;
-    if (!isSelfTarget(link.getAttribute('target'))) return false; // Don't handle for new tab
-    if (link.getAttribute('hx-preload') === 'false') return false;
-    if (event.ctrlKey) return false; // Don't handle for new tab
+    try {
+        const resp = await request;
+        status = resp.status;
 
-    event.preventDefault();
-    return true;
-}
+        const isDownload = resp.headers
+            .get('content-disposition')
+            ?.startsWith('attachment');
+        if (!isHtml(resp) || isDownload) {
+            void resp.body?.cancel();
+            return resp.ok ? { type: 'other' } : failure(statusText(resp));
+        }
 
-export function handleLinkHover(
-    event: MouseEvent,
-    href: string | null,
-    initiateFetch: (url: string) => Promise<string | void>,
-) {
-    if (!href || href[0] !== '/') return; // Only handle links for this site
-    const link = (event.target as HTMLElement).closest('a');
-    if (!link) return;
-    if (!isSelfTarget(link.getAttribute('target'))) return; // Don't handle for new tab
-    if (link.getAttribute('hx-preload') === 'false') return;
+        const html = await resp.text();
+        if (isGatewayError(status) && !isAppPage(html)) {
+            return failure(statusText(resp));
+        }
 
-    const existing = typeof cache[href] === 'string' || pending[href];
-    if (!existing) {
-        pending[href] = initiateFetch(href);
+        return { type: 'page', url: finalUrl(url, resp), html, ok: resp.ok };
+    } catch (error) {
+        return failure(errorText(error));
     }
 }
 
-export function setupLinkHandlers(
-    initiateFetch: (url: string) => Promise<string | void>,
-    navigate: (url: string) => void,
-) {
-    // Use global event delegation for link handling
-    document.addEventListener(
-        'mouseenter',
-        (event) => {
-            const target = event.target;
-            if (!target || !(target instanceof HTMLElement)) return;
+/**
+ * Shows the page of an answer. A failure keeps the current page, and raises
+ * the `v-request-failed` event. Returns whether there was a page.
+ */
+export function showAnswer(answer: Answer, restored: boolean = false): boolean {
+    if (answer.type === 'failure') requestFailed(answer.failure);
+    if (answer.type !== 'page') return false;
 
-            const link = target.closest('a');
-            if (!link) return;
-
-            const href = link.getAttribute('href');
-            if (!href || href[0] !== '/') return; // Only handle links for this site
-            if (!isSelfTarget(link.getAttribute('target'))) return; // Don't handle for new tab
-            if (link.getAttribute('hx-preload') === 'false') return;
-
-            const existing = typeof cache[href] === 'string' || pending[href];
-            if (!existing) {
-                pending[href] = initiateFetch(href);
-            }
-        },
-        true,
-    );
-
-    document.addEventListener(
-        'click',
-        (event) => {
-            const target = event.target;
-            if (!target || !(target instanceof HTMLElement)) return;
-
-            const link = target.closest('a');
-            if (!link) return;
-
-            const href = link.getAttribute('href');
-            if (!href || href[0] !== '/') return; // Only handle links for this site
-            if (!isSelfTarget(link.getAttribute('target'))) return; // Don't handle for new tab
-            if (link.getAttribute('hx-preload') === 'false') return;
-            if (event.ctrlKey) return; // Don't handle for new tab
-
-            event.preventDefault();
-            navigate(href);
-        },
-        true,
-    );
+    const { url, html } = answer;
+    triggerHandlers('swapDom', {
+        html,
+        url,
+        replace: restored || pageOf(url) === currentPage(),
+        restored,
+    });
+    return true;
 }
