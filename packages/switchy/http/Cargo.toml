@@ -38,6 +38,7 @@ switchy_tcp              = { workspace = true, optional = true }
 switchy_async = { workspace = true, optional = true, features = ["io", "time"] }
 
 # reqwest
+log     = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
 
 # stream
@@ -58,6 +59,7 @@ thiserror        = { workspace = true, features = ["std"] }
 brotli = { workspace = true }
 flate2 = { workspace = true }
 futures-util = { workspace = true }
+rcgen = { workspace = true }
 switchy_async = { workspace = true, features = [
     "macros",
     "rt-multi-thread",
@@ -138,7 +140,13 @@ net-tokio = [
     "switchy_tcp/tokio",
 ]
 
-reqwest = ["dep:reqwest", "reqwest?/query", "switchy_http_models/reqwest"]
+reqwest = [
+    "dep:log",
+    "dep:reqwest",
+    "dep:rustls",
+    "reqwest?/query",
+    "switchy_http_models/reqwest",
+]
 # Everything asynchronous here speaks HTTP over the simulation run's sockets, whichever
 # `net-*` features are enabled too, and `switchy_http::Client` is the `native` client.
 simulator = [

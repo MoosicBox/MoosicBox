@@ -12,15 +12,68 @@
 //! accessing this module directly. The parent crate automatically selects the appropriate
 //! backend based on enabled features.
 
-use std::{collections::BTreeMap, marker::PhantomData, time::Duration};
+use std::{collections::BTreeMap, marker::PhantomData, sync::LazyLock, time::Duration};
 
 use async_trait::async_trait;
 use bytes::Bytes;
+use rustls::{
+    RootCertStore,
+    pki_types::{CertificateDer, pem::PemObject as _},
+};
 
 use crate::{
     Error, GenericClient, GenericClientBuilder, GenericRequestBuilder, GenericResponse, Method,
     StatusCode,
 };
+
+/// The certificate authorities (DER) to trust on top of the operating system's, from the PEM
+/// file that the environment variable `EXTRA_CA_FILE` names, if any.
+///
+/// Every client of this module trusts them. This is for those who make TLS connections in
+/// other ways. The file is read once. What can't be used of it is logged and left out,
+/// which only makes for fewer servers that are trusted.
+///
+/// Without effect on Android, where the system has to know them.
+#[must_use]
+pub fn extra_ca_certificates() -> &'static [Vec<u8>] {
+    static CERTIFICATES: LazyLock<Vec<Vec<u8>>> = LazyLock::new(|| {
+        let Some(path) = std::env::var_os("EXTRA_CA_FILE").filter(|path| !path.is_empty()) else {
+            return vec![];
+        };
+        if cfg!(target_os = "android") {
+            log::warn!("EXTRA_CA_FILE has no effect on Android; add the CA to the system");
+            return vec![];
+        }
+        match std::fs::read(&path) {
+            Ok(pem) => valid_certificates(&pem),
+            Err(e) => {
+                log::error!("Can't read EXTRA_CA_FILE {}: {e}", path.display());
+                vec![]
+            }
+        }
+    });
+    &CERTIFICATES
+}
+
+/// The certificates in `pem` that a client can take.
+fn valid_certificates(pem: &[u8]) -> Vec<Vec<u8>> {
+    let mut store = RootCertStore::empty();
+    let mut certificates = vec![];
+    for (index, certificate) in CertificateDer::pem_slice_iter(pem).enumerate() {
+        let number = index + 1;
+        match certificate {
+            Ok(certificate) => match store.add(certificate.clone()) {
+                Ok(()) => certificates.push(certificate.to_vec()),
+                Err(e) => log::error!("Certificate {number} in EXTRA_CA_FILE is invalid: {e}"),
+            },
+            Err(e) => log::error!("Can't read certificate {number} in EXTRA_CA_FILE: {e}"),
+        }
+    }
+    if certificates.is_empty() {
+        log::error!("EXTRA_CA_FILE has no certificate that can be used. It has to be a PEM file");
+    }
+    certificates
+}
 
 /// Reqwest HTTP client wrapper.
 ///
@@ -102,6 +155,9 @@ impl GenericClientBuilder<crate::ReqwestRequestBuilder, crate::ReqwestClient> fo
         }
         if let Some(user_agent) = self.user_agent {
             builder = builder.user_agent(user_agent);
+        }
+        for certificate in extra_ca_certificates() {
+            builder = builder.tls_certs_merge([reqwest::Certificate::from_der(certificate)?]);
         }
         if let Some(pem) = self.root_certificates {
             builder = builder.tls_certs_merge(reqwest::Certificate::from_pem_bundle(&pem)?);
@@ -507,5 +563,26 @@ mod tests {
     #[test_log::test]
     fn test_decode_error_is_not_timeout() {
         assert!(!Error::Decode.is_timeout());
+    }
+
+    #[test]
+    fn only_valid_certificates_are_taken() {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let certificate = rcgen::CertificateParams::new(vec![])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        let (good, der) = (certificate.pem(), certificate.der().to_vec());
+        // The encoding is right, but there is no certificate in it
+        let invalid = "-----BEGIN CERTIFICATE-----\nbm9wZQ==\n-----END CERTIFICATE-----\n";
+        let garbled = "-----BEGIN CERTIFICATE-----\n!\n-----END CERTIFICATE-----\n";
+
+        assert_eq!(
+            valid_certificates(format!("{invalid}{garbled}{good}").as_bytes()),
+            std::slice::from_ref(&der)
+        );
+        for useless in [invalid.as_bytes(), garbled.as_bytes(), b"", &der] {
+            assert_eq!(valid_certificates(useless), [] as [Vec<u8>; 0]);
+        }
     }
 }
