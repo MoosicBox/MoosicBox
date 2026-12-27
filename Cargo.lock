@@ -12669,10 +12669,16 @@ dependencies = [
 name = "moosicbox_music_api_helpers"
 version = "0.6.0"
 dependencies = [
+ "futures",
+ "log 0.4.34",
  "moosicbox_media_api",
  "moosicbox_music_api",
+ "moosicbox_music_models",
+ "moosicbox_paging",
  "moosicbox_scan",
  "switchy",
+ "switchy_async",
+ "test-log",
 ]
 
 [[package]]
@@ -12901,11 +12907,9 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "futures",
- "itertools 0.15.0",
  "log 0.4.34",
  "md5",
  "moosicbox_api_auth",
- "moosicbox_assert",
  "moosicbox_date_utils",
  "moosicbox_files",
  "moosicbox_json_utils",
@@ -13290,10 +13294,8 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "futures",
- "itertools 0.15.0",
  "log 0.4.34",
  "moosicbox_api_auth",
- "moosicbox_assert",
  "moosicbox_dash",
  "moosicbox_date_utils",
  "moosicbox_files",

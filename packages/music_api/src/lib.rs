@@ -387,7 +387,12 @@ pub trait MusicApi: Send + Sync {
             .map(|url| ImageCoverSource::RemoteUrl { url, headers: None }))
     }
 
-    /// Retrieves a paginated list of tracks.
+    /// Retrieves a paginated list of tracks: the ones with `track_ids`, or
+    /// the user's own without any.
+    ///
+    /// Without a `limit`, every track in `track_ids` is on the page. Tracks
+    /// that don't exist any more are left out; compare the IDs of the tracks
+    /// with `track_ids` to see which.
     ///
     /// # Errors
     ///

@@ -14,10 +14,20 @@ version     = "0.6.0"
 examples = false
 
 [dependencies]
-moosicbox_media_api = { workspace = true }
-moosicbox_music_api = { workspace = true }
-moosicbox_scan      = { workspace = true, optional = true }
-switchy             = { workspace = true, features = ["database"] }
+moosicbox_media_api    = { workspace = true }
+moosicbox_music_api    = { workspace = true }
+moosicbox_music_models = { workspace = true }
+moosicbox_paging       = { workspace = true }
+moosicbox_scan         = { workspace = true, optional = true }
+switchy                = { workspace = true, features = ["database"] }
+switchy_async          = { workspace = true, features = ["sync", "time", "tokio"] }
+
+futures = { workspace = true }
+log     = { workspace = true }
+
+[dev-dependencies]
+switchy_async = { workspace = true, features = ["macros"] }
+test-log      = { workspace = true }
 
 [features]
 default = ["scan"]
@@ -25,8 +35,11 @@ default = ["scan"]
 fail-on-warnings = [
     "moosicbox_media_api/fail-on-warnings",
     "moosicbox_music_api/fail-on-warnings",
+    "moosicbox_music_models/fail-on-warnings",
+    "moosicbox_paging/fail-on-warnings",
     "moosicbox_scan?/fail-on-warnings",
     "switchy/fail-on-warnings",
+    "switchy_async/fail-on-warnings",
 ]
 
 scan = ["dep:moosicbox_scan"]

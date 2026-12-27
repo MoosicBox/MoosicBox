@@ -15,7 +15,6 @@ examples = true
 
 [dependencies]
 moosicbox_api_auth = { workspace = true, features = ["auth-poll"] }
-moosicbox_assert = { workspace = true }
 moosicbox_dash = { workspace = true, features = ["std"] }
 moosicbox_date_utils = { workspace = true, features = ["chrono"] }
 moosicbox_files = { workspace = true, features = ["format-flac"] }
@@ -44,7 +43,6 @@ async-recursion = { workspace = true }
 async-trait     = { workspace = true }
 base64          = { workspace = true }
 futures         = { workspace = true }
-itertools       = { workspace = true }
 log             = { workspace = true }
 nanoid          = { workspace = true }
 open            = { workspace = true }
@@ -74,7 +72,6 @@ embedded-client = ["dep:sshenv_vault"]
 
 fail-on-warnings = [
     "moosicbox_api_auth/fail-on-warnings",
-    "moosicbox_assert/fail-on-warnings",
     "moosicbox_dash/fail-on-warnings",
     "moosicbox_date_utils/fail-on-warnings",
     "moosicbox_files/fail-on-warnings",
