@@ -44,6 +44,13 @@ impl Alarms {
         }
     }
 
+    /// When the earliest waker is due.
+    #[must_use]
+    pub fn next(&self) -> Option<Instant> {
+        let alarms = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        alarms.first_key_value().map(|(at, _)| *at)
+    }
+
     /// Forget every waker.
     pub fn clear(&self) {
         // Dropped once unlocked: a waker may hold the last of a task.
@@ -135,6 +142,10 @@ mod tests {
             wake_in(Duration::from_millis(2), &waker);
             wake_in(Duration::MAX, &waker);
         });
+        assert_eq!(
+            alarms.next(),
+            crate::simulator::instant_now().checked_add(Duration::from_millis(2))
+        );
         for expected in [0, 0, 1, 1] {
             alarms.ring();
             assert_eq!(count(), expected);

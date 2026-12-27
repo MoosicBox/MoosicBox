@@ -256,6 +256,39 @@ fn block_on_polling_for_a_sleeping_thread_lets_the_clock_move() {
     }
 }
 
+/// Programs wait for hours (for a day's cleanup, say): neither the future `block_on` drives nor
+/// a task is polled until its time comes, and it comes to the millisecond.
+#[test]
+fn waiting_for_a_time_polls_nothing_until_it_comes() {
+    const HOUR: Duration = Duration::from_secs(60 * 60);
+
+    for seed in 0..20 {
+        let ((task, main, polls), _) = run(seed, |runtime| {
+            switchy_time::simulator::set_step_multiplier(1);
+            let polls = Arc::new(AtomicUsize::new(0));
+            let counted = |wait: Duration| {
+                let polls = Arc::clone(&polls);
+                async move {
+                    let start = switchy_time::instant_now();
+                    let mut sleep = std::pin::pin!(switchy_async::time::sleep(wait));
+                    std::future::poll_fn(|cx| {
+                        polls.fetch_add(1, Ordering::SeqCst);
+                        sleep.as_mut().poll(cx)
+                    })
+                    .await;
+                    switchy_time::instant_now().duration_since(start)
+                }
+            };
+            let task = runtime.spawn(counted(HOUR));
+            let main = counted(2 * HOUR);
+            let (task, main) = runtime.block_on(async move { (task.await.unwrap(), main.await) });
+            (task, main, polls.load(Ordering::SeqCst))
+        });
+        assert_eq!((task, main), (HOUR, 2 * HOUR), "seed {seed}");
+        assert!(polls < 20, "seed {seed}: polled {polls} times");
+    }
+}
+
 #[test]
 fn a_task_spawned_from_another_thread_wakes_the_executor() {
     for seed in 0..10 {

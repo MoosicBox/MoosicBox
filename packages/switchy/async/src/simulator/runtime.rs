@@ -345,7 +345,8 @@ pub struct Runtime {
     registry: Registry,
     /// Woken tasks waiting to be queued (late wakeups).
     late: Late,
-    /// Its timers, once [`Runtime::run_ready`] drives it: until then they wake themselves.
+    /// Its timers, once [`Runtime::run_ready`] or, in a run, [`Runtime::block_on`] drives it:
+    /// until then they wake themselves.
     #[cfg(feature = "time")]
     alarms: Arc<std::sync::OnceLock<Arc<switchy_time::simulator::Alarms>>>,
     /// The `switchy_thread` group of the simulated threads its tasks start.
@@ -382,34 +383,29 @@ impl GenericRuntime for Runtime {
         switchy_log::trace!("block_on");
         self.start();
         RUNTIME.set(self, || {
-            let mut future = Box::pin(future);
-            let woken = Arc::new(AtomicBool::new(false));
+            self.keep_alarms();
+            let mut future = std::pin::pin!(future);
+            // Polled first, and then when it was woken.
+            let woken = Arc::new(AtomicBool::new(true));
             let waker = self.blocking_waker(&woken);
             let mut ctx = Context::from_waker(&waker);
             let owed = AtomicBool::new(false);
             let mut spins = 0_u32;
             loop {
-                woken.store(false, Ordering::SeqCst);
-                #[allow(clippy::significant_drop_in_scrutinee)]
-                match super::faults::with_owed(&owed, || future.as_mut().poll(&mut ctx)) {
-                    Poll::Ready(x) => {
-                        return x;
-                    }
-                    Poll::Pending => {
-                        // A wake while it was polled (a `yield_now`, say) reached no waiting
-                        // executor: poll again rather than wait for another.
-                        if self.process_next_task() || woken.load(Ordering::SeqCst) {
-                            // But let the run's other threads go on first, as a system's
-                            // scheduler would: a future or task woken again and again (polling
-                            // for what another thread does, or for the clock) must not keep
-                            // this thread running for good.
-                            spins += 1;
-                            Self::give_way(spins);
-                        } else {
-                            spins = 0;
-                            self.idle();
-                        }
-                    }
+                if let Some(output) = self.poll_woken(&woken, &owed, &mut ctx, future.as_mut()) {
+                    return output;
+                }
+                // A wake while it was polled (a `yield_now`, say) reached no waiting executor:
+                // poll again rather than wait for another.
+                if self.process_next_task() || woken.load(Ordering::SeqCst) {
+                    // But let the run's other threads go on first, as a system's scheduler
+                    // would: a future or task woken again and again (polling for what another
+                    // thread does, or for the clock) must not keep this thread running for good.
+                    spins += 1;
+                    Self::give_way(spins);
+                } else {
+                    spins = 0;
+                    self.idle();
                 }
             }
         })
@@ -514,21 +510,62 @@ impl Runtime {
     /// tasks on the calling thread until it completes.
     fn block_on_nested<F: Future>(&self, future: F) -> F::Output {
         let mut future = std::pin::pin!(future);
-        let woken = Arc::new(AtomicBool::new(false));
+        let woken = Arc::new(AtomicBool::new(true));
         let waker = self.blocking_waker(&woken);
         let mut ctx = Context::from_waker(&waker);
         let owed = AtomicBool::new(false);
         loop {
-            woken.store(false, Ordering::SeqCst);
-            if let Poll::Ready(output) =
-                super::faults::with_owed(&owed, || future.as_mut().poll(&mut ctx))
-            {
+            if let Some(output) = self.poll_woken(&woken, &owed, &mut ctx, future.as_mut()) {
                 return output;
             }
             if !self.process_next_task() && !woken.load(Ordering::SeqCst) {
                 self.idle();
             }
         }
+    }
+
+    /// Poll `future`, which [`Self::block_on`] drives itself, if it was woken: `Some` once it is
+    /// complete.
+    fn poll_woken<F: Future>(
+        &self,
+        woken: &AtomicBool,
+        owed: &AtomicBool,
+        ctx: &mut Context<'_>,
+        future: std::pin::Pin<&mut F>,
+    ) -> Option<F::Output> {
+        if !woken.swap(false, Ordering::SeqCst) {
+            return None;
+        }
+        match self.with_alarms(|| super::faults::with_owed(owed, || future.poll(ctx))) {
+            Poll::Ready(output) => Some(output),
+            Poll::Pending => None,
+        }
+    }
+
+    /// Keep alarms from now on, within a simulation run, whose clock [`Self::idle`] waits for:
+    /// a task waiting for a time is then polled when it comes, rather than until it comes.
+    #[cfg_attr(
+        not(all(feature = "thread-simulator", feature = "time")),
+        allow(clippy::unused_self, clippy::missing_const_for_fn)
+    )]
+    fn keep_alarms(&self) {
+        #[cfg(all(feature = "thread-simulator", feature = "time"))]
+        if switchy_thread::simulator::try_scheduler().is_some() {
+            self.alarms.get_or_init(Arc::default);
+        }
+    }
+
+    /// When the earliest of its alarms is due.
+    #[cfg(feature = "thread-simulator")]
+    #[cfg_attr(
+        not(feature = "time"),
+        allow(clippy::unused_self, clippy::missing_const_for_fn)
+    )]
+    fn next_alarm(&self) -> Option<std::time::Instant> {
+        #[cfg(feature = "time")]
+        return self.alarms.get().and_then(|alarms| alarms.next());
+        #[cfg(not(feature = "time"))]
+        None
     }
 
     /// The waker of a future [`Self::block_on`] drives itself: waking it sets `woken` and wakes
@@ -559,21 +596,22 @@ impl Runtime {
     ///
     /// Within a simulation run with other simulated threads alive (`thread-simulator`), this
     /// blocks on the run's scheduler until a task's waker wakes this executor: the threads run
-    /// meanwhile, and if all of them wait, the run's clock moves to their earliest deadline.
-    /// Otherwise it yields the OS thread.
+    /// meanwhile, and if all of them wait, the run's clock moves to their earliest deadline, of
+    /// which its next alarm is one. Otherwise it yields the OS thread.
     // `self` is used with `thread-simulator` only.
     #[cfg_attr(not(feature = "thread-simulator"), allow(clippy::unused_self))]
     fn idle(&self) {
         #[cfg(feature = "thread-simulator")]
-        if let Some(scheduler) = switchy_thread::simulator::try_scheduler()
-            && scheduler.others_alive()
-        {
-            let _ = scheduler.block(
-                switchy_thread::simulator::Op::Executor,
-                switchy_thread::simulator::WaitKey::Executor(self.id),
-                None,
-            );
-            return;
+        if let Some(scheduler) = switchy_thread::simulator::try_scheduler() {
+            let alarm = self.next_alarm();
+            if alarm.is_some() || scheduler.others_alive() {
+                let _ = scheduler.block(
+                    switchy_thread::simulator::Op::Executor,
+                    switchy_thread::simulator::WaitKey::Executor(self.id),
+                    alarm,
+                );
+                return;
+            }
         }
         std::thread::yield_now();
     }
@@ -616,6 +654,10 @@ impl Runtime {
     /// with several workers, a batch of them). Whether it did anything: polled a task, or has
     /// late wakeups still waiting (they need more steps, so the caller must not idle).
     pub(crate) fn process_next_task(&self) -> bool {
+        #[cfg(feature = "time")]
+        if let Some(alarms) = self.alarms.get() {
+            alarms.ring();
+        }
         let waiting = self.release_late_wakeups();
         self.process_ready_task() || waiting
     }
@@ -693,7 +735,18 @@ impl Runtime {
     fn with_alarms<R>(&self, f: impl FnOnce() -> R) -> R {
         #[cfg(feature = "time")]
         return match self.alarms.get() {
-            Some(alarms) => alarms.scope(f),
+            Some(alarms) => {
+                let before = alarms.next();
+                let output = alarms.scope(f);
+                // Another thread driving this runtime may wait for a later one.
+                if alarms
+                    .next()
+                    .is_some_and(|next| before.is_none_or(|before| next < before))
+                {
+                    self.notify();
+                }
+                output
+            }
             None => switchy_time::simulator::without_alarms(f),
         };
         #[cfg(not(feature = "time"))]
