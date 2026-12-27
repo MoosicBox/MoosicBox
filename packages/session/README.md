@@ -190,8 +190,8 @@ async fn manage_playlist(db: &LibraryDatabase, session_id: u64) -> Result<(), Bo
 ### Audio Zone Integration
 
 ```rust
-use moosicbox_session::{get_session_audio_zone, set_session_audio_zone};
-use moosicbox_session::models::SetSessionAudioZone;
+use moosicbox_session::{get_session_audio_zone, update_session};
+use moosicbox_session::models::{PlaybackTarget, UpdateSession};
 
 async fn manage_audio_zone(
     db: &LibraryDatabase,
@@ -204,14 +204,17 @@ async fn manage_audio_zone(
         println!("Session audio zone: {}", audio_zone.id);
     }
 
-    // Set new audio zone
-    let set_zone = SetSessionAudioZone {
-        session_id,
-        audio_zone_id: 456,
-    };
-
-    set_session_audio_zone(db, &set_zone).await?;
-    println!("Updated session audio zone");
+    // Move the session to another audio zone
+    let left = update_session(
+        db,
+        &UpdateSession {
+            session_id,
+            playback_target: PlaybackTarget::AudioZone { audio_zone_id: 456 },
+            ..UpdateSession::default()
+        },
+    )
+    .await?;
+    println!("The session played on {left:?} until now");
 
     Ok(())
 }

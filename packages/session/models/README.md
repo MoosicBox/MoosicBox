@@ -49,7 +49,7 @@ This crate is primarily type-driven. The main entry points are public request/re
 - **Shuffle**: `Shuffle` remembers the unshuffled order by `MediaRef`.
 - **Quality**: a session fetches its items at its `media_quality` (`MediaQualityRequest`); `UpdateSession.quality` is the `PlaybackQuality` players transcode to.
 - **History**: `ApiPlayedItem { played_at, item }`
-- **Playback routing**: `PlaybackTarget`, `ApiPlaybackTarget`, `SetSessionAudioZone`
+- **Playback routing**: `PlaybackTarget`, `ApiPlaybackTarget`
 - **Connection registration**: `RegisterConnection`, `Connection`, `ApiConnection`, `RegisterPlayer`
 
 ```rust

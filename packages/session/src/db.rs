@@ -29,10 +29,7 @@ use switchy_database::{
     query::{FilterableQuery as _, SortDirection, qualified_column, select, where_in},
 };
 
-use crate::models::{
-    self, CreateSession, PlaybackTarget, Session, SessionPlaylist, SetSessionAudioZone,
-    UpdateSession,
-};
+use crate::models::{self, CreateSession, PlaybackTarget, Session, SessionPlaylist, UpdateSession};
 
 /// Reads a row's stored item, its `data` column.
 fn item_from_row(row: &switchy_database::Row) -> Result<ApiMediaItem, DatabaseFetchError> {
@@ -61,7 +58,7 @@ pub async fn get_session_playlist_items(
 
 /// Appends `items` to the session playlist `session_playlist_id`, in order.
 async fn insert_session_playlist_items(
-    db: &LibraryDatabase,
+    db: &dyn Database,
     session_playlist_id: u64,
     items: &[ApiMediaItem],
 ) -> Result<(), DatabaseFetchError> {
@@ -73,20 +70,39 @@ async fn insert_session_playlist_items(
             .value("media_id", item.id().to_string())
             .value("api_source", item.api_source().to_string())
             .value("data", item_data(item)?)
-            .execute(&**db)
+            .execute(db)
             .await?;
     }
 
     Ok(())
 }
 
+/// The queue of the session `session_id`.
 pub async fn get_session_playlist(
     db: &LibraryDatabase,
     session_id: u64,
 ) -> Result<Option<SessionPlaylist>, DatabaseFetchError> {
+    let session = db
+        .select("sessions")
+        .columns(&["session_playlist_id"])
+        .where_eq("id", session_id)
+        .execute_first(&**db)
+        .await?;
+
+    match session {
+        Some(session) => get_playlist(db, session.to_value("session_playlist_id")?).await,
+        None => Ok(None),
+    }
+}
+
+/// The session playlist `id`.
+pub async fn get_playlist(
+    db: &LibraryDatabase,
+    id: u64,
+) -> Result<Option<SessionPlaylist>, DatabaseFetchError> {
     if let Some(playlist) = &db
         .select("session_playlists")
-        .where_eq("id", session_id)
+        .where_eq("id", id)
         .execute_first(&**db)
         .await?
     {
@@ -104,16 +120,16 @@ pub async fn get_session_audio_zone_id(
     db: &LibraryDatabase,
     session_id: u64,
 ) -> Result<Option<u64>, DatabaseFetchError> {
-    Ok(db
-        .select("audio_zone_sessions")
-        .columns(&["audio_zone_id"])
-        .where_eq("session_id", session_id)
+    let session = db
+        .select("sessions")
+        .where_eq("id", session_id)
         .execute_first(&**db)
-        .await?
-        .and_then(|row| row.get("audio_zone_id"))
-        .map(|x| x.to_value_type() as Result<Option<u64>, _>)
-        .transpose()?
-        .flatten())
+        .await?;
+
+    Ok(match session.as_ref().map(playback_target).transpose()? {
+        Some(Some(PlaybackTarget::AudioZone { audio_zone_id })) => Some(audio_zone_id),
+        _ => None,
+    })
 }
 
 pub async fn get_session_playing(
@@ -170,26 +186,26 @@ pub async fn create_session(
         .await?
         .to_value_type()?;
 
-    insert_session_playlist_items(db, playlist.id, &session.playlist.items).await?;
+    insert_session_playlist_items(&**db, playlist.id, &session.playlist.items).await?;
     playlist.items.clone_from(&session.playlist.items);
+
+    let playback_target = session
+        .audio_zone_id
+        .map(|audio_zone_id| PlaybackTarget::AudioZone { audio_zone_id });
 
     let new_session: Session = db
         .insert("sessions")
         .value("session_playlist_id", playlist.id)
         .value("name", session.name.clone())
+        .value(
+            "playback_target",
+            playback_target.as_ref().map(|x| x.as_ref().to_string()),
+        )
         .value("audio_zone_id", session.audio_zone_id)
         .values(media_quality_to_database_values(session.media_quality).to_vec())
         .execute(&**db)
         .await?
         .to_value_type()?;
-
-    if let Some(id) = session.audio_zone_id {
-        db.insert("audio_zone_sessions")
-            .value("session_id", new_session.id)
-            .value("audio_zone_id", id)
-            .execute(&**db)
-            .await?;
-    }
 
     Ok(Session {
         id: new_session.id,
@@ -202,77 +218,129 @@ pub async fn create_session(
         shuffle: new_session.shuffle,
         media_quality: new_session.media_quality,
         name: new_session.name,
-        playback_target: session
-            .audio_zone_id
-            .map(|audio_zone_id| PlaybackTarget::AudioZone { audio_zone_id }),
+        playback_target,
         playlist,
         schedules: vec![],
         schedule_runs: vec![],
     })
 }
 
-// Typed JOIN operands spell out qualification rather than embedding SQL strings.
-#[allow(clippy::too_many_lines)]
+/// Who asks for a session to be updated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Updater {
+    /// Somebody who may move it.
+    User,
+    /// The player it plays on, which tells what it does.
+    Player,
+}
+
+/// What an update did to a session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Updated {
+    /// It plays where it did, or isn't there.
+    InPlace,
+    /// It moved here from another target.
+    MovedFrom(PlaybackTarget),
+    /// Nothing: the player who told of the update is one the session has left.
+    Left,
+}
+
+/// Updates the session, its queue included, in one transaction.
 pub async fn update_session(
     db: &LibraryDatabase,
     session: &UpdateSession,
-) -> Result<(), DatabaseFetchError> {
-    if session.playlist.is_some() {
-        log::trace!("update_session: Deleting existing session_playlist_items");
-        db.delete("session_playlist_items")
-            .where_in(
-                "session_playlist_items.id",
-                select("session_playlist_items")
-                    .columns(&["session_playlist_items.id"])
-                    .join(
-                        "session_playlists",
-                        (
-                            qualified_column("session_playlist_items", "session_playlist_id"),
-                            qualified_column("session_playlists", "id"),
-                        ),
-                    )
-                    .join(
-                        "sessions",
-                        (
-                            qualified_column("sessions", "session_playlist_id"),
-                            qualified_column("session_playlists", "id"),
-                        ),
-                    )
-                    .where_eq("sessions.id", session.session_id),
-            )
-            .execute(&**db)
-            .await?;
-    } else {
-        log::trace!("update_session: No playlist");
+    updater: Updater,
+) -> Result<Updated, DatabaseFetchError> {
+    let tx = db.begin_transaction().await?;
+
+    match update_session_in(&*tx, session, updater).await {
+        Ok(outcome) => {
+            tx.commit().await?;
+            log::trace!("update_session: Finished updating session: {outcome:?}");
+            Ok(outcome)
+        }
+        Err(e) => {
+            if let Err(e) = tx.rollback().await {
+                log::error!("update_session: Failed to roll back: {e:?}");
+            }
+            Err(e)
+        }
+    }
+}
+
+async fn update_session_in(
+    tx: &dyn Database,
+    session: &UpdateSession,
+    updater: Updater,
+) -> Result<Updated, DatabaseFetchError> {
+    // This write changes nothing, but has concurrent updates wait for each other before they
+    // read anything: SQLite refuses a transaction that read before another one wrote
+    let Some(row) = tx
+        .update("sessions")
+        .where_eq("id", session.session_id)
+        .value("id", session.session_id)
+        .execute(tx)
+        .await?
+        .into_iter()
+        .next()
+    else {
+        log::debug!("update_session: No session {}", session.session_id);
+        return Ok(Updated::InPlace);
+    };
+
+    let left = playback_target(&row)?.filter(|target| *target != session.playback_target);
+    if left.is_some() && updater == Updater::Player {
+        return Ok(Updated::Left);
     }
 
     if let Some(playlist) = &session.playlist {
-        log::trace!("update_session: Inserting new items");
-        insert_session_playlist_items(db, playlist.session_playlist_id, &playlist.items).await?;
-    } else {
-        log::trace!("update_session: No items to insert");
+        // The one of the session, whatever the update says: players don't know it
+        let playlist_id: u64 = row.to_value("session_playlist_id")?;
+        log::trace!("update_session: Replacing the items of playlist {playlist_id}");
+        tx.delete("session_playlist_items")
+            .where_eq("session_playlist_id", playlist_id)
+            .execute(tx)
+            .await?;
+        insert_session_playlist_items(tx, playlist_id, &playlist.items).await?;
     }
 
-    let mut values = vec![(
-        "playback_target",
-        DatabaseValue::String(session.playback_target.as_ref().to_string()),
-    )];
+    let values = session_values(session);
+    log::trace!("update_session: Updating session values values={values:?}");
+    tx.update("sessions")
+        .where_eq("id", session.session_id)
+        .values(values)
+        .execute(tx)
+        .await?;
 
-    match &session.playback_target {
-        PlaybackTarget::AudioZone { audio_zone_id } => {
-            values.push(("audio_zone_id", DatabaseValue::UInt64(*audio_zone_id)));
-        }
+    Ok(left.map_or(Updated::InPlace, Updated::MovedFrom))
+}
+
+/// The columns that `session` sets.
+fn session_values(session: &UpdateSession) -> Vec<(&'static str, DatabaseValue)> {
+    let (audio_zone_id, connection_id, output_id) = match &session.playback_target {
+        PlaybackTarget::AudioZone { audio_zone_id } => (
+            DatabaseValue::UInt64(*audio_zone_id),
+            DatabaseValue::Null,
+            DatabaseValue::Null,
+        ),
         PlaybackTarget::ConnectionOutput {
             connection_id,
             output_id,
-        } => {
-            values.push((
-                "connection_id",
-                DatabaseValue::String(connection_id.to_owned()),
-            ));
-            values.push(("output_id", DatabaseValue::String(output_id.to_owned())));
-        }
-    }
+        } => (
+            DatabaseValue::Null,
+            DatabaseValue::String(connection_id.to_owned()),
+            DatabaseValue::String(output_id.to_owned()),
+        ),
+    };
+    let mut values = vec![
+        (
+            "playback_target",
+            DatabaseValue::String(session.playback_target.as_ref().to_string()),
+        ),
+        ("audio_zone_id", audio_zone_id),
+        ("connection_id", connection_id),
+        ("output_id", output_id),
+    ];
 
     if let Some(name) = &session.name {
         values.push(("name", DatabaseValue::String(name.clone())));
@@ -306,19 +374,7 @@ pub async fn update_session(
         values.extend(media_quality_to_database_values(quality));
     }
 
-    if values.is_empty() {
-        log::trace!("update_session: No values to update on the session");
-    } else {
-        log::trace!("update_session: Updating session values values={values:?}");
-        db.update("sessions")
-            .where_eq("id", session.session_id)
-            .values(values)
-            .execute_first(&**db)
-            .await?;
-    }
-
-    log::trace!("update_session: Finished updating session");
-    Ok(())
+    values
 }
 
 pub async fn delete_session(
@@ -356,27 +412,23 @@ pub async fn delete_session(
         .execute(&**db)
         .await?;
 
-    log::debug!("Deleting audio_zone_sessions for session_id={session_id}");
-    db.delete("audio_zone_sessions")
-        .where_eq("session_id", session_id)
-        .execute(&**db)
-        .await?;
-
     log::debug!("Deleting session_schedules for session_id={session_id}");
     crate::schedule::delete_session_schedules(db, session_id).await?;
 
     log::debug!("Deleting session for session_id={session_id}");
-    db.delete("sessions")
+    let playlist_id: u64 = db
+        .delete("sessions")
         .where_eq("id", session_id)
         .execute(&**db)
         .await?
         .into_iter()
         .next()
-        .ok_or(DatabaseFetchError::InvalidRequest)?;
+        .ok_or(DatabaseFetchError::InvalidRequest)?
+        .to_value("session_playlist_id")?;
 
     log::debug!("Deleting session_playlists for session_id={session_id}");
     db.delete("session_playlists")
-        .where_eq("id", session_id)
+        .where_eq("id", playlist_id)
         .execute(&**db)
         .await?;
 
@@ -515,24 +567,6 @@ pub async fn mark_missing_players_unavailable(
     Ok(())
 }
 
-pub async fn set_session_audio_zone(
-    db: &LibraryDatabase,
-    set_session_audio_zone: &SetSessionAudioZone,
-) -> Result<(), DatabaseFetchError> {
-    db.delete("audio_zone_sessions")
-        .where_eq("session_id", set_session_audio_zone.session_id)
-        .execute(&**db)
-        .await?;
-
-    db.insert("audio_zone_sessions")
-        .value("session_id", set_session_audio_zone.session_id)
-        .value("audio_zone_id", set_session_audio_zone.audio_zone_id)
-        .execute(&**db)
-        .await?;
-
-    Ok(())
-}
-
 pub async fn delete_player(db: &ConfigDatabase, player_id: u64) -> Result<(), DatabaseFetchError> {
     db.delete("players")
         .where_eq("id", player_id)
@@ -593,16 +627,36 @@ async fn connection_as_model_query(
     })
 }
 
+/// Where the session in `row` plays: the only place that is kept.
+fn playback_target(
+    row: &switchy_database::Row,
+) -> Result<Option<PlaybackTarget>, DatabaseFetchError> {
+    let target: Option<String> = row.to_value("playback_target")?;
+
+    Ok(
+        match target.and_then(|x| PlaybackTarget::default_from_str(&x)) {
+            Some(PlaybackTarget::AudioZone { .. }) => Some(PlaybackTarget::AudioZone {
+                audio_zone_id: row.to_value("audio_zone_id")?,
+            }),
+            Some(PlaybackTarget::ConnectionOutput { .. }) => {
+                Some(PlaybackTarget::ConnectionOutput {
+                    connection_id: row.to_value("connection_id")?,
+                    output_id: row.to_value("output_id")?,
+                })
+            }
+            None => None,
+        },
+    )
+}
+
 async fn session_as_model_query(
     row: &switchy_database::Row,
     db: Arc<Box<dyn Database>>,
 ) -> Result<Session, DatabaseFetchError> {
     let id = row.to_value("id")?;
-    let playback_target_type: Option<String> = row.to_value("playback_target")?;
-    let playback_target_type =
-        playback_target_type.and_then(|x| PlaybackTarget::default_from_str(&x));
+    let playlist_id = row.to_value("session_playlist_id")?;
 
-    match get_session_playlist(&db.clone().into(), id).await? {
+    match get_playlist(&db.clone().into(), playlist_id).await? {
         Some(playlist) => Ok(Session {
             id,
             name: row.to_value("name")?,
@@ -620,18 +674,7 @@ async fn session_as_model_query(
                 row.to_value::<Option<String>>("shuffle")?.as_deref(),
             ),
             media_quality: media_quality_from_row(row)?,
-            playback_target: match playback_target_type {
-                Some(PlaybackTarget::AudioZone { .. }) => Some(PlaybackTarget::AudioZone {
-                    audio_zone_id: row.to_value("audio_zone_id")?,
-                }),
-                Some(PlaybackTarget::ConnectionOutput { .. }) => {
-                    Some(PlaybackTarget::ConnectionOutput {
-                        connection_id: row.to_value("connection_id")?,
-                        output_id: row.to_value("output_id")?,
-                    })
-                }
-                None => None,
-            },
+            playback_target: playback_target(row)?,
             playlist,
             schedules: crate::schedule::get_schedules(&db.clone().into(), id).await?,
             schedule_runs: crate::schedule::get_schedule_runs(&db.into(), id).await?,

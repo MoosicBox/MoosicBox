@@ -22,16 +22,6 @@ pub use schedule::{
     ScheduleRunResult, ScheduleTrigger, ScheduleWhen, SessionSchedule,
 };
 
-/// Request to associate a session with an audio zone.
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct SetSessionAudioZone {
-    /// The session ID to update.
-    pub session_id: u64,
-    /// The audio zone ID to associate with the session.
-    pub audio_zone_id: u64,
-}
-
 /// Request to create a new playback session.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]

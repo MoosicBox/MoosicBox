@@ -13207,6 +13207,7 @@ dependencies = [
  "actix-web",
  "chrono",
  "chrono-tz",
+ "futures",
  "log 0.4.34",
  "moosicbox_assert",
  "moosicbox_audio_zone",
@@ -13225,8 +13226,10 @@ dependencies = [
  "switchy_database",
  "switchy_database_connection",
  "switchy_time",
+ "tempfile",
  "test-log",
  "thiserror 2.0.21",
+ "tokio",
  "utoipa",
 ]
 

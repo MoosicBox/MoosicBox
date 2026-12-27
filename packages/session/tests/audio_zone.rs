@@ -7,7 +7,8 @@ use std::sync::Arc;
 use moosicbox_audio_zone::models::{CreateAudioZone, UpdateAudioZone};
 use moosicbox_media_models::MediaQualityRequest;
 use moosicbox_session::models::{
-    CreateSession, CreateSessionPlaylist, RegisterConnection, RegisterPlayer, SetSessionAudioZone,
+    CreateSession, CreateSessionPlaylist, PlaybackTarget, RegisterConnection, RegisterPlayer,
+    UpdateSession,
 };
 use pretty_assertions::assert_eq;
 use switchy_database::{Database, config::ConfigDatabase, profiles::LibraryDatabase};
@@ -108,15 +109,18 @@ async fn a_sessions_zone_is_read_from_the_config_database() {
     );
 
     // Moving the session to another zone is seen
-    moosicbox_session::set_session_audio_zone(
+    let in_zone = |audio_zone_id| PlaybackTarget::AudioZone { audio_zone_id };
+    let left = moosicbox_session::update_session(
         &library,
-        &SetSessionAudioZone {
+        &UpdateSession {
             session_id,
-            audio_zone_id: kitchen.id,
+            playback_target: in_zone(kitchen.id),
+            ..UpdateSession::default()
         },
     )
     .await
     .unwrap();
+    assert_eq!(left, Some(in_zone(living_room.id)));
     let zone = moosicbox_session::get_session_audio_zone(&library, &config, session_id)
         .await
         .unwrap()
