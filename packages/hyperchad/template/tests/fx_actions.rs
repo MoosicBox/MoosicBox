@@ -592,7 +592,7 @@ fn test_dsl_variables_from_rust() {
         id: "field".to_string(),
     };
     let owned = "owned".to_string();
-    let borrowed = "borrowed";
+    let borrowed = "#borrowed";
 
     let action = actions_dsl! {
         if get_visibility("x") == hidden() {
