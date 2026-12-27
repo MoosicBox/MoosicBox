@@ -301,18 +301,14 @@ async fn handle_media_event(
     event: app_tauri_plugin_player::MediaEvent,
 ) -> Result<(), TauriPlayerError> {
     use hyperchad::actions::logic::Value;
-    use moosicbox_app_native::actions::handle_action;
+    use moosicbox_app_native::actions::{handle_action, set_playing};
     use moosicbox_app_native_ui::Action;
 
     log::debug!("handle_media_event: event={event:?}");
     let session = STATE.get_current_session().await;
 
-    if let Some(play) = event.play
-        && session
-            .as_ref()
-            .is_some_and(|session| session.playing != play)
-    {
-        handle_action(Action::TogglePlayback, None).await?;
+    if let Some(play) = event.play {
+        set_playing(play).await?;
     }
     if event.next_track == Some(true) {
         handle_action(Action::NextTrack, None).await?;
@@ -792,19 +788,12 @@ pub fn run() {
                     });
 
                 runtime_handle.spawn(async move {
+                    let mut dispatcher = moosicbox_app_native::dispatch::Dispatcher::default();
                     while let Ok((action, value)) = action_rx.recv_async().await {
                         log::debug!("Received action: action={action} value={value:?}");
-                        // One failed action mustn't stop the ones after it
-                        let result = match Action::try_from(action) {
-                            Ok(action) => {
-                                moosicbox_app_native::actions::handle_action(action, value)
-                                    .await
-                                    .map_err(|e| format!("{e:?}"))
-                            }
-                            Err(e) => Err(format!("{e:?}")),
-                        };
-                        if let Err(e) = result {
-                            log::error!("Failed to handle action: {e}");
+                        match Action::try_from(action) {
+                            Ok(action) => dispatcher.dispatch(action, value).await,
+                            Err(e) => log::error!("Failed to handle action: {e:?}"),
                         }
                     }
                 });

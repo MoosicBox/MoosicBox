@@ -32,7 +32,7 @@ use std::sync::Arc;
 use flume::SendError;
 use hyperchad::{actions::logic::Value, app::AppBuilder, renderer::Color};
 use moosicbox_app_native::{
-    DEFAULT_PROFILE, RENDERER, STATE, STATE_LOCK, actions::handle_action, init_app_state,
+    DEFAULT_PROFILE, RENDERER, STATE, STATE_LOCK, dispatch::Dispatcher, init_app_state,
 };
 use moosicbox_app_native_ui::Action;
 use switchy_env::{var_parse_opt, var_parse_or};
@@ -187,10 +187,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     runtime.spawn(async move {
+        let mut dispatcher = Dispatcher::default();
         while let Ok((action, value)) = action_rx.recv_async().await {
-            if let Err(e) = handle_action(action, value).await {
-                log::error!("Failed to handle action: {e:?}");
-            }
+            dispatcher.dispatch(action, value).await;
         }
     });
 

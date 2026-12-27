@@ -662,6 +662,8 @@ pub struct AppState {
     /// [`ConnectionConfig::server_scope`] of the last activated connection,
     /// kept through a disconnect so reconnecting elsewhere is still a switch
     pub connection_scope: Arc<RwLock<Option<String>>>,
+    /// How many times another server or profile took the place of one
+    server_switches: Arc<AtomicU64>,
     /// Selections left behind on other servers this run, by server scope
     pub connection_selections: Arc<RwLock<BTreeMap<String, ConnectionSelection>>>,
     /// List of all audio zones with their sessions
@@ -809,6 +811,13 @@ impl AppState {
         self.connection_generation.load(Ordering::SeqCst)
     }
 
+    /// How many times the app moved to another server or profile: what's from
+    /// before the last time means nothing now, even when it moved back.
+    #[must_use]
+    pub fn server_switches(&self) -> u64 {
+        self.server_switches.load(Ordering::SeqCst)
+    }
+
     /// Returns the current artwork authorization epoch without exposing credentials.
     #[must_use]
     pub fn resource_context_epoch(&self) -> u64 {
@@ -941,6 +950,9 @@ impl AppState {
         let previous = self.connection_scope.write().await.replace(scope.clone());
         if previous.as_ref() == Some(&scope) {
             return;
+        }
+        if previous.is_some() {
+            self.server_switches.fetch_add(1, Ordering::SeqCst);
         }
         let remembered_target = self
             .remembered_playback_target(&scope)

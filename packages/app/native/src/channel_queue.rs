@@ -21,6 +21,8 @@ use moosicbox_session_models::ApiSession;
 use moosicbox_video_models::{ChannelSort, ChannelTab, api::ApiVideo};
 use switchy::random::seq::SliceRandom as _;
 
+use crate::request::Request;
+
 /// How many videos of a channel's tab a play or each extension loads.
 pub const CHANNEL_QUEUE_PAGE: u32 = 50;
 
@@ -211,6 +213,7 @@ pub async fn next_videos(session: &ApiSession) -> Option<Vec<ApiVideo>> {
 /// Adds the next page of the channel's tab `session`'s queue plays to it
 /// when it's nearly done ([`next_videos`]), after the rest.
 pub async fn follow(session: &ApiSession) {
+    let request = Request::for_session(session.session_id).await;
     let Some(videos) = next_videos(session).await else {
         return;
     };
@@ -218,7 +221,7 @@ pub async fn follow(session: &ApiSession) {
         videos: ActionVideos::of(&videos),
         next: false,
     };
-    if let Err(e) = crate::actions::run_action(queue, None).await {
+    if let Err(e) = crate::actions::run_action(queue, None, &request).await {
         log::warn!("channel_queue: couldn't queue the next videos: {e:?}");
     }
 }

@@ -51,7 +51,7 @@ use hyperchad::{
         models::{ImageLoading, LayoutDirection, LayoutOverflow, SourceSet},
     },
 };
-use moosicbox_media_models::{ApiMediaItem, Playable as _};
+use moosicbox_media_models::{ApiMediaItem, MediaRef, Playable as _};
 use moosicbox_music_models::{API_SOURCES, ApiSource, TrackApiSource, id::Id};
 use moosicbox_session_models::{ApiSession, ApiUpdateSession, RepeatMode};
 use moosicbox_video_models::{
@@ -376,6 +376,8 @@ pub enum Action {
         from: u16,
         /// Its new index.
         to: u16,
+        /// The track, in case the queue changed meanwhile.
+        item: MediaRef,
     },
     /// Moves the playlist track that was dropped here, named by the event
     /// value (its [`playlists::playlist_track_id`]), to `to`.
@@ -398,11 +400,15 @@ pub enum Action {
     PlayQueuePosition {
         /// The track's index in the queue.
         position: u16,
+        /// The track, in case the queue changed meanwhile.
+        item: MediaRef,
     },
     /// Removes the track at `position` from the queue.
     RemoveFromQueue {
         /// The track's index in the queue.
         position: u16,
+        /// The track, in case the queue changed meanwhile.
+        item: MediaRef,
     },
     /// Clears the queue, keeping only the current track.
     ClearQueue,
@@ -1972,6 +1978,7 @@ fn app_layout(state: &State, content: &Containers) -> Containers {
             // Over the content and search, as a drawer opens
             (navigation_drawer(state))
             // Last, so a toast shows above everything, search included
+            (working_slot())
             (toast_slot())
         }
     }
@@ -2512,6 +2519,23 @@ pub fn toast_with_link(message: &str, label: &str, href: &str) -> Containers {
         60,
         true,
     )
+}
+
+/// DOM element ID for the notice that an action is still working.
+pub const WORKING_ID: &str = "working";
+
+/// Renders the empty slot of the notice that an action is still working.
+/// Rendering it again takes the notice away.
+#[must_use]
+pub fn working_slot() -> Containers {
+    container! { div id=(WORKING_ID) visibility=hidden {} }
+}
+
+/// Renders the notice that an action is still working, which stays until the
+/// slot is emptied.
+#[must_use]
+pub fn working(message: &str) -> Containers {
+    notice(WORKING_ID, message, 110, false)
 }
 
 /// DOM element ID of the page's dialog slot, which routes and actions fill
@@ -3287,8 +3311,19 @@ mod tests {
         #[test_log::test]
         fn test_queue_actions_roundtrip() {
             for action in [
-                Action::PlayQueuePosition { position: 3 },
-                Action::RemoveFromQueue { position: 5 },
+                Action::PlayQueuePosition {
+                    position: 3,
+                    item: MediaRef::track(7, ApiSource::library()),
+                },
+                Action::RemoveFromQueue {
+                    position: 5,
+                    item: MediaRef::video("abc".to_string(), ApiSource::library()),
+                },
+                Action::MoveInQueue {
+                    from: 5,
+                    to: 6,
+                    item: MediaRef::track(7, ApiSource::library()),
+                },
                 Action::ClearQueue,
                 Action::ShuffleQueue,
                 Action::ToggleShuffle,

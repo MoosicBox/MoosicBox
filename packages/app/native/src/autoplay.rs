@@ -19,7 +19,7 @@ use moosicbox_media_models::{ApiMediaItem, MediaRef, Playable as _};
 use moosicbox_session_models::{ApiSession, RepeatMode};
 use moosicbox_video_models::api::ApiVideo;
 
-use crate::STATE;
+use crate::{STATE, request::Request};
 
 /// The video each session last had a related video added after, by
 /// session.
@@ -102,6 +102,7 @@ pub async fn related_to_queue(session: &ApiSession) -> Option<ApiVideo> {
 /// on a video and autoplaying related videos is on ([`related_to_queue`]):
 /// once per video it reaches.
 pub async fn follow(session: &ApiSession) {
+    let request = Request::for_session(session.session_id).await;
     let Some(next) = related_to_queue(session).await else {
         return;
     };
@@ -115,7 +116,7 @@ pub async fn follow(session: &ApiSession) {
         videos: ActionVideos::from(&next),
         next: false,
     };
-    if let Err(e) = crate::actions::run_action(queue, None).await {
+    if let Err(e) = crate::actions::run_action(queue, None, &request).await {
         log::warn!("autoplay: couldn't queue {}: {e:?}", next.video_id);
     }
 }
