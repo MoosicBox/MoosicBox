@@ -23,8 +23,15 @@ let connection = client.open(server_addr).await?;
 let api_url = connection.url(); // http://127.0.0.1:<port>
 ```
 
-`network` is any `switchy_connect` backend, such as a simulated or an iroh
-endpoint. It must have the same key as the server or client it's given to.
+`network` is any `switchy_connect` backend, and must have the same key as the
+server or client it's given to. With the `iroh` feature, `iroh::network` is the
+one between real devices. It takes direct ways only, without relays or address
+lookup, so the app needs the server's address:
+
+```rust,ignore
+let network = iroh::network(app_key.clone(), None).await?;
+let server_addr = iroh::server_at(server_public_key, "192.168.1.10:8000".parse()?);
+```
 
 ## Security
 

@@ -41,6 +41,9 @@ fail-on-warnings = [
     "switchy_tcp/fail-on-warnings",
 ]
 
+# The network between real devices, which never runs in a simulation
+iroh = ["switchy_connect/iroh", "switchy_p2p/iroh"]
+
 # Runs on the simulated network and clock
 simulator = [
     "switchy_async/simulator",

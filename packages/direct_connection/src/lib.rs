@@ -1,7 +1,7 @@
 //! Direct connections between the `MoosicBox` app and a server, encrypted end to end.
 //!
 //! The two find each other by their public keys ([`PeerId`]) over a `switchy_connect`
-//! [`Backend`], such as a simulated or an iroh endpoint, and keep one link between them that
+//! [`Backend`], such as a simulated or an [`iroh`] endpoint, and keep one link between them that
 //! moves from route to route without breaking what runs over it.
 //!
 //! * [`DirectServer`] lets the devices a server knows reach its HTTP service.
@@ -15,6 +15,8 @@
 #![allow(clippy::multiple_crate_versions)]
 
 mod client;
+#[cfg(feature = "iroh")]
+pub mod iroh;
 mod server;
 
 pub use client::{DirectClient, DirectConnection, OpenError};
