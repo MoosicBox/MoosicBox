@@ -79,6 +79,26 @@ pub async fn create_qobuz_config(
     Ok(())
 }
 
+/// Replaces the access token of the user configuration that has
+/// `access_token`, if one still does.
+///
+/// # Errors
+///
+/// * If a database error occurs
+pub async fn replace_qobuz_access_token(
+    db: &LibraryDatabase,
+    access_token: &str,
+    new_access_token: &str,
+) -> Result<(), DatabaseFetchError> {
+    db.update("qobuz_config")
+        .value("access_token", new_access_token)
+        .where_eq("access_token", access_token)
+        .execute(&**db)
+        .await?;
+
+    Ok(())
+}
+
 /// Deletes every stored Qobuz user configuration, signing out.
 ///
 /// # Errors

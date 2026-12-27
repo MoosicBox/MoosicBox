@@ -152,7 +152,7 @@ pub enum Error {
     #[error("No app secret available")]
     NoAppSecretAvailable,
     /// Authentication failed (401 Unauthorized).
-    #[error("Unauthorized")]
+    #[error("Unauthorized: sign in to Qobuz again")]
     Unauthorized,
     /// Generic request failure with error message.
     #[error("Request failed (error {0})")]
@@ -216,6 +216,16 @@ static QOBUZ_PLAY_API_BASE_URL: &str = "https://play.qobuz.com";
 static QOBUZ_SITE_BASE_URL: &str = "https://www.qobuz.com";
 static QOBUZ_API_BASE_URL: &str = "https://www.qobuz.com/api.json/0.2";
 
+/// The address of Qobuz's API, or of the fake one a test runs.
+fn api_base_url() -> String {
+    #[cfg(test)]
+    if let Some(url) = tests::FAKE_API_URL.with_borrow(Clone::clone) {
+        return url;
+    }
+
+    QOBUZ_API_BASE_URL.to_string()
+}
+
 static CLIENT: LazyLock<switchy::http::Client> =
     LazyLock::new(|| switchy::http::Client::builder().build().unwrap());
 
@@ -258,7 +268,7 @@ async fn fetch_credentials(
             log::debug!("Using passed access_token");
             Some(Ok(QobuzCredentials {
                 access_token,
-                app_id: None,
+                app_id,
                 username: None,
                 persist: false,
             }))
@@ -471,6 +481,14 @@ async fn authenticated_request_inner(
     }
 }
 
+/// Exchanges an access token that expired for a new one, saving it in place of
+/// the old one when `persist`.
+///
+/// # Errors
+///
+/// * [`Error::Unauthorized`] if Qobuz refuses, so the user has to sign in again
+/// * If the request fails, or its answer has no access token
+/// * If saving the access token fails
 async fn refetch_access_token(
     #[cfg(feature = "db")] db: &LibraryDatabase,
     app_id: &str,
@@ -485,27 +503,34 @@ async fn refetch_access_token(
         &[("username", username), ("user_auth_token", access_token)]
     );
 
-    let value: Value = CLIENT
+    let response = CLIENT
         .post(&url)
         .header(APP_ID_HEADER_NAME, app_id)
+        .header(switchy::http::Header::ContentLength.as_ref(), "0")
         .send()
-        .await?
-        .json()
         .await?;
 
-    let access_token = value.to_value::<&str>("access_token")?;
+    let status: u16 = response.status().into();
+    if !(200..300).contains(&status) {
+        let message = response.text().await.unwrap_or_default();
+        log::error!("Failed to refresh the Qobuz access token ({status}): {message}");
+        return Err(match status {
+            401 | 403 => Error::Unauthorized,
+            _ => Error::HttpRequestFailed(status, message),
+        });
+    }
+
+    let value: Value = response.json().await?;
+    let new_access_token = text_at(&value, &["user_auth_token"])
+        .or_else(|| text_at(&value, &["access_token"]))
+        .ok_or(Error::NoSignInToken)?;
 
     #[cfg(feature = "db")]
     if persist {
-        let access_token: &str = value.to_value("user_auth_token")?;
-        let user_id: u64 = value.to_nested_value(&["user", "id"])?;
-        let user_email: &str = value.to_nested_value(&["user", "email"])?;
-        let user_public_id: &str = value.to_nested_value(&["user", "publicId"])?;
-
-        db::create_qobuz_config(db, access_token, user_id, user_email, user_public_id).await?;
+        db::replace_qobuz_access_token(db, access_token, &new_access_token).await?;
     }
 
-    Ok(access_token.to_string())
+    Ok(new_access_token)
 }
 
 #[allow(unused)]
@@ -534,19 +559,19 @@ impl ToUrl for QobuzApiEndpoint {
                 format!("{QOBUZ_PLAY_API_BASE_URL}/login")
             }
             Self::Bundle => format!("{QOBUZ_PLAY_API_BASE_URL}/resources/:bundleVersion/bundle.js"),
-            Self::UserLogin => format!("{QOBUZ_API_BASE_URL}/user/login"),
+            Self::UserLogin => format!("{}/user/login", api_base_url()),
             Self::SignIn => format!("{QOBUZ_SITE_BASE_URL}/signin/oauth"),
-            Self::OAuthCallback => format!("{QOBUZ_API_BASE_URL}/oauth/callback"),
-            Self::Artist => format!("{QOBUZ_API_BASE_URL}/artist/get"),
-            Self::ArtistAlbums => format!("{QOBUZ_API_BASE_URL}/artist/getReleasesList"),
-            Self::Album => format!("{QOBUZ_API_BASE_URL}/album/get"),
-            Self::Track => format!("{QOBUZ_API_BASE_URL}/track/get"),
-            Self::TrackFileUrl => format!("{QOBUZ_API_BASE_URL}/track/getFileUrl"),
-            Self::Favorites => format!("{QOBUZ_API_BASE_URL}/favorite/getUserFavorites"),
-            Self::AddFavorites => format!("{QOBUZ_API_BASE_URL}/favorite/create"),
-            Self::RemoveFavorites => format!("{QOBUZ_API_BASE_URL}/favorite/delete"),
-            Self::Search => format!("{QOBUZ_API_BASE_URL}/catalog/search"),
-            Self::FeaturedAlbums => format!("{QOBUZ_API_BASE_URL}/album/getFeatured"),
+            Self::OAuthCallback => format!("{}/oauth/callback", api_base_url()),
+            Self::Artist => format!("{}/artist/get", api_base_url()),
+            Self::ArtistAlbums => format!("{}/artist/getReleasesList", api_base_url()),
+            Self::Album => format!("{}/album/get", api_base_url()),
+            Self::Track => format!("{}/track/get", api_base_url()),
+            Self::TrackFileUrl => format!("{}/track/getFileUrl", api_base_url()),
+            Self::Favorites => format!("{}/favorite/getUserFavorites", api_base_url()),
+            Self::AddFavorites => format!("{}/favorite/create", api_base_url()),
+            Self::RemoveFavorites => format!("{}/favorite/delete", api_base_url()),
+            Self::Search => format!("{}/catalog/search", api_base_url()),
+            Self::FeaturedAlbums => format!("{}/album/getFeatured", api_base_url()),
         }
     }
 }
@@ -1062,7 +1087,6 @@ async fn fetch_token_login(app_id: &str, token: &str) -> Result<Value, Error> {
 }
 
 /// The text at `path` in `value`, if it isn't blank.
-#[cfg_attr(not(feature = "db"), allow(dead_code))]
 fn text_at(value: &Value, path: &[&str]) -> Option<String> {
     path.iter()
         .try_fold(value, |value, key| value.get(key))
@@ -3167,6 +3191,12 @@ mod tests {
 
     use crate::*;
 
+    thread_local! {
+        /// Where this thread's test runs a fake Qobuz API, if it does.
+        pub(super) static FAKE_API_URL: std::cell::RefCell<Option<String>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
     static TEST_LOGIN_SOURCE: &str = r#"</script>
         <script src="/resources/7.1.3-b011/bundle.js"></script>
         </body>"#;
@@ -3357,6 +3387,115 @@ mod tests {
             moosicbox_music_api::Error::from(Error::Unauthorized),
             moosicbox_music_api::Error::Other(_)
         ));
+    }
+
+    /// Runs a fake Qobuz API for this test, which takes the access token
+    /// `new` and answers `user/login` with `login`. Returns its address.
+    #[cfg(feature = "db")]
+    fn fake_api(login: (u16, Value)) -> String {
+        use std::io::{BufRead as _, BufReader, Write as _};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let request = BufReader::new(stream.try_clone().unwrap())
+                    .lines()
+                    .map(Result::unwrap)
+                    .take_while(|line| !line.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+                    .to_lowercase();
+                let (status, body) = if request.starts_with("post /user/login?") {
+                    assert!(request.contains("user_auth_token=old"), "{request}");
+                    login.clone()
+                } else if request.contains("x-user-auth-token: new")
+                    && request.contains("x-app-id: app")
+                {
+                    (200, serde_json::json!({ "answer": 42 }))
+                } else {
+                    (401, serde_json::json!({ "status": "error" }))
+                };
+                let body = body.to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} Fake\r\ncontent-type: application/json\r\n\
+                     content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        FAKE_API_URL.set(Some(url.clone()));
+        url
+    }
+
+    /// Asks a fake Qobuz API something with an access token that expired.
+    /// Returns its answer, and the access token saved after it.
+    #[cfg(feature = "db")]
+    async fn request_with_expired_token(login: (u16, Value)) -> (Result<Value, Error>, String) {
+        let database = switchy_database_connection::init_sqlite_sqlx(None)
+            .await
+            .unwrap();
+        moosicbox_schema::migrate_library(&*database).await.unwrap();
+        let db = LibraryDatabase::from(Arc::new(database));
+        db::create_qobuz_app_config(&db, "1", "app").await.unwrap();
+        db::create_qobuz_config(&db, "old", 1, "me@example.com", "me")
+            .await
+            .unwrap();
+
+        let url = fake_api(login);
+        let answer = authenticated_request(&db, &format!("{url}/anything"), None, None).await;
+        let config = db::get_qobuz_config(&db).await.unwrap().unwrap();
+        assert_eq!(config.user_email, "me@example.com");
+
+        (answer, config.access_token)
+    }
+
+    #[cfg(feature = "db")]
+    #[test_log::test(switchy_async::test(no_simulator))]
+    async fn an_expired_token_is_replaced_and_the_request_sent_again() {
+        for login in [
+            serde_json::json!({ "user_auth_token": "new", "access_token": "other" }),
+            serde_json::json!({ "access_token": "new" }),
+        ] {
+            let (answer, saved) = request_with_expired_token((200, login)).await;
+
+            assert_eq!(answer.unwrap(), serde_json::json!({ "answer": 42 }));
+            assert_eq!(saved, "new");
+        }
+    }
+
+    #[cfg(feature = "db")]
+    #[test_log::test(switchy_async::test(no_simulator))]
+    async fn a_refused_refresh_asks_to_sign_in_again() {
+        // Whatever the body says, a refusal has no token to use
+        let body = serde_json::json!({ "user_auth_token": "new" });
+
+        let (answer, saved) = request_with_expired_token((401, body.clone())).await;
+        let error = answer.unwrap_err();
+        assert!(matches!(error, Error::Unauthorized), "{error:?}");
+        assert!(error.to_string().contains("sign in to Qobuz again"));
+        assert_eq!(saved, "old");
+
+        let (answer, saved) = request_with_expired_token((503, body)).await;
+        let error = answer.unwrap_err();
+        assert!(
+            matches!(error, Error::HttpRequestFailed(503, _)),
+            "{error:?}"
+        );
+        assert_eq!(saved, "old");
+    }
+
+    #[cfg(feature = "db")]
+    #[test_log::test(switchy_async::test(no_simulator))]
+    async fn a_refresh_without_a_token_fails() {
+        let (answer, saved) = request_with_expired_token((200, serde_json::json!({}))).await;
+
+        let error = answer.unwrap_err();
+        assert!(matches!(error, Error::NoSignInToken), "{error:?}");
+        assert_eq!(saved, "old");
     }
 
     #[test_log::test(switchy_async::test)]
