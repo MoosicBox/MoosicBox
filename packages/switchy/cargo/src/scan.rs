@@ -178,6 +178,8 @@ enum Pattern {
     Method(String, bool),
     /// A string literal containing this.
     Literal(String),
+    /// A macro of the standard library, by its name.
+    Macro(String),
 }
 
 impl Pattern {
@@ -185,6 +187,9 @@ impl Pattern {
         let text = text.trim();
         if text.contains('/') {
             return Self::Literal(text.to_owned());
+        }
+        if let Some(name) = text.strip_suffix('!') {
+            return Self::Macro(name.strip_prefix("std::").unwrap_or(name).to_owned());
         }
         let trimmed = text
             .trim_end_matches(['(', ')'])
@@ -1202,6 +1207,11 @@ impl Scanner<'_> {
                         && matches!(&trees[index - 1], TokenTree::Punct(p) if p.as_char() == '.');
                     if !after_dot {
                         self.path(ident.span(), &path);
+                        if matches!(trees.get(next), Some(TokenTree::Punct(p)) if p.as_char() == '!')
+                            && matches!(trees.get(next + 1), Some(TokenTree::Group(_)))
+                        {
+                            self.std_macro(ident.span(), &path);
+                        }
                     }
                     index = next;
                     continue;
@@ -1225,11 +1235,31 @@ impl Scanner<'_> {
         }
     }
 
+    /// The macro `path` names, which is the standard library's when it is written with its path or
+    /// is neither defined nor imported here.
+    fn std_macro(&mut self, span: Span, path: &[String]) {
+        let name = match path {
+            [name] => {
+                let scope = self.tree.scopes.get(&self.module);
+                if scope.is_some_and(|s| s.uses.contains_key(name) || s.items.contains(name)) {
+                    return;
+                }
+                name
+            }
+            [first, name] if first == "std" => name,
+            _ => return,
+        };
+        let forbidden = |pattern: &Pattern| matches!(pattern, Pattern::Macro(m) if m == name);
+        if self.patterns.iter().any(forbidden) {
+            self.report(span, format!("uses std::{name}!"));
+        }
+    }
+
     fn method(&mut self, span: Span, name: &str, after_call: bool) {
         let hit = self.patterns.iter().any(|p| match p {
             Pattern::Method(method, needs_call) => method == name && (!needs_call || after_call),
             Pattern::Path(segments) => segments.len() == 1 && segments[0] == name,
-            Pattern::Literal(_) => false,
+            Pattern::Literal(_) | Pattern::Macro(_) => false,
         });
         if hit {
             self.report(span, format!("calls .{name}()"));
@@ -1364,6 +1394,13 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
     }
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        let path: Vec<String> = mac
+            .path
+            .segments
+            .iter()
+            .map(|s| s.ident.to_string())
+            .collect();
+        self.std_macro(mac.path.span(), &path);
         self.visit_path(&mac.path);
         self.tokens(&mac.tokens);
     }
@@ -1701,6 +1738,40 @@ mod tests {
         assert_eq!(
             check("fn f() { tokio::select! { _ = a => {} } }"),
             ["src/lib.rs:1: uses tokio::select"]
+        );
+    }
+
+    #[test]
+    fn macros_of_the_standard_library_are_told_from_others() {
+        let forbid = Rules {
+            forbid: vec!["println!".to_owned()],
+            ..Rules::default()
+        };
+        let findings = scan_crate(
+            &[
+                (
+                    "lib.rs",
+                    "mod own;\n\
+                 fn a() { println!(); }\n\
+                 fn b() { std::println!(); }\n\
+                 fn c() { dbg!({ println!(\"x\"); }); }\n\
+                 fn d() { switchy_process::println!(); other::println(); out.println(); }\n",
+                ),
+                (
+                    "own.rs",
+                    "use switchy_process::println;\nfn f() { println!(); }",
+                ),
+            ],
+            &forbid,
+            &[],
+        );
+        assert_eq!(
+            findings,
+            [
+                "src/lib.rs:2: uses std::println!",
+                "src/lib.rs:3: uses std::println!",
+                "src/lib.rs:4: uses std::println!",
+            ]
         );
     }
 

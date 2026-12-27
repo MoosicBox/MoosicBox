@@ -35,7 +35,7 @@ reports:
 
 A macro from another crate is scanned where it is invoked, not expanded: a macro that reaches
 a primitive (`lazy_static!`, `scoped_thread_local!`) is caught by naming it in `forbid` when its
-crate is audited.
+crate is audited. A name with `!` (`println!`) is the standard library's macro only.
 
 A line that uses the std version on purpose says why: `// simulation-safe: <reason>` (on it
 or the line above). `// native-only: begin` ... `// native-only: end` marks native-only lines
