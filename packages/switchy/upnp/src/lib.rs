@@ -616,7 +616,11 @@ pub async fn set_av_transport_uri(
         "
     );
     let args = compress_xml(&args);
-    log::debug!("set_av_transport_uri args={args}");
+    // Not the address: it can be signed, which lets whoever has it play from it
+    log::debug!(
+        "set_av_transport_uri: instance_id={instance_id} title={:?}",
+        item.title
+    );
 
     request::act(service, device_url, "SetAVTransportURI", &args).await
 }

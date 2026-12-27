@@ -632,6 +632,8 @@ impl DeviceAuth {
             // It works once
             setup.code = random_code().map_err(DeviceAuthError::from)?;
             setup.failures = 0;
+            drop(setup);
+            self.log_setup_code();
             return Ok(true);
         }
 

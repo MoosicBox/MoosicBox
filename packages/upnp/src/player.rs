@@ -864,7 +864,12 @@ impl UpnpPlayer {
             }
         };
         stream.lost_since = None;
-        log::trace!("look: {observation:?}");
+        // Not its address, which may play without a sign-in
+        log::trace!(
+            "look: state={:?} position={:?}",
+            observation.state,
+            observation.position
+        );
 
         if let Some(end) = stream
             .follower

@@ -54,7 +54,9 @@ A device counts as signed in until it's signed out on the server, even if its
 app forgot its tokens or they expired. So when all of them are lost, nobody can
 approve a new one. The setup code still works then, as does a link from
 `moosicbox-server sign-in-link`: whoever reads the server's log or files can't
-be locked out. The server logs the code whenever it requires sign-in.
+be locked out. The server logs the code whenever it requires sign-in. When wrong
+codes of others keep the setup code blocked, `moosicbox-server sign-in-link`
+still works.
 
 ### Tokens
 

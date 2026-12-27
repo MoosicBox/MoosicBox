@@ -97,7 +97,7 @@ fn require_sign_in(on: bool) -> Containers {
         div gap=5 {
             (crate::settings::setting_switch("Require sign-in", DEVICES_ROUTE, "requireSignIn", on))
             div color=#aaa {
-                "When it's on, only signed-in devices can use this server. New devices pair by showing a code that you approve here. Speakers and TVs the server plays to over UPnP can't sign in yet, so they stop working while it's on."
+                "When it's on, only signed-in devices can use this server. New devices pair by showing a code that you approve here."
             }
         }
     }
