@@ -334,9 +334,8 @@ impl TunnelControl {
         self.handle.set_target(Some(target));
     }
 
-    /// Keeps trying to use the tunnel server at `url` that couldn't be used
-    /// at startup, such as one that was down when this server first had to
-    /// register with it. Stops once it works, once another tunnel server is
+    /// Keeps trying to use the tunnel server at `url` that couldn't be used,
+    /// such as one that was down when this server had to register with it. Stops once it works, once another tunnel server is
     /// set, or when the server shuts down.
     async fn retry_server_url(&self, url: &str) {
         let cancellation_token = cancellation_token();
@@ -346,24 +345,64 @@ impl TunnelControl {
                 () = cancellation_token.cancelled() => return,
             }
 
+            if self.try_server_url(url).await {
+                return;
+            }
+        }
+    }
+
+    /// Tries to use the tunnel server at `url`. Returns whether that's done
+    /// with: it works, trying again won't help, or it's no longer the tunnel
+    /// server to use.
+    async fn try_server_url(&self, url: &str) -> bool {
+        let _changing = self.changing.lock().await;
+        if self.handle.target().is_some() || self.server_url.read().unwrap().as_deref() != Some(url)
+        {
+            return true;
+        }
+        match tunnel_target(&self.config_db, url).await {
+            Ok(target) => {
+                self.use_target(url, target);
+                true
+            }
+            Err(e @ TunnelTargetError::Url(_)) => {
+                // Trying again won't help; setting another URL will
+                log::error!("Can't use the tunnel server {url}: {e}");
+                true
+            }
+            Err(e) => {
+                log::warn!("Can't use the tunnel server {url} yet: {e}");
+                false
+            }
+        }
+    }
+
+    /// Stops using `access_token`, which was revoked. If the tunnel uses it,
+    /// the tunnel disconnects at once, so nobody else who has the token gets
+    /// through either, and this server registers with the tunnel server
+    /// again, trying until it works.
+    ///
+    /// # Panics
+    ///
+    /// * If the `server_url` `RwLock` is poisoned
+    pub async fn replace_access_token(&self, access_token: &str) {
+        let url = {
             let _changing = self.changing.lock().await;
-            if self.handle.target().is_some()
-                || self.server_url.read().unwrap().as_deref() != Some(url)
+            if self
+                .handle
+                .target()
+                .is_none_or(|target| target.access_token != access_token)
             {
                 return;
             }
-            match tunnel_target(&self.config_db, url).await {
-                Ok(target) => {
-                    self.use_target(url, target);
-                    return;
-                }
-                Err(e @ TunnelTargetError::Url(_)) => {
-                    // Trying again won't help; setting another URL will
-                    log::error!("Can't use the tunnel server {url}: {e}");
-                    return;
-                }
-                Err(e) => log::warn!("Still can't use the tunnel server {url}: {e}"),
-            }
+            self.handle.set_target(None);
+            self.tunnel_info.set_host(None);
+            self.server_url.read().unwrap().clone()
+        };
+        if let Some(url) = url
+            && !self.try_server_url(&url).await
+        {
+            self.retry_server_url(&url).await;
         }
     }
 }
@@ -615,7 +654,16 @@ mod tests {
             signed_in
                 .extensions_mut()
                 .insert(Principal::Device("phone".to_string()));
-            for request in [signed_in, local_post().uri(path).to_request()] {
+            // Checked by the tunnel server
+            let tunneled = local_post()
+                .insert_header(("user-agent", "MOOSICBOX_TUNNEL"))
+                .insert_header((
+                    moosicbox_auth::INTERNAL_AUTH_HEADER,
+                    moosicbox_auth::internal_auth_secret().unwrap(),
+                ))
+                .uri(path)
+                .to_request();
+            for request in [signed_in, tunneled, local_post().uri(path).to_request()] {
                 let status = actix_test::call_service(&app, request).await.status();
                 assert_ne!(status, StatusCode::UNAUTHORIZED, "{path}");
             }
@@ -684,6 +732,58 @@ mod tests {
 
         assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
         assert_eq!(control.handle().target(), None);
+    }
+
+    #[cfg(feature = "sqlite-sqlx")]
+    #[switchy_async::test]
+    async fn the_tunnel_stops_using_a_revoked_access_token() {
+        const URL: &str = "ws://127.0.0.1:1/ws";
+        let config_db = config_db().await;
+        let store = async |token: &str| {
+            config_db
+                .insert("client_access_tokens")
+                .value("client_id", token)
+                .value("token", token)
+                .value("host", "http://127.0.0.1:1")
+                .execute(&*config_db)
+                .await
+                .unwrap();
+        };
+        store("first").await;
+        let control = control(config_db.clone());
+        control.set_server_url(URL).await.unwrap();
+        let first = control.handle().target();
+
+        control.replace_access_token("another").await;
+        assert_eq!(control.handle().target(), first);
+
+        // As if it registered again
+        config_db
+            .delete("client_access_tokens")
+            .execute(&*config_db)
+            .await
+            .unwrap();
+        store("second").await;
+        control.replace_access_token("first").await;
+        assert_eq!(control.handle().target().unwrap().access_token, "second");
+        assert_eq!(
+            control.tunnel_info().host().as_deref(),
+            Some("http://127.0.0.1:1")
+        );
+
+        // Nothing listens there, so it can't register, but it doesn't go on
+        // with the revoked token
+        config_db
+            .delete("client_access_tokens")
+            .execute(&*config_db)
+            .await
+            .unwrap();
+        switchy_async::select! {
+            () = control.replace_access_token("second") => panic!("it can't have worked"),
+            () = switchy_async::time::sleep(std::time::Duration::from_secs(1)) => {}
+        }
+        assert_eq!(control.handle().target(), None);
+        assert_eq!(control.status().server_url.as_deref(), Some(URL));
     }
 
     #[cfg(feature = "sqlite-sqlx")]

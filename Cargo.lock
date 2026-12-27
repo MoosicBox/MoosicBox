@@ -11984,6 +11984,7 @@ name = "moosicbox_auth"
 version = "0.6.0"
 dependencies = [
  "actix-web",
+ "chrono",
  "futures",
  "hex",
  "log 0.4.34",

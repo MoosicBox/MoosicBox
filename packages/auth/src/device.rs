@@ -46,7 +46,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     net::IpAddr,
     sync::{
-        Arc, Mutex, PoisonError, RwLock,
+        Arc, Mutex, OnceLock, PoisonError, RwLock,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, UNIX_EPOCH},
@@ -198,8 +198,9 @@ pub enum Principal {
     /// Someone with the server's static token.
     StaticToken,
     /// Someone with the server's own access token for the tunnel, which magic
-    /// links used to hand out, and still do through the tunnel.
-    LegacyToken,
+    /// links used to hand out, and still do through the tunnel. Holds its ID
+    /// in the list of devices.
+    SharedToken(String),
     /// This server itself, such as its tunnel passing on a request the tunnel
     /// server already checked.
     Internal,
@@ -214,11 +215,11 @@ impl Principal {
         !matches!(self, Self::Anonymous)
     }
 
-    /// The signed-in device's ID, if it's a device.
+    /// The ID in the list of devices, if it's in there.
     #[must_use]
     pub fn device_id(&self) -> Option<&str> {
         match self {
-            Self::Device(id) => Some(id),
+            Self::Device(id) | Self::SharedToken(id) => Some(id),
             _ => None,
         }
     }
@@ -309,6 +310,9 @@ struct AccessFooter {
     kid: String,
 }
 
+/// What to do with an access token.
+type TokenAction = Box<dyn Fn(&str) + Send + Sync>;
+
 struct Inner {
     db: ConfigDatabase,
     static_token: Option<String>,
@@ -320,6 +324,7 @@ struct Inner {
     /// Set while the owner's pairing is being turned into a device, between
     /// leaving the waiting pairings and being signed in.
     signing_in_owner: AtomicBool,
+    on_shared_token_revoked: OnceLock<TokenAction>,
 }
 
 /// Device sign-in for one server: pairing, tokens and signed-in devices.
@@ -375,6 +380,7 @@ impl DeviceAuth {
                     locked_until: None,
                 }),
                 signing_in_owner: AtomicBool::new(false),
+                on_shared_token_revoked: OnceLock::new(),
             }),
         })
     }
@@ -967,19 +973,30 @@ impl DeviceAuth {
             return Ok(Some(Principal::StaticToken));
         }
 
-        let legacy = crate::db::get_client_access_tokens(&self.inner.db).await?;
-        if legacy
+        let shared = crate::db::get_client_access_tokens(&self.inner.db).await?;
+        Ok(shared
             .iter()
-            .any(|legacy| bool::from(token.as_bytes().ct_eq(legacy.as_bytes())))
-        {
-            return Ok(Some(Principal::LegacyToken));
-        }
+            .find(|shared| bool::from(token.as_bytes().ct_eq(shared.token.as_bytes())))
+            .map(|shared| Principal::SharedToken(shared_token_id(&shared.token))))
+    }
 
-        Ok(None)
+    /// Calls `action` with each of the server's access tokens for the tunnel
+    /// that is revoked from now on, so the tunnel can stop using it. Only the
+    /// first `action` counts.
+    pub fn on_shared_token_revoked(&self, action: impl Fn(&str) + Send + Sync + 'static) {
+        if self
+            .inner
+            .on_shared_token_revoked
+            .set(Box::new(action))
+            .is_err()
+        {
+            log::warn!("Revoked access tokens are already handled");
+        }
     }
 
     /// The signed-in devices and the ones waiting to be approved.
-    /// `current_device` is marked as the one asking.
+    /// `current_device` is marked as the one asking. The server's access
+    /// tokens for the tunnel are listed too, each as one device.
     ///
     /// # Errors
     ///
@@ -1004,9 +1021,30 @@ impl DeviceAuth {
                     owner: row.to_value("owner")?,
                     created: row.to_value("created")?,
                     last_used: row.to_value("last_used")?,
+                    shared: false,
                 })
             })
             .collect::<Result<Vec<_>, ParseError>>()?;
+        let shared = crate::db::get_client_access_tokens(db).await?;
+        devices.extend(shared.iter().map(|shared| {
+            let id = shared_token_id(&shared.token);
+            let created = u64::try_from(shared.created.and_utc().timestamp()).unwrap_or(0);
+            Device {
+                current: current_device == Some(id.as_str()),
+                id,
+                name: shared.host.as_deref().map_or_else(
+                    || "Magic links".to_string(),
+                    |host| {
+                        let host = host.split_once("://").map_or(host, |(_, host)| host);
+                        format!("Magic links through {host}")
+                    },
+                ),
+                owner: false,
+                created,
+                last_used: created,
+                shared: true,
+            }
+        }));
         devices.sort_by(|a, b| a.created.cmp(&b.created).then_with(|| a.id.cmp(&b.id)));
 
         let now = now();
@@ -1031,12 +1069,19 @@ impl DeviceAuth {
     /// Signs a device out: its access token stops working at once, and its
     /// refresh tokens are deleted. Its row stays, marked as signed out.
     ///
+    /// Revoking one of the server's access tokens for the tunnel deletes it.
+    ///
     /// Returns `false` if it wasn't signed in.
     ///
     /// # Errors
     ///
-    /// * [`DeviceAuthError::Database`] if the device can't be updated
+    /// * [`DeviceAuthError::Database`] or [`DeviceAuthError::DatabaseFetch`]
+    ///   if the device can't be updated
     pub async fn revoke_device(&self, device_id: &str) -> Result<bool, DeviceAuthError> {
+        if device_id.starts_with(SHARED_TOKEN_ID_PREFIX) {
+            return self.revoke_shared_token(device_id).await;
+        }
+
         let db = &self.inner.db;
         let revoked = db
             .update("auth_devices")
@@ -1057,6 +1102,34 @@ impl DeviceAuth {
         }
         Ok(was_active || !revoked.is_empty())
     }
+
+    async fn revoke_shared_token(&self, id: &str) -> Result<bool, DeviceAuthError> {
+        let db = &self.inner.db;
+        let Some(shared) = crate::db::get_client_access_tokens(db)
+            .await?
+            .into_iter()
+            .find(|shared| shared_token_id(&shared.token) == id)
+        else {
+            return Ok(false);
+        };
+
+        crate::db::delete_client_access_token(db, &shared.token).await?;
+        log::info!("The access token that magic links handed out was revoked");
+        if let Some(action) = self.inner.on_shared_token_revoked.get() {
+            action(&shared.token);
+        }
+        Ok(true)
+    }
+}
+
+/// What the ID of one of the server's access tokens for the tunnel starts
+/// with in the list of devices. The IDs of devices are UUIDs.
+const SHARED_TOKEN_ID_PREFIX: &str = "shared-";
+
+/// The ID in the list of devices of one of the server's access tokens for the
+/// tunnel, which doesn't give the token away.
+fn shared_token_id(token: &str) -> String {
+    format!("{SHARED_TOKEN_ID_PREFIX}{}", hash_token(token))
 }
 
 async fn load_signing_keys(db: &ConfigDatabase) -> Result<SigningKeys, DeviceAuthError> {
@@ -1712,7 +1785,7 @@ mod tests {
         assert_eq!(check("static-secret").await, Some(Principal::StaticToken));
         assert_eq!(
             check("magic-link-token").await,
-            Some(Principal::LegacyToken)
+            Some(Principal::SharedToken(shared_token_id("magic-link-token")))
         );
         assert_eq!(check("static-secreT").await, None);
         assert_eq!(check("v4.public.nope").await, None);
@@ -1769,5 +1842,53 @@ mod tests {
         }
         assert_eq!(normalize_code(" bcdf-ghjk "), "BCDFGHJK");
         assert_eq!(format_code("BCDFGHJK"), "BCDF-GHJK");
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn a_token_from_magic_links_is_listed_and_can_be_revoked() {
+        let db = config_db().await;
+        for (token, host) in [("old", None), ("new", Some("https://tunnel.example.com"))] {
+            db.insert("client_access_tokens")
+                .value("token", token)
+                .value("client_id", token)
+                .value("host", host)
+                .execute(&*db)
+                .await
+                .unwrap();
+        }
+        let auth = DeviceAuth::init(db, None).await.unwrap();
+        let revoked = Arc::new(Mutex::new(vec![]));
+        auth.on_shared_token_revoked({
+            let revoked = revoked.clone();
+            move |token| lock(&revoked).push(token.to_string())
+        });
+
+        let principal = auth.authenticate(Some("old"), None).await.unwrap().unwrap();
+        let mut devices = auth.devices(principal.device_id()).await.unwrap().devices;
+        devices.sort_by(|a, b| a.name.cmp(&b.name));
+        assert_eq!(
+            devices
+                .iter()
+                .map(|x| (x.name.as_str(), x.shared, x.current))
+                .collect::<Vec<_>>(),
+            [
+                ("Magic links", true, true),
+                ("Magic links through tunnel.example.com", true, false),
+            ]
+        );
+        assert!(devices[0].created > 1_700_000_000);
+        assert!(!format!("{devices:?}").contains("old"));
+
+        assert!(auth.revoke_device(&devices[0].id).await.unwrap());
+        assert!(!auth.revoke_device(&devices[0].id).await.unwrap());
+        assert_eq!(*lock(&revoked), ["old"]);
+        assert_eq!(auth.authenticate(Some("old"), None).await.unwrap(), None);
+        assert!(
+            auth.authenticate(Some("new"), None)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(auth.devices(None).await.unwrap().devices.len(), 1);
     }
 }

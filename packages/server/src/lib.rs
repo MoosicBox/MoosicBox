@@ -655,6 +655,21 @@ pub async fn run<T>(
         }
     }
 
+    #[cfg(all(feature = "auth-api", feature = "tunnel"))]
+    device_auth.on_shared_token_revoked({
+        let tunnel_control = tunnel_control.clone();
+        move |token| {
+            let tunnel_control = tunnel_control.clone();
+            let token = token.to_string();
+            switchy_async::runtime::Handle::current().spawn_with_name(
+                "server: replace tunnel access token",
+                async move {
+                    tunnel_control.replace_access_token(&token).await;
+                },
+            );
+        }
+    });
+
     let ws_server_handle = switchy_async::runtime::Handle::current()
         .spawn_with_name("server: WsServer", ws_server.run());
 
