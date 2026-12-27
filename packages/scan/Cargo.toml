@@ -59,6 +59,7 @@ thiserror    = { workspace = true, features = ["std"] }
 tokio        = { workspace = true, features = ["macros", "tracing"] }
 
 [dev-dependencies]
+moosicbox_media_api = { workspace = true, features = ["test-utils"] }
 moosicbox_schema = { workspace = true, features = ["postgres", "sqlite"] }
 paste = { workspace = true }
 pretty_assertions = { workspace = true }

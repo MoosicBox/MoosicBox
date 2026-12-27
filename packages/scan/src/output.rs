@@ -306,6 +306,8 @@ impl ScanAlbum {
         api_source: &ApiSource,
     ) -> Result<Option<String>, FetchAndSaveBytesFromRemoteUrlError> {
         if self.cover.is_none() && !self.searched_cover {
+            self.searched_cover = true;
+
             let path = CACHE_DIR
                 .join(api_source.to_string())
                 .join(moosicbox_files::sanitize_filename(&self.artist.name))
@@ -321,8 +323,6 @@ impl ScanAlbum {
             };
 
             let cover = search_for_cover(&IMAGE_CLIENT, &path, &stem, &url, headers).await?;
-
-            self.searched_cover = true;
 
             if let Some(cover) = cover {
                 self.cover = cover.to_str().map(ToString::to_string);

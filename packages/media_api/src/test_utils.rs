@@ -142,6 +142,7 @@ pub struct FakeMusicApi {
     tracks: Vec<Track>,
     /// What the next track lookups fail with.
     track_failures: Arc<Mutex<VecDeque<u16>>>,
+    artists: Vec<Artist>,
     albums: Vec<Album>,
     auth: Option<ApiAuth>,
     settings: Vec<SourceSetting>,
@@ -160,6 +161,7 @@ impl FakeMusicApi {
             source,
             tracks: vec![],
             track_failures: Arc::new(Mutex::new(VecDeque::new())),
+            artists: vec![],
             albums: vec![],
             auth: None,
             settings: vec![],
@@ -180,6 +182,13 @@ impl FakeMusicApi {
     #[must_use]
     pub fn with_track_failures(mut self, statuses: impl IntoIterator<Item = u16>) -> Self {
         self.track_failures = Arc::new(Mutex::new(statuses.into_iter().collect()));
+        self
+    }
+
+    /// Has `artists`.
+    #[must_use]
+    pub fn with_artists(mut self, artists: Vec<Artist>) -> Self {
+        self.artists = artists;
         self
     }
 
@@ -249,8 +258,8 @@ impl MusicApi for FakeMusicApi {
         Ok(PagingResponse::empty())
     }
 
-    async fn artist(&self, _artist_id: &Id) -> Result<Option<Artist>, moosicbox_music_api::Error> {
-        Ok(None)
+    async fn artist(&self, artist_id: &Id) -> Result<Option<Artist>, moosicbox_music_api::Error> {
+        Ok(self.artists.iter().find(|x| &x.id == artist_id).cloned())
     }
 
     async fn add_artist(&self, _artist_id: &Id) -> Result<(), moosicbox_music_api::Error> {
