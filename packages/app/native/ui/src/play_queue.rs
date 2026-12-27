@@ -12,7 +12,7 @@ use hyperchad::{
     template::{Containers, container},
     transformer::models::LayoutOverflow,
 };
-use moosicbox_media_models::{ApiMediaItem, Playable as _};
+use moosicbox_media_models::{ApiMediaItem, MediaRef, Playable as _};
 
 use crate::{Action, FOOTER_HEIGHT, OnClick, media, public_img, state::State};
 
@@ -42,6 +42,7 @@ fn render_play_queue_item(
     let subtitle_url = media::subtitle_page_url(item);
     let cover_size = 50;
     let icon_size = 20;
+    let media_ref = item.media_ref();
 
     container! {
         div
@@ -53,7 +54,7 @@ fn render_play_queue_item(
             button
                 width=(cover_size)
                 height=(cover_size)
-                fx-click=(Action::PlayQueuePosition { position })
+                fx-click=(Action::PlayQueuePosition { position, item: media_ref.clone() })
             {
                 (media::artwork_img(&connection.api_url, item, cover_size))
             }
@@ -64,16 +65,16 @@ fn render_play_queue_item(
                 }
             }
             @if position > current + 1 {
-                (move_button(public_img!("chevron-up-white.svg"), position, position - 1))
+                (move_button(public_img!("chevron-up-white.svg"), &media_ref, position, position - 1))
             }
             @if position > current && position < last {
-                (move_button(public_img!("chevron-down-white.svg"), position, position + 1))
+                (move_button(public_img!("chevron-down-white.svg"), &media_ref, position, position + 1))
             }
             @if position != current {
                 button
                     width=(icon_size)
                     height=(icon_size)
-                    fx-click=(Action::RemoveFromQueue { position })
+                    fx-click=(Action::RemoveFromQueue { position, item: media_ref.clone() })
                 {
                     image
                         width=(icon_size)
@@ -85,35 +86,39 @@ fn render_play_queue_item(
     }
 }
 
-/// DOM element ID of the upcoming queue item at `position`, which it can be
+/// DOM element ID of the upcoming queue `item` at `position`, which it can be
 /// dragged by.
 #[must_use]
-pub fn queue_item_id(position: u16) -> String {
-    format!("queue-item-{position}")
+pub fn queue_item_id(position: u16, item: &MediaRef) -> String {
+    let item = item
+        .to_string()
+        .replace(|x: char| !x.is_ascii_alphanumeric(), "-");
+    format!("queue-item-{position}-{item}")
 }
 
 /// The queue position a [`queue_item_id`] names.
 #[must_use]
 pub fn queue_item_position(id: &str) -> Option<u16> {
-    id.strip_prefix("queue-item-")?.parse().ok()
+    let (position, _) = id.strip_prefix("queue-item-")?.split_once('-')?;
+    position.parse().ok()
 }
 
 /// Wraps an upcoming queue item so it can be dragged onto another upcoming
 /// item, which moves it there.
-fn draggable_queue_item(position: u16, item: &Containers) -> Containers {
+fn draggable_queue_item(position: u16, item: &MediaRef, markup: &Containers) -> Containers {
     crate::draggable(
-        &queue_item_id(position),
+        &queue_item_id(position, item),
         &Action::DropInQueue { to: position },
-        item,
+        markup,
     )
 }
 
-/// Renders a button that moves the item at `from` in the queue to `to`.
-fn move_button(icon: &str, from: u16, to: u16) -> Containers {
+/// Renders a button that moves the `item` at `from` in the queue to `to`.
+fn move_button(icon: &str, item: &MediaRef, from: u16, to: u16) -> Containers {
     let icon_size = 20;
 
     container! {
-        button width=(icon_size) height=(icon_size) fx-click=(Action::MoveInQueue { from, to }) {
+        button width=(icon_size) height=(icon_size) fx-click=(Action::MoveInQueue { from, to, item: item.clone() }) {
             image width=(icon_size) height=(icon_size) src=(icon);
         }
     }
@@ -203,7 +208,7 @@ pub fn play_queue_content(state: &State) -> Containers {
                     div { "Next up:" }
                 }
                 @for (position, item) in upcoming {
-                    (draggable_queue_item(position, &render_play_queue_item(state, item, position, current, last)))
+                    (draggable_queue_item(position, &item.media_ref(), &render_play_queue_item(state, item, position, current, last)))
                 }
             }
         }
@@ -264,7 +269,8 @@ mod tests {
 
     #[test_log::test]
     fn test_queue_item_ids_name_their_position() {
-        assert_eq!(queue_item_position(&queue_item_id(7)), Some(7));
+        let item = ApiMediaItem::from(ApiTrack::default()).media_ref();
+        assert_eq!(queue_item_position(&queue_item_id(7, &item)), Some(7));
         assert_eq!(queue_item_position("something-else"), None);
     }
 
@@ -294,12 +300,11 @@ mod tests {
         };
         let html: String = play_queue(&state).iter().map(ToString::to_string).collect();
 
-        assert!(!html.contains(&queue_item_id(0)), "played tracks stay put");
-        assert!(
-            !html.contains(&queue_item_id(1)),
-            "the current track stays put"
-        );
-        assert!(html.contains(&queue_item_id(2)) && html.contains(&queue_item_id(3)));
+        let item = ApiMediaItem::from(ApiTrack::default()).media_ref();
+        let draggable = |position| html.contains(&queue_item_id(position, &item));
+        assert!(!draggable(0), "played tracks stay put");
+        assert!(!draggable(1), "the current track stays put");
+        assert!(draggable(2) && draggable(3));
     }
 
     #[test_log::test]
@@ -359,7 +364,10 @@ mod tests {
             html.contains("http://host/files/videos/v/") && !html.contains("i.example"),
             "{html}"
         );
-        assert!(html.contains(&queue_item_id(1)), "the video can be dragged");
+        assert!(
+            html.contains(&queue_item_id(1, &video.media_ref())),
+            "the video can be dragged"
+        );
 
         // Playing the video, it plays from its channel
         let html: String = play_queue_content(&state(1))

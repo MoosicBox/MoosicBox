@@ -116,20 +116,12 @@ async fn update_state(update: ApiUpdateSession) {
 /// Acts on a command from the media controls, as the Tauri app does.
 async fn media_command(command: Command) -> Result<(), moosicbox_app_state::AppStateError> {
     use hyperchad::actions::logic::Value;
-    use moosicbox_app_native::actions::handle_action;
+    use moosicbox_app_native::actions::{handle_action, set_playing};
     use moosicbox_app_native_ui::Action;
 
     let session = STATE.get_current_session().await;
     match command {
-        Command::Play | Command::Pause => {
-            let play = command == Command::Play;
-            if session
-                .as_ref()
-                .is_some_and(|session| session.playing != play)
-            {
-                handle_action(Action::TogglePlayback, None).await?;
-            }
-        }
+        Command::Play | Command::Pause => set_playing(command == Command::Play).await?,
         Command::Next => handle_action(Action::NextTrack, None).await?,
         Command::Previous => handle_action(Action::PreviousTrack, None).await?,
         Command::Seek(seek) => {

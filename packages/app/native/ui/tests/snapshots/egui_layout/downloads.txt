@@ -159,4 +159,5 @@ div [0 0 1000x600]
     button#search-button [936 10 44x44]
       image [948 22 20x20]
     div#navigation-drawer hidden
+    div#working hidden
     div#toast hidden

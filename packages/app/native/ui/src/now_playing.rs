@@ -237,7 +237,8 @@ mod tests {
         assert!(page.contains(NOW_PLAYING_TRACK_ID));
         assert!(page.contains("Second"));
         assert!(page.contains(crate::play_queue::PLAY_QUEUE_CONTENT_ID));
-        assert!(page.contains(&crate::play_queue::queue_item_id(2)));
+        let third = moosicbox_media_models::Playable::media_ref(&ApiTrack::default());
+        assert!(page.contains(&crate::play_queue::queue_item_id(2, &third)));
         assert!(!page.contains("Loading…"));
     }
 

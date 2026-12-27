@@ -174,11 +174,9 @@ pub fn setup<M: FontMetrics>(session: &mut Session<M>) {
 
     let (actions, received) = flume::unbounded::<(Action, Option<Value>)>();
     runtime.spawn(async move {
+        let mut dispatcher = moosicbox_app_native::dispatch::Dispatcher::default();
         while let Ok((action, value)) = received.recv_async().await {
-            // One failed action mustn't stop the ones after it.
-            if let Err(e) = moosicbox_app_native::actions::handle_action(action, value).await {
-                log::error!("Failed to handle action: {e:?}");
-            }
+            dispatcher.dispatch(action, value).await;
         }
     });
     session.set_action_handler(Arc::new(move |name, value| {

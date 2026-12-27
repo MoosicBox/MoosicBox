@@ -19,6 +19,7 @@
 //! * [`ROUTER`] - Global router instance for handling application routes
 //! * [`STATE`] - Global application state
 //! * [`actions::handle_action()`] - Handle UI actions (playback, navigation, etc.)
+//! * [`dispatch::Dispatcher`] - Handle UI actions as they come, without a slow one holding up the rest
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
@@ -40,6 +41,7 @@ pub mod autoplay;
 mod backups;
 pub mod channel_queue;
 mod devices;
+pub mod dispatch;
 mod downloads;
 mod events;
 mod hidden;
@@ -52,6 +54,7 @@ mod queue;
 mod removal;
 #[cfg(feature = "bmux")]
 pub mod renderer_bmux;
+mod request;
 mod routes;
 mod scans;
 mod schedules;

@@ -187,7 +187,7 @@ div [0 0 1000x600]
                   text [730 343 83x15] "Aurora Fixture"
           div [670 376 300x16]
             text [670 376 53x16] "Next up:"
-          div#queue-item-2 [670 402 300x50]
+          div#queue-item-2-TRACK-LOCAL-2 [670 402 300x50]
             div [670 402 300x50]
               button [670 402 50x50]
                 image [670 402 50x50]
@@ -214,4 +214,5 @@ div [0 0 1000x600]
     button#search-button [936 10 44x44]
       image [948 22 20x20]
     div#navigation-drawer hidden
+    div#working hidden
     div#toast hidden

@@ -11616,6 +11616,7 @@ name = "moosicbox_app_native"
 version = "0.6.0"
 dependencies = [
  "actix-web",
+ "async-trait",
  "bmux_tui",
  "bmux_tui_runtime",
  "bytes",
