@@ -137,11 +137,9 @@ fn generate_statement_push(
             })
         }
         Statement::Let { name, value } => {
-            let var_name = format_ident!("{name}");
-            let value_code = generate_expression_code(context, value)?;
-            context.add_variable(name);
+            let let_code = generate_let_code(context, name, value)?;
             Ok(quote! {
-                let #var_name = #value_code;
+                #output_var.push((#let_code).into());
             })
         }
         Statement::If {
@@ -293,17 +291,7 @@ pub fn generate_statement_code(
                 #expr_code
             })
         }
-        Statement::Let { name, value } => {
-            let var_name = syn::Lit::Str(syn::LitStr::new(name, proc_macro2::Span::call_site()));
-            let value_code = generate_expression_code(context, value)?;
-            context.add_variable(name);
-            Ok(quote! {
-                hyperchad_actions::ActionType::Let {
-                    name: #var_name.to_string(),
-                    value: #value_code,
-                }
-            })
-        }
+        Statement::Let { name, value } => generate_let_code(context, name, value),
         Statement::If {
             condition,
             then_block,
@@ -404,20 +392,7 @@ pub fn generate_statement_code(
                 })
             }
         }
-        Statement::Match { expr, arms } => {
-            let expr_code = generate_expression_code(context, expr)?;
-            let arms_code: Result<Vec<_>, String> = arms
-                .iter()
-                .map(|x| generate_match_arm_code(context, x))
-                .collect();
-            let arms_code = arms_code?;
-
-            Ok(quote! {
-                match #expr_code {
-                    #(#arms_code)*
-                }
-            })
-        }
+        Statement::Match { expr, arms } => generate_match_code(context, expr, arms),
         Statement::For {
             pattern,
             iter,
@@ -445,6 +420,77 @@ pub fn generate_statement_code(
         }
         Statement::Block(block) => generate_block_code(context, block),
     }
+}
+
+/// Generates code for a `let`, which declares a variable for the actions after it
+///
+/// # Errors
+///
+/// * Returns error if the value is an element without an ID, since variables refer to
+///   elements by their ID
+/// * Returns error if expression code generation fails
+fn generate_let_code(
+    context: &mut Context,
+    name: &str,
+    value: &Expression,
+) -> Result<TokenStream, String> {
+    if let Expression::ElementRef(selector) = value
+        && let Expression::Literal(Literal::String(selector)) = &**selector
+        && !selector.starts_with('#')
+    {
+        return Err(format!(
+            "`let {name} = element(\"{selector}\")` isn't supported, since a variable refers to an element by its ID: use `element(\"#id\")` or `element_by_id(\"id\")`, or call the method on `element(\"{selector}\")` itself"
+        ));
+    }
+
+    let var_name = syn::LitStr::new(name, proc_macro2::Span::call_site());
+    let value_code = match value {
+        Expression::Variable(other) if context.is_variable_defined(other) => {
+            quote! { hyperchad_actions::dsl::Expression::Variable(#other.to_string()) }
+        }
+        // A Rust value, which the template may use again
+        Expression::Variable(..) | Expression::Field { .. } => {
+            let code = generate_expression_code(context, value)?;
+            quote! { ToOwned::to_owned(&#code).into() }
+        }
+        _ => {
+            let code = generate_expression_code(context, value)?;
+            quote! { (#code).into() }
+        }
+    };
+    context.add_variable(name);
+    Ok(quote! {
+        hyperchad_actions::ActionType::Let {
+            name: #var_name.to_string(),
+            value: #value_code,
+        }
+    })
+}
+
+/// Generates code for an argument of `function` that is used as text
+///
+/// # Errors
+///
+/// * Returns error if the argument is an element, which has no text
+/// * Returns error if expression code generation fails
+fn generate_text_code(
+    context: &mut Context,
+    function: &str,
+    value: &Expression,
+) -> Result<TokenStream, String> {
+    let is_element = match value {
+        Expression::ElementRef(..) | Expression::ElementByIdRef(..) => true,
+        Expression::Call { function, .. } => {
+            matches!(function.as_str(), "element" | "element_by_id")
+        }
+        _ => false,
+    };
+    if is_element {
+        return Err(format!("{function}() expects text, not an element"));
+    }
+
+    let code = generate_expression_code(context, value)?;
+    Ok(quote! { #code.to_string() })
 }
 
 /// Generates code for a block that pushes actions to an output vector
@@ -513,6 +559,29 @@ fn generate_match_arm_push(
             let _action_result = #body_code;
             #output_var.push(_action_result.into());
         },
+    })
+}
+
+/// Generates code for a match, which picks an arm while the template renders
+///
+/// # Errors
+///
+/// * Returns error if expression or match arm code generation fails
+fn generate_match_code(
+    context: &mut Context,
+    expr: &Expression,
+    arms: &[MatchArm],
+) -> Result<TokenStream, String> {
+    let expr_code = generate_expression_code(context, expr)?;
+    let arms_code = arms
+        .iter()
+        .map(|x| generate_match_arm_code(context, x))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    Ok(quote! {
+        match #expr_code {
+            #(#arms_code)*
+        }
     })
 }
 
@@ -613,6 +682,10 @@ pub fn generate_expression_code(
                     )
                 })
             }
+            // It holds an ID, without a `#`
+            Expression::Variable(name) if context.is_variable_defined(name) => {
+                Ok(element_by_id_variable(context, name))
+            }
             Expression::Variable(selector) => {
                 let selector = format_ident!("{selector}");
                 Ok(quote! {
@@ -676,9 +749,8 @@ pub fn generate_expression_code(
                             }
                         }
                         Expression::Variable(selector) => {
-                            let sel = format_ident!("{selector}");
-                            let sel = quote! { #sel };
-                            return generate_action_for_selector(context, &sel, method, args);
+                            let target = variable_target(context, selector);
+                            return generate_action_for_selector(context, &target, method, args);
                         }
                         _ => {}
                     }
@@ -688,13 +760,12 @@ pub fn generate_expression_code(
                     match &fn_args[0] {
                         Expression::Literal(Literal::String(id)) => {
                             let id = syn::LitStr::new(id, proc_macro2::Span::call_site());
-                            let id = quote! { #id };
-                            return generate_action_for_by_id(context, &id, method, args);
+                            let target = quote! { hyperchad_actions::Target::literal(#id) };
+                            return generate_action_for_by_id(context, &target, method, args);
                         }
                         Expression::Variable(id) => {
-                            let id = format_ident!("{id}");
-                            let id = quote! { #id };
-                            return generate_action_for_by_id(context, &id, method, args);
+                            let target = variable_target(context, id);
+                            return generate_action_for_by_id(context, &target, method, args);
                         }
                         _ => {}
                     }
@@ -722,9 +793,8 @@ pub fn generate_expression_code(
                         }
                     }
                     Expression::Variable(selector) => {
-                        let sel = format_ident!("{selector}");
-                        let sel = quote! { #sel };
-                        return generate_action_for_selector(context, &sel, method, args);
+                        let target = variable_target(context, selector);
+                        return generate_action_for_selector(context, &target, method, args);
                     }
                     _ => {}
                 }
@@ -734,13 +804,12 @@ pub fn generate_expression_code(
                 match &**element_ref {
                     Expression::Literal(Literal::String(id)) => {
                         let id = syn::LitStr::new(id, proc_macro2::Span::call_site());
-                        let id = quote! { #id };
-                        return generate_action_for_by_id(context, &id, method, args);
+                        let target = quote! { hyperchad_actions::Target::literal(#id) };
+                        return generate_action_for_by_id(context, &target, method, args);
                     }
                     Expression::Variable(id) => {
-                        let id = format_ident!("{id}");
-                        let id = quote! { #id };
-                        return generate_action_for_by_id(context, &id, method, args);
+                        let target = variable_target(context, id);
+                        return generate_action_for_by_id(context, &target, method, args);
                     }
                     _ => {}
                 }
@@ -840,18 +909,7 @@ pub fn generate_expression_code(
                 })
             }
         }
-        Expression::Match {
-            expr: _expr,
-            arms: _arms,
-        } => {
-            // Implement basic match expression support for visibility patterns
-            // For now, this is a simplified implementation
-            Ok(quote! {
-                // Match expressions in expression context are complex
-                // For now, return a placeholder that won't cause compilation errors
-                hyperchad_actions::ActionType::NoOp
-            })
-        }
+        Expression::Match { expr, arms } => generate_match_code(context, expr, arms),
         Expression::Block(block) => {
             // Handle block expressions by generating the block code
             // and returning the result as a compound action
@@ -940,6 +998,17 @@ pub fn generate_expression_code(
                 hyperchad_actions::logic::Arithmetic::Grouping(#inner_code.into())
             })
         }
+    }
+}
+
+/// The target that `name` holds, as [`element_by_id_variable`] tells the two
+/// kinds of variables apart.
+fn variable_target(context: &Context, name: &str) -> TokenStream {
+    if context.is_variable_defined(name) {
+        quote! { hyperchad_actions::Target::reference(#name) }
+    } else {
+        let ident = format_ident!("{name}");
+        quote! { hyperchad_actions::Target::literal(#ident) }
     }
 }
 
@@ -1239,12 +1308,10 @@ fn generate_action_for_class(
 #[allow(clippy::too_many_lines)]
 fn generate_action_for_by_id(
     context: &mut Context,
-    id: &TokenStream,
+    target: &TokenStream,
     method: &str,
     args: &[Expression],
 ) -> Result<TokenStream, String> {
-    let target = quote! { hyperchad_actions::Target::literal(#id) };
-
     Ok(match method {
         "show" => {
             if !args.is_empty() {
@@ -1378,12 +1445,10 @@ fn generate_action_for_by_id(
 #[allow(clippy::too_many_lines)]
 fn generate_action_for_selector(
     context: &mut Context,
-    selector: &TokenStream,
+    target: &TokenStream,
     method: &str,
     args: &[Expression],
 ) -> Result<TokenStream, String> {
-    let target = quote! { hyperchad_actions::Target::literal(#selector) };
-
     Ok(match method {
         "show" => {
             if !args.is_empty() {
@@ -1770,9 +1835,9 @@ fn generate_function_call_code(
             if args.len() != 1 {
                 return Err("set_background() expects exactly 1 argument".to_string());
             }
-            let background = generate_expression_code(context, &args[0])?;
+            let background = generate_text_code(context, function, &args[0])?;
             Ok(quote! {
-                hyperchad_actions::ActionType::set_background_self(#background.to_string())
+                hyperchad_actions::ActionType::set_background_self(#background)
             })
         }
 
@@ -1960,10 +2025,10 @@ fn generate_function_call_code(
             if args.len() != 1 {
                 return Err("log() expects exactly 1 argument".to_string());
             }
-            let message = generate_expression_code(context, &args[0])?;
+            let message = generate_text_code(context, function, &args[0])?;
             Ok(quote! {
                 hyperchad_actions::ActionType::Log {
-                    message: #message.to_string(),
+                    message: #message,
                     level: hyperchad_actions::LogLevel::Info,
                 }
             })
@@ -1972,10 +2037,10 @@ fn generate_function_call_code(
             if args.len() != 1 {
                 return Err("navigate() expects exactly 1 argument".to_string());
             }
-            let url = generate_expression_code(context, &args[0])?;
+            let url = generate_text_code(context, function, &args[0])?;
             Ok(quote! {
                 hyperchad_actions::ActionType::Navigate {
-                    url: #url.to_string(),
+                    url: #url,
                 }
             })
         }
@@ -2013,10 +2078,10 @@ fn generate_function_call_code(
             if args.len() != 1 {
                 return Err("custom() expects exactly 1 argument".to_string());
             }
-            let action = generate_expression_code(context, &args[0])?;
+            let action = generate_text_code(context, function, &args[0])?;
             Ok(quote! {
                 hyperchad_actions::ActionType::Custom {
-                    action: #action.to_string(),
+                    action: #action,
                 }
             })
         }
@@ -2188,7 +2253,7 @@ fn generate_function_call_code(
                     "on_event() expects exactly 2 arguments (event_name, closure)".to_string(),
                 );
             }
-            let event_name = generate_expression_code(context, &args[0])?;
+            let event_name = generate_text_code(context, function, &args[0])?;
             let closure_expr = &args[1]; // Use the original expression, not the generated code
 
             // Check if the second argument is a closure
@@ -2198,7 +2263,7 @@ fn generate_function_call_code(
                 let transformed_body = transform_closure_for_event(context, params, body)?;
                 Ok(quote! {
                     hyperchad_actions::ActionType::Event {
-                        name: #event_name.to_string(),
+                        name: #event_name,
                         action: Box::new(#transformed_body),
                     }
                 })
@@ -2207,7 +2272,7 @@ fn generate_function_call_code(
                 let action = generate_expression_code(context, &args[1])?;
                 Ok(quote! {
                     hyperchad_actions::ActionType::Event {
-                        name: #event_name.to_string(),
+                        name: #event_name,
                         action: Box::new(#action),
                     }
                 })
@@ -3767,14 +3832,13 @@ mod tests {
     #[test_log::test]
     fn test_generate_action_for_by_id_and_selector_scroll_into_view() {
         let mut context = Context::default();
-        let id = quote::quote! { SOME_ID };
-        let by_id = generate_action_for_by_id(&mut context, &id, "scroll_into_view", &[])
+        let target = quote::quote! { hyperchad_actions::Target::literal(SOME_ID) };
+        let by_id = generate_action_for_by_id(&mut context, &target, "scroll_into_view", &[])
             .unwrap()
             .to_string();
         assert!(by_id.contains("ScrollIntoView") && by_id.contains("ById"));
-        let selector = quote::quote! { ".row" };
         let by_selector =
-            generate_action_for_selector(&mut context, &selector, "scroll_into_view", &[])
+            generate_action_for_selector(&mut context, &target, "scroll_into_view", &[])
                 .unwrap()
                 .to_string();
         assert!(by_selector.contains("ScrollIntoView") && by_selector.contains("Selector"));
@@ -4281,15 +4345,43 @@ mod tests {
     }
 
     #[test_log::test]
-    fn test_generate_expression_code_for_match_returns_noop() {
+    fn test_generate_expression_code_for_match() {
         let mut context = Context::default();
         let expr = Expression::Match {
             expr: Box::new(Expression::Variable("x".to_string())),
-            arms: vec![],
+            arms: vec![MatchArm {
+                pattern: Pattern::Wildcard,
+                body: Expression::Variable("y".to_string()),
+            }],
         };
         let result = generate_expression_code(&mut context, &expr).unwrap();
-        let result_str = result.to_string();
-        assert!(result_str.contains("ActionType :: NoOp"));
+        assert_eq!(result.to_string(), "match x { _ => { y } , }");
+    }
+
+    #[test_log::test]
+    fn test_elements_without_an_id_are_not_variables() {
+        let bind = |selector: &str| {
+            let selector = Box::new(Expression::Literal(Literal::string(selector)));
+            generate_let_code(
+                &mut Context::default(),
+                "x",
+                &Expression::ElementRef(selector),
+            )
+        };
+        assert!(bind("#a").is_ok());
+        assert!(bind(".a").unwrap_err().contains("by its ID"));
+        assert!(bind("a").unwrap_err().contains("by its ID"));
+    }
+
+    #[test_log::test]
+    fn test_elements_are_not_text() {
+        let element =
+            Expression::ElementByIdRef(Box::new(Expression::Literal(Literal::string("a"))));
+        for function in ["log", "navigate", "custom", "set_background_self"] {
+            let args = std::slice::from_ref(&element);
+            let error = generate_function_call_code(&mut Context::default(), function, args);
+            assert!(error.unwrap_err().contains("expects text"));
+        }
     }
 
     #[test_log::test]

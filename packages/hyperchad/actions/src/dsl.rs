@@ -321,31 +321,13 @@ pub enum Expression {
 }
 
 impl core::fmt::Display for Expression {
-    /// Formats the expression (only supports literals and variables currently)
-    ///
-    /// # Panics
-    ///
-    /// * If the expression type is not yet implemented for display
+    /// Writes the text of a literal, the name of a variable, and any other
+    /// expression as its `Debug` form.
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Literal(literal) => core::fmt::Display::fmt(literal, f),
             Self::Variable(variable) => core::fmt::Display::fmt(variable, f),
-            Self::ElementRef(..) => unimplemented!("element_ref"),
-            Self::ElementByIdRef(..) => unimplemented!("element_by_id_ref"),
-            Self::Call { .. } => unimplemented!("call"),
-            Self::MethodCall { .. } => unimplemented!("method_call"),
-            Self::Field { .. } => unimplemented!("field"),
-            Self::Binary { .. } => unimplemented!("binary"),
-            Self::Unary { .. } => unimplemented!("unary"),
-            Self::If { .. } => unimplemented!("if"),
-            Self::Match { .. } => unimplemented!("match"),
-            Self::Block(..) => unimplemented!("block"),
-            Self::Array(..) => unimplemented!("array"),
-            Self::Tuple(..) => unimplemented!("tuple"),
-            Self::Range { .. } => unimplemented!("range"),
-            Self::Closure { .. } => unimplemented!("closure"),
-            Self::RawRust(_) => unimplemented!("raw_rust"),
-            Self::Grouping(_) => unimplemented!("grouping"),
+            other => core::fmt::Debug::fmt(other, f),
         }
     }
 }
@@ -419,6 +401,18 @@ pub enum Literal {
     Bool(bool),
     /// Unit literal (equivalent to `()`)
     Unit,
+}
+
+impl From<&str> for Expression {
+    fn from(value: &str) -> Self {
+        Self::Literal(Literal::string(value))
+    }
+}
+
+impl From<String> for Expression {
+    fn from(value: String) -> Self {
+        Self::Literal(Literal::String(value))
+    }
 }
 
 impl Literal {

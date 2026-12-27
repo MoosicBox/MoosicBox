@@ -584,6 +584,53 @@ fn test_dsl_variable_scoping() {
 }
 
 #[test]
+fn test_dsl_variables_from_rust() {
+    struct Item {
+        id: String,
+    }
+    let item = Item {
+        id: "field".to_string(),
+    };
+    let owned = "owned".to_string();
+    let borrowed = "borrowed";
+
+    let action = actions_dsl! {
+        if get_visibility("x") == hidden() {
+            let id = owned;
+            element_by_id(id).show();
+            let id = borrowed;
+            element(id).show();
+            let id = item.id;
+            let other = id;
+            element_by_id(other).show();
+        }
+    };
+
+    let bound = |name: &str, value: Expression| ActionType::Let {
+        name: name.to_string(),
+        value,
+    };
+    let show = |target| ActionType::Style {
+        target,
+        action: StyleAction::SetVisibility(Visibility::Visible),
+    };
+    let expected = [
+        bound("id", owned.into()),
+        show(ElementTarget::ById(Target::reference("id"))),
+        bound("id", borrowed.into()),
+        show(ElementTarget::Selector(Target::reference("id"))),
+        bound("id", item.id.into()),
+        bound("other", Expression::Variable("id".to_string())),
+        show(ElementTarget::ById(Target::reference("other"))),
+    ];
+    let ActionType::Logic(action) = action.action else {
+        panic!("Expected Logic action, got {action:?}");
+    };
+    let actions: Vec<_> = action.actions.into_iter().map(|x| x.action).collect();
+    assert_eq!(actions, expected);
+}
+
+#[test]
 fn test_dsl_string_interpolation() {
     // Test that string literals work correctly
     let actions = actions_dsl! {
