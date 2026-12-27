@@ -222,6 +222,9 @@ fn device_row(device: &Device, has_rights: bool) -> Containers {
     if device.owner {
         labels.push("Owner");
     }
+    if device.expired {
+        labels.push("Sign-in expired");
+    }
 
     container! {
         div direction=row gap=10 align-items=center {
@@ -232,7 +235,7 @@ fn device_row(device: &Device, has_rights: bool) -> Containers {
             @if !labels.is_empty() {
                 div color=#aaa { (labels.join(", ")) }
             }
-            @if has_rights {
+            @if has_rights && !device.expired {
                 (rights_choice(device.rights, &url))
             }
             (crate::settings::settings_danger_button("Sign out…", &confirm_delete_url(&question, &url)))
@@ -271,6 +274,7 @@ mod tests {
                     last_used: 1_700_000_000,
                     current: true,
                     shared: false,
+                    expired: false,
                     rights: DeviceRights::Full,
                 },
                 Device {
@@ -281,6 +285,7 @@ mod tests {
                     last_used: 1_700_000_000,
                     current: false,
                     shared: false,
+                    expired: false,
                     rights: DeviceRights::Player,
                 },
                 Device {
@@ -291,6 +296,7 @@ mod tests {
                     last_used: 1_700_000_000,
                     current: false,
                     shared: true,
+                    expired: false,
                     rights: DeviceRights::Full,
                 },
             ],
@@ -337,6 +343,19 @@ mod tests {
         for text in ["Approve as", "Listen only", "hx-patch"] {
             assert!(!html.contains(text), "{text}: {html}");
         }
+    }
+
+    #[test_log::test]
+    fn an_expired_sign_in_shows_and_can_only_be_signed_out() {
+        let device = Device {
+            expired: true,
+            ..devices().devices[1].clone()
+        };
+        let html = render(&device_row(&device, true));
+
+        assert!(html.contains("Sign-in expired"), "{html}");
+        assert!(html.contains("Sign out"), "{html}");
+        assert!(!html.contains("hx-patch"), "{html}");
     }
 
     #[test_log::test]

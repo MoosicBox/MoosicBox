@@ -77,7 +77,8 @@ only as SHA-256 hashes. Each works once: `POST /auth/token` with
 refresh token. A used refresh token coming back means someone has a copy, so
 the server signs that device out and both copies stop working (reuse
 detection). Refresh tokens expire after 90 days without use, which ends the
-device's sign-in. The device stays in the list until it's signed out.
+device's sign-in. The server looks for that when it starts and every hour. The
+device stays in the list, marked as `expired`, until it's signed out.
 
 A device whose connection dropped before the answer to a refresh arrived
 would otherwise be signed out when it tries again. So for 2 minutes after a

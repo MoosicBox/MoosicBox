@@ -235,6 +235,7 @@ pub struct TokenErrorResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)] // each says something else about the device
 pub struct Device {
     /// The device's ID.
     pub id: String,
@@ -254,6 +255,10 @@ pub struct Device {
     /// everywhere. When it was last used isn't known.
     #[serde(default)]
     pub shared: bool,
+    /// Whether its sign-in expired, as it asked for no new tokens for too long.
+    /// It has to sign in again.
+    #[serde(default)]
+    pub expired: bool,
     /// What it may do.
     #[serde(default)]
     pub rights: DeviceRights,

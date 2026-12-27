@@ -1328,11 +1328,13 @@ impl DeviceAuth {
             .execute(&**db)
             .await?;
 
+        let expired = read(&self.inner.expired_devices).clone();
         let mut devices = rows
             .iter()
             .map(|row| {
                 let id: String = row.to_value("id")?;
                 Ok(Device {
+                    expired: expired.contains(&id),
                     current: current_device == Some(id.as_str()),
                     id,
                     name: row.to_value("name")?,
@@ -1362,6 +1364,7 @@ impl DeviceAuth {
                 created,
                 last_used: created,
                 shared: true,
+                expired: false,
                 rights: shared.rights,
             }
         }));
@@ -2455,6 +2458,7 @@ mod tests {
             assert!(auth.signed_in_devices().borrow().is_empty());
             // Nobody signed it out, so the server isn't up for a new owner
             assert!(auth.has_devices());
+            assert!(auth.devices(None).await.unwrap().devices[0].expired);
             let pairing = auth.start_pairing("Neighbor", None, LAN).unwrap();
             assert_eq!(
                 rejected(auth.poll(&pairing.device_code).await),
@@ -2499,6 +2503,8 @@ mod tests {
         );
         assert!(auth.verify_access_token(&tokens.access_token).is_some());
         assert!(auth.refresh(&tokens.refresh_token).await.is_ok());
+        let devices = auth.devices(None).await.unwrap().devices;
+        assert!(devices.iter().all(|device| !device.expired));
 
         // It doesn't count as an expired one anymore
         assert!(auth.revoke_device(id).await.unwrap());
