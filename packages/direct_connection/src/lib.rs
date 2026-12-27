@@ -17,6 +17,7 @@
 mod client;
 #[cfg(feature = "iroh")]
 pub mod iroh;
+pub mod pairing;
 mod server;
 
 pub use client::{DirectClient, DirectConnection, OpenError};
@@ -31,5 +32,5 @@ const PROTOCOL: &[u8] = b"moosicbox/1";
 /// The name of the server's HTTP service on a link.
 const HTTP_TARGET: &[u8] = b"http";
 
-/// The code a server refuses unknown devices with.
+/// The code a server refuses unknown devices with, and ends the links of removed ones with.
 const UNKNOWN_DEVICE: u64 = 1;

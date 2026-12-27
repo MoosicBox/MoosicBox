@@ -598,6 +598,17 @@ pub async fn run<T>(
         end_expired_sign_ins(device_auth.get_ref().clone(), cancellation_token.clone()),
     );
 
+    #[cfg(any(feature = "direct-connections", feature = "simulator"))]
+    let direct_devices = if direct::enabled() {
+        direct::Devices::load(config_database.clone(), &device_auth)
+            .await
+            .inspect_err(|e| log::error!("Can't take direct connections: {e}"))
+            .ok()
+            .map(actix_web::web::Data::new)
+    } else {
+        None
+    };
+
     ensure_bundled_app_profile(app_type, &config_database)
         .await
         .expect("Failed to ensure bundled app profile");
@@ -763,6 +774,9 @@ pub async fn run<T>(
 
     let allowed_origins = cors::AllowedOrigins::from_env();
 
+    #[cfg(any(feature = "direct-connections", feature = "simulator"))]
+    let direct_start = direct_devices.clone();
+
     let app = {
         move || {
             let app = App::new().wrap(cors::middleware(allowed_origins.clone()));
@@ -800,6 +814,13 @@ pub async fn run<T>(
 
             #[cfg(all(feature = "youtube", feature = "youtube-api"))]
             let app = app.app_data(youtube_api.clone());
+
+            #[cfg(any(feature = "direct-connections", feature = "simulator"))]
+            let app = app.configure(|config| {
+                if let Some(devices) = &direct_devices {
+                    config.app_data(devices.clone());
+                }
+            });
 
             app.configure(|config| {
                 routes(
@@ -962,17 +983,21 @@ pub async fn run<T>(
 
     // Nothing after this ends the start early, which would leave them open
     #[cfg(any(feature = "direct-connections", feature = "simulator"))]
-    let direct_closed = direct::start(
-        direct_app,
-        addr,
-        service_port,
-        actix_workers,
-        cancellation_token.clone(),
-    )
-    .await
-    .inspect_err(|e| log::error!("Can't take direct connections: {e}"))
-    .ok()
-    .flatten();
+    let direct_closed = if let Some(devices) = direct_start {
+        direct::start(
+            devices.into_inner(),
+            direct_app,
+            addr,
+            service_port,
+            actix_workers,
+            cancellation_token.clone(),
+        )
+        .await
+        .inspect_err(|e| log::error!("Can't take direct connections: {e}"))
+        .ok()
+    } else {
+        None
+    };
 
     let resp = on_startup(http_server_handle);
 
@@ -1236,6 +1261,9 @@ fn routes(
     config.service(moosicbox_auth::api::bind_services(actix_web::web::scope(
         "/auth",
     )));
+
+    #[cfg(any(feature = "direct-connections", feature = "simulator"))]
+    config.service(direct::device_key_resource());
 
     #[cfg(feature = "backup-api")]
     config.service(moosicbox_backup::api::bind_services(actix_web::web::scope(

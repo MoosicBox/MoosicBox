@@ -1,15 +1,18 @@
 //! Direct connections from the app, beside the tunnel.
 //!
-//! An experiment that is off unless `DIRECT_CONNECTIONS` turns it on. In a simulation they run on
-//! the simulated network. See `spec/p2p/app-to-server.md`.
+//! An experiment that is off unless `DIRECT_CONNECTIONS` turns it on. Devices that are signed in
+//! exchange keys with the server, and can connect until they're signed out. In a simulation the
+//! connections run on the simulated network. See `spec/p2p/app-to-server.md`.
 
 // Like actix's services, which stay on the thread that made them
 #![allow(clippy::future_not_send)]
 
+mod devices;
+
 use std::{
-    collections::BTreeSet,
     io,
     net::{IpAddr, SocketAddr},
+    sync::Arc,
 };
 
 use actix_web::{
@@ -19,28 +22,22 @@ use actix_web::{
     http::header::{self, HeaderValue},
     middleware::{Next, from_fn},
 };
-use moosicbox_direct_connection::{DirectServer, PeerId, SecretKey};
+use moosicbox_direct_connection::DirectServer;
+#[cfg(feature = "simulator")]
+use moosicbox_direct_connection::SecretKey;
 use switchy_async::{task::JoinHandle, util::CancellationToken};
 use thiserror::Error;
+
+pub use devices::{Devices, device_key_resource};
 
 use crate::http_server::ServerHandle;
 
 /// Turns direct connections on.
 const ENABLED: &str = "DIRECT_CONNECTIONS";
-/// The server's secret key, as 64 hex digits. Devices know the server by its public key.
-const KEY: &str = "DIRECT_CONNECTIONS_KEY";
-/// The public keys of the devices that may connect, separated by commas.
-const DEVICES: &str = "DIRECT_CONNECTIONS_DEVICES";
 
 /// Why direct connections can't be used.
 #[derive(Debug, Error)]
 pub enum DirectError {
-    /// The server has no usable key.
-    #[error("{KEY} must be 64 hex digits")]
-    Key,
-    /// A device's key can't be read.
-    #[error("{DEVICES} has '{0}', which isn't a device's public key")]
-    Device(String),
     /// The server's address isn't an IP address.
     #[error("direct connections need an IP address to listen on, not '{0}'")]
     Address(String),
@@ -49,63 +46,34 @@ pub enum DirectError {
     Io(#[from] io::Error),
 }
 
-/// Who connects to whom.
-#[derive(Debug)]
-struct Settings {
-    key: SecretKey,
-    devices: BTreeSet<PeerId>,
+/// Whether direct connections are turned on.
+pub fn enabled() -> bool {
+    switchy_env::var(ENABLED).is_ok_and(|value| is_on(&value))
 }
 
-impl Settings {
-    /// The settings in the environment `var` reads, or `None` if direct connections are off.
-    fn read(var: impl Fn(&str) -> Option<String>) -> Result<Option<Self>, DirectError> {
-        let enabled = var(ENABLED).is_some_and(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "true" | "1" | "yes" | "on"
-            )
-        });
-        if !enabled {
-            return Ok(None);
-        }
-
-        let mut key = [0; 32];
-        hex::decode_to_slice(var(KEY).unwrap_or_default().trim(), &mut key)
-            .map_err(|_| DirectError::Key)?;
-        let devices = var(DEVICES)
-            .unwrap_or_default()
-            .split(',')
-            .map(str::trim)
-            .filter(|device| !device.is_empty())
-            .map(|device| {
-                device
-                    .parse()
-                    .map_err(|_| DirectError::Device(device.to_string()))
-            })
-            .collect::<Result<_, _>>()?;
-
-        Ok(Some(Self {
-            key: SecretKey::from_bytes(&key),
-            devices,
-        }))
-    }
+fn is_on(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "true" | "1" | "yes" | "on"
+    )
 }
 
-/// Lets the devices in the settings reach `app`, served by `workers` threads (or one per CPU),
-/// directly until `stop` is cancelled, if direct connections are turned on. They arrive on the UDP port with the number of the server's own.
-/// The returned task ends once they are closed.
+/// Lets `devices` reach `app`, served by `workers` threads (or one per CPU), directly until `stop`
+/// is cancelled. They arrive on the UDP port with the number of the server's own. The returned task
+/// ends once they are closed.
 ///
 /// # Errors
 ///
-/// * If the settings can't be read
+/// * If the server's address isn't an IP address
 /// * If the network can't be used
 pub async fn start<T, B>(
+    devices: Arc<Devices>,
     app: impl Fn() -> App<T> + Clone + Send + 'static,
     addr: &str,
     port: u16,
     workers: Option<usize>,
     stop: CancellationToken,
-) -> Result<Option<JoinHandle<()>>, DirectError>
+) -> Result<JoinHandle<()>, DirectError>
 where
     T: ServiceFactory<
             ServiceRequest,
@@ -116,30 +84,31 @@ where
         > + 'static,
     B: MessageBody + 'static,
 {
-    let Some(Settings { key, devices }) = Settings::read(|name| switchy_env::var(name).ok())?
-    else {
-        return Ok(None);
-    };
     let ip = addr
         .parse::<IpAddr>()
         .map_err(|_| DirectError::Address(addr.to_string()))?;
 
+    let key = devices.key().clone();
     let listen = SocketAddr::new(ip, port);
     #[cfg(feature = "simulator")]
     let network = simulated_network(key.clone(), listen)?;
     #[cfg(not(feature = "simulator"))]
     let network = moosicbox_direct_connection::iroh::network(key.clone(), Some(listen)).await?;
     let (http, service) = start_http(app, workers).await?;
-    let server = DirectServer::start(key, network, devices, service);
+    let server = DirectServer::start(key, network, devices.admitted(), service);
+    devices.listening_on(port);
     log::info!("Devices can connect directly to {:?}", server.addr());
 
     let closed =
         switchy_async::runtime::Handle::current().spawn_with_name("server: direct", async move {
-            stop.cancelled().await;
+            switchy_async::select! {
+                () = stop.cancelled() => {}
+                () = devices.follow_sign_outs() => {}
+            }
             server.close().await;
             http.stop(false).await;
         });
-    Ok(Some(closed))
+    Ok(closed)
 }
 
 /// The simulated network, where devices find the server by its name, at the usual port.
@@ -218,49 +187,15 @@ async fn mark_forwarded(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use super::*;
 
-    fn read(vars: &[(&str, &str)]) -> Result<Option<Settings>, DirectError> {
-        let vars = vars.iter().copied().collect::<BTreeMap<_, _>>();
-        Settings::read(|name| vars.get(name).map(ToString::to_string))
-    }
-
     #[test]
-    fn direct_connections_are_off_until_turned_on() {
-        let key = "07".repeat(32);
-
-        assert!(read(&[]).unwrap().is_none());
-        assert!(read(&[(KEY, &key)]).unwrap().is_none());
-        assert!(read(&[(ENABLED, "false"), (KEY, &key)]).unwrap().is_none());
-        assert!(read(&[(ENABLED, "true"), (KEY, &key)]).unwrap().is_some());
-    }
-
-    #[test]
-    fn nobody_may_connect_unless_named() {
-        let key = "07".repeat(32);
-        let device = SecretKey::from_bytes(&[1; 32]).public();
-        let on = [(ENABLED, "1"), (KEY, key.as_str())];
-
-        let settings = read(&on).unwrap().unwrap();
-        assert!(settings.devices.is_empty());
-
-        let devices = format!(" {device}, ");
-        let settings = read(&[on[0], on[1], (DEVICES, &devices)]).unwrap().unwrap();
-        assert_eq!(settings.devices, BTreeSet::from([device]));
-    }
-
-    #[test]
-    fn settings_that_cannot_be_read_are_errors() {
-        let key = "07".repeat(32);
-
-        for vars in [
-            vec![(ENABLED, "1")],
-            vec![(ENABLED, "1"), (KEY, "07")],
-            vec![(ENABLED, "1"), (KEY, &key), (DEVICES, "phone")],
-        ] {
-            assert!(read(&vars).is_err(), "{vars:?}");
+    fn only_a_yes_turns_direct_connections_on() {
+        for value in ["true", "1", " Yes ", "ON"] {
+            assert!(is_on(value), "{value}");
+        }
+        for value in ["", "false", "0", "no", "off", "maybe"] {
+            assert!(!is_on(value), "{value}");
         }
     }
 
@@ -305,5 +240,152 @@ mod tests {
 
         local.stop(true).await;
         direct.stop(true).await;
+    }
+}
+
+/// On this machine's real network, over links that carry a request and stay open.
+#[cfg(all(test, feature = "sqlite-sqlx", not(feature = "simulator")))]
+pub mod network_tests {
+    use std::{net::UdpSocket, time::Duration};
+
+    use actix_web::web;
+    use moosicbox_auth::DeviceAuth;
+    use moosicbox_auth_models::TokenRequest;
+    use moosicbox_direct_connection::{
+        DirectClient, DirectConnection, OpenError, PeerAddr, SecretKey, iroh,
+    };
+    use switchy_database::{config::ConfigDatabase, query::FilterableQuery as _};
+    use tokio::{
+        io::{AsyncReadExt as _, AsyncWriteExt as _},
+        net::TcpStream,
+        time::timeout,
+    };
+
+    use super::*;
+
+    /// An app that devices reach directly.
+    pub struct Server {
+        devices: Arc<Devices>,
+        addr: PeerAddr,
+        stop: CancellationToken,
+        closed: JoinHandle<()>,
+    }
+
+    impl Server {
+        pub async fn start<T, B>(
+            db: ConfigDatabase,
+            auth: &DeviceAuth,
+            app: impl Fn() -> App<T> + Clone + Send + 'static,
+        ) -> Self
+        where
+            T: ServiceFactory<
+                    ServiceRequest,
+                    Config = (),
+                    Response = ServiceResponse<B>,
+                    Error = Error,
+                    InitError = (),
+                > + 'static,
+            B: MessageBody + 'static,
+        {
+            let devices = Arc::new(Devices::load(db, auth).await.unwrap());
+            let addr = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr();
+            let addr = addr.unwrap();
+            let stop = CancellationToken::new();
+            let closed = start(
+                devices.clone(),
+                app,
+                "127.0.0.1",
+                addr.port(),
+                Some(1),
+                stop.clone(),
+            )
+            .await
+            .unwrap();
+            let addr = iroh::server_at(devices.key().public(), addr);
+            Self {
+                devices,
+                addr,
+                stop,
+                closed,
+            }
+        }
+
+        /// Connects the signed-in device `id`, with a new key.
+        pub async fn connect(&self, id: &str) -> (DirectClient, DirectConnection) {
+            let key = SecretKey::generate();
+            self.devices.register(id, key.public()).await.unwrap();
+            let here = SocketAddr::from(([127, 0, 0, 1], 0));
+            let network = iroh::network(key.clone(), Some(here)).await.unwrap();
+            let device = DirectClient::new(key, network);
+            let connection = device.open(self.addr.clone()).await.unwrap();
+            (device, connection)
+        }
+
+        pub async fn stop(self) {
+            self.stop.cancel();
+            self.closed.await.unwrap();
+        }
+    }
+
+    async fn get(stream: &mut TcpStream) {
+        let request = b"GET / HTTP/1.1\r\nhost: moosicbox\r\n\r\n";
+        stream.write_all(request).await.unwrap();
+        let mut answer = [0; 15];
+        stream.read_exact(&mut answer).await.unwrap();
+        assert_eq!(&answer, b"HTTP/1.1 200 OK");
+    }
+
+    #[test_log::test(actix_web::test)]
+    async fn every_way_of_signing_a_device_out_ends_its_connections() {
+        let db = devices::tests::db().await;
+        let auth = DeviceAuth::init(db.clone(), None, false).await.unwrap();
+        let app = || App::new().route("/", web::get().to(|| async { "" }));
+        let server = Server::start(db.clone(), &auth, app).await;
+        // One with full rights has to stay
+        devices::tests::sign_in(&auth).await;
+
+        for way in ["removed", "refresh token copied", "expired"] {
+            let tokens = devices::tests::sign_in(&auth).await;
+            let id = tokens.device_id.as_str();
+            let (device, connection) = server.connect(id).await;
+            let url = connection.url();
+            let mut stream = TcpStream::connect(url.strip_prefix("http://").unwrap())
+                .await
+                .unwrap();
+            get(&mut stream).await;
+
+            match way {
+                "removed" => assert!(auth.revoke_device(id).await.unwrap()),
+                "expired" => {
+                    db.update("auth_devices")
+                        .value("last_used", 0)
+                        .where_eq("id", id)
+                        .execute(&*db)
+                        .await
+                        .unwrap();
+                    auth.end_expired_sign_ins().await.unwrap();
+                }
+                _ => {
+                    // The device goes on with the next tokens, and then the first are used again
+                    let refresh =
+                        async |token: &str| auth.token(&TokenRequest::refresh_token(token)).await;
+                    let next = refresh(&tokens.refresh_token).await.unwrap();
+                    refresh(&next.refresh_token).await.unwrap();
+                    assert!(refresh(&tokens.refresh_token).await.is_err());
+                }
+            }
+
+            // Sooner than the HTTP server closes idle connections, which is after 5 seconds
+            let mut rest = Vec::new();
+            let ended = timeout(Duration::from_secs(3), stream.read_to_end(&mut rest)).await;
+            assert!(ended.is_ok(), "{way}: the connection should end");
+            let refused = device.open(server.addr.clone()).await;
+            assert!(
+                matches!(refused, Err(OpenError::UnknownDevice)),
+                "{way}: {refused:?}"
+            );
+        }
+
+        server.stop().await;
     }
 }

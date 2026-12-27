@@ -12125,8 +12125,10 @@ name = "moosicbox_direct_connection"
 version = "0.6.0"
 dependencies = [
  "async-trait",
+ "hex",
  "log 0.4.34",
  "pretty_assertions",
+ "serde",
  "switchy_async",
  "switchy_connect",
  "switchy_network",
@@ -13226,6 +13228,7 @@ dependencies = [
  "log 0.4.34",
  "moosicbox_app_state",
  "moosicbox_assert",
+ "moosicbox_auth_models",
  "moosicbox_config",
  "moosicbox_direct_connection",
  "moosicbox_schema",

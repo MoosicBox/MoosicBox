@@ -11,7 +11,14 @@ use std::{
 };
 
 use moosicbox_app_state::AppState;
-use moosicbox_direct_connection::{DirectClient, OpenError, PeerAddr, SecretKey};
+use moosicbox_auth_models::{
+    DEVICE_AUTHORIZATION_PATH, DeviceAuthorizationRequest, DeviceAuthorizationResponse, TOKEN_PATH,
+    TokenRequest, TokenResponse,
+};
+use moosicbox_direct_connection::{
+    DirectClient, OpenError, PeerAddr, SecretKey,
+    pairing::{DEVICE_KEY_PATH, DeviceKey, ServerKey},
+};
 use moosicbox_server_simulator::{
     client::{fault_injector::bounce_server, health_checker::health_check},
     handle_actions,
@@ -28,7 +35,6 @@ use switchy_p2p::{
 
 const RUNS: usize = 4;
 
-const SERVER_KEY: [u8; 32] = [1; 32];
 const APP_KEY: [u8; 32] = [2; 32];
 const STRANGER_KEY: [u8; 32] = [3; 32];
 
@@ -40,8 +46,48 @@ fn device(key: [u8; 32]) -> DirectClient {
     DirectClient::new(key, P2pBackend::new(endpoint))
 }
 
-fn server() -> PeerAddr {
-    PeerAddr::new(SecretKey::from_bytes(&SERVER_KEY).public()).with_hint(node_hint(HOST))
+/// Signs the app in to the server, exchanges keys with it, and returns where to connect to it.
+async fn pair(key: [u8; 32]) -> PeerAddr {
+    let http = switchy_http::Client::new();
+    let url = format!("http://{HOST}:{PORT}");
+
+    let request = DeviceAuthorizationRequest {
+        name: "Phone".to_string(),
+        setup_code: None,
+    };
+    let pairing: DeviceAuthorizationResponse = http
+        .post(&format!("{url}{DEVICE_AUTHORIZATION_PATH}"))
+        .json(&request)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let tokens: TokenResponse = http
+        .post(&format!("{url}{TOKEN_PATH}"))
+        .json(&TokenRequest::device_code(pairing.device_code))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let server: ServerKey = http
+        .put(&format!("{url}{DEVICE_KEY_PATH}"))
+        .header("authorization", &format!("Bearer {}", tokens.access_token))
+        .json(&DeviceKey::new(
+            &SecretKey::from_bytes(&key),
+            &tokens.device_id,
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    PeerAddr::new(server.public_key).with_hint(node_hint(HOST))
 }
 
 /// Has the app ask the server for its health, until it answers.
@@ -82,30 +128,33 @@ impl SimBootstrap for Direct {
             let client = device(APP_KEY);
 
             // Off until it's turned on
-            let refused = client.open(server()).await;
+            let nobody = SecretKey::from_bytes(&STRANGER_KEY).public();
+            let server = PeerAddr::new(nobody).with_hint(node_hint(HOST));
+            let refused = client.open(server).await;
             assert!(
                 matches!(refused, Err(OpenError::Unreachable(_))),
                 "{refused:?}"
             );
-            let app_id = SecretKey::from_bytes(&APP_KEY).public();
             set_var("DIRECT_CONNECTIONS", "true");
-            set_var("DIRECT_CONNECTIONS_KEY", &"01".repeat(32));
-            set_var("DIRECT_CONNECTIONS_DEVICES", &app_id.to_string());
             restart_server().await;
 
-            let connection = client.open(server()).await.unwrap();
+            let server = pair(APP_KEY).await;
+            let connection = client.open(server.clone()).await.unwrap();
             let app = AppState::new();
             *app.api_url.write().await = Some(connection.url());
             assert_healthy(&app).await;
 
-            let refused = device(STRANGER_KEY).open(server()).await;
+            let refused = device(STRANGER_KEY).open(server).await;
             assert!(
                 matches!(refused, Err(OpenError::UnknownDevice)),
                 "{refused:?}"
             );
 
-            // The address stays the server's when the server restarts
+            // The simulated server forgets everything when it restarts, so that the two are
+            // strangers and have to pair again
             restart_server().await;
+            let connection = client.open(pair(APP_KEY).await).await.unwrap();
+            *app.api_url.write().await = Some(connection.url());
             assert_healthy(&app).await;
 
             completed.fetch_add(1, Ordering::SeqCst);

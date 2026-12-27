@@ -1,14 +1,15 @@
 //! App and server on the simulated network, with an echo service in place of the server's HTTP
 //! service.
 
-use std::{net::SocketAddr, time::Duration};
+use std::{collections::BTreeSet, net::SocketAddr, time::Duration};
 
 use moosicbox_direct_connection::{
-    DirectClient, DirectConnection, DirectServer, OpenError, PeerAddr, SecretKey,
+    DirectClient, DirectConnection, DirectServer, OpenError, PeerAddr, PeerId, SecretKey,
 };
 use pretty_assertions::assert_eq;
 use switchy_async::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
+    sync::watch,
     time::{sleep, timeout},
 };
 use switchy_connect::{
@@ -51,19 +52,27 @@ async fn echo_service() -> SocketAddr {
 
 /// A server that knows only `device`, and where to reach it.
 async fn server(device: &SecretKey) -> (DirectServer, PeerAddr) {
+    server_for(watch::channel([device.public()].into()).1).await
+}
+
+/// A server that knows `devices`, and where to reach it.
+async fn server_for(devices: watch::Receiver<BTreeSet<PeerId>>) -> (DirectServer, PeerAddr) {
     let key = SecretKey::generate();
     let addr = PeerAddr::new(key.public())
         .with_hint(node_hint("server"))
         .with_relay(relay_url(RELAY));
     let network = network("server", &key).await;
-    let devices = [device.public()].into();
     let server = DirectServer::start(key, network, devices, echo_service().await);
     (server, addr)
 }
 
 /// The device known by `key`, on the machine `app`.
 async fn app(key: SecretKey) -> DirectClient {
-    let network = network("app", &key).await;
+    app_on("app", key).await
+}
+
+async fn app_on(machine: &str, key: SecretKey) -> DirectClient {
+    let network = network(machine, &key).await;
     DirectClient::new(key, network)
 }
 
@@ -136,6 +145,48 @@ fn a_server_refuses_devices_it_does_not_know() {
             matches!(refused, Err(OpenError::UnknownDevice)),
             "{refused:?}"
         );
+    });
+}
+
+#[test]
+fn a_removed_device_loses_its_connections_and_the_others_keep_theirs() {
+    simulate(1, || async {
+        let _relay = SimRelay::spawn(RELAY, None).unwrap();
+        let (phone, laptop) = (SecretKey::generate(), SecretKey::generate());
+        let (devices, known) = watch::channel(BTreeSet::from([laptop.public()]));
+        let (_server, addr) = server_for(known).await;
+        let phone_id = phone.public();
+        let phone = app_on("phone", phone).await;
+        let laptop = app_on("laptop", laptop).await;
+
+        // Known from the moment it's added
+        let refused = phone.open(addr.clone()).await;
+        assert!(
+            matches!(refused, Err(OpenError::UnknownDevice)),
+            "{refused:?}"
+        );
+        devices.send_modify(|devices| {
+            devices.insert(phone_id);
+        });
+        let on_phone = phone.open(addr.clone()).await.unwrap();
+        let on_laptop = laptop.open(addr.clone()).await.unwrap();
+        let mut phone_stream = connect(&on_phone).await;
+        let mut laptop_stream = connect(&on_laptop).await;
+        assert_echoes(&mut phone_stream, "phone").await;
+        assert_echoes(&mut laptop_stream, "laptop").await;
+
+        devices.send_modify(|devices| {
+            devices.remove(&phone_id);
+        });
+        // The answer to the request that removed it still arrives
+        assert_echoes(&mut phone_stream, "signed out").await;
+        assert_ends(&mut phone_stream).await;
+        let refused = phone.open(addr).await;
+        assert!(
+            matches!(refused, Err(OpenError::UnknownDevice)),
+            "{refused:?}"
+        );
+        assert_echoes(&mut laptop_stream, "still here").await;
     });
 }
 

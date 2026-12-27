@@ -124,6 +124,9 @@ const LISTEN_ONLY: &[&str] = &[
     "/ws",
 ];
 
+/// Where a device sends its key, with the rights that it has over any other connection.
+const DEVICE_KEY_PATH: &str = "/direct-connection/device-key";
+
 /// What takes player rights: playback, the queue and playlists.
 const PLAYER: &[(Method, &str)] = &[
     // The addresses that `UPnP` speakers play from
@@ -159,7 +162,10 @@ const PLAYER: &[(Method, &str)] = &[
 
 /// The rights that a request with `method` needs for `route`, given by its pattern.
 pub fn required(method: &Method, route: &str) -> DeviceRights {
-    if matches!(*method, Method::GET | Method::HEAD) && LISTEN_ONLY.contains(&route) {
+    if matches!(*method, Method::GET | Method::HEAD) && LISTEN_ONLY.contains(&route)
+        // How a device sends its key, and no other's, to connect directly
+        || *method == Method::PUT && route == DEVICE_KEY_PATH
+    {
         DeviceRights::ListenOnly
     } else if PLAYER.iter().any(|(m, r)| m == method && *r == route) {
         DeviceRights::Player
@@ -207,7 +213,7 @@ mod tests {
     type Level = Option<DeviceRights>;
 
     /// Every route of a server with all features, and who may use it: `public`, `listen`,
-    /// `player` or `full`. With a `?`, only builds with encoders have it.
+    /// `player` or `full`. With a `?`, not every build has it.
     const TABLE: &str = r"
         GET    /audio-output/audio-outputs                     listen
         GET    /audio-pipeline/sessions                        listen
@@ -239,6 +245,7 @@ mod tests {
         DELETE /config/profiles                                full
         GET    /config/profiles                                listen
         POST   /config/profiles                                full
+        PUT    /direct-connection/device-key                   listen?
         POST   /downloader/cancel-download                     full
         POST   /downloader/delete-download                     full
         POST   /downloader/download                            full
@@ -700,6 +707,96 @@ mod tests {
         }
     }
 
+    /// The status of the answer to a request without a body.
+    #[cfg(feature = "direct-connections")]
+    async fn status_over(
+        connection: &mut tokio::net::TcpStream,
+        method: &str,
+        path: &str,
+        token: &str,
+    ) -> StatusCode {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let request = format!(
+            "{method} {path} HTTP/1.1\r\nhost: moosicbox\r\nauthorization: Bearer {token}\r\n\
+             content-length: 0\r\n\r\n"
+        );
+        connection.write_all(request.as_bytes()).await.unwrap();
+        let mut head = vec![];
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(connection.read_u8().await.unwrap());
+        }
+        let head = String::from_utf8(head).unwrap().to_ascii_lowercase();
+        let length = head
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length: "))
+            .map_or(0, |length| length.parse().unwrap());
+        // The answer to a `HEAD` request has none
+        if method != "HEAD" {
+            connection.read_exact(&mut vec![0; length]).await.unwrap();
+        }
+        head.split(' ').nth(1).unwrap().parse().unwrap()
+    }
+
+    #[cfg(feature = "direct-connections")]
+    #[test_log::test(actix_web::test)]
+    async fn a_direct_connection_gives_no_other_rights_than_the_network() {
+        let db = config_db().await;
+        let (auth, devices) = sign_in(db.clone()).await;
+        let app = {
+            let auth = auth.clone();
+            move || {
+                App::new()
+                    .configure(all_routes)
+                    // In place of the routes, which would do something
+                    .wrap_fn(|request, _| async {
+                        Ok(request.into_response(HttpResponse::Ok().finish()))
+                    })
+                    .wrap(middleware(auth.clone()))
+            }
+        };
+        let network = HttpServer::new(app.clone())
+            .workers(1)
+            .bind("127.0.0.1:0")
+            .unwrap();
+        let network_address = network.addrs()[0].to_string();
+        actix_web::rt::spawn(network.run());
+        let server = crate::direct::network_tests::Server::start(db, &auth, app).await;
+
+        let registered = registered().await;
+        for (rights, id, token) in &devices {
+            let (_device, connection) = server.connect(id).await;
+            let url = connection.url();
+            let direct_address = url.strip_prefix("http://").unwrap();
+            let mut ways = vec![];
+            for address in [network_address.as_str(), direct_address] {
+                let way = tokio::net::TcpStream::connect(address).await.unwrap();
+                way.set_nodelay(true).unwrap();
+                ways.push((address, way));
+            }
+            for ((method, route), (level, _)) in table() {
+                if !registered.contains(&(method.to_string(), route.to_string())) {
+                    continue;
+                }
+                let path = example(route);
+                let expected = if level.is_none_or(|level| *rights >= level) {
+                    StatusCode::OK
+                } else {
+                    StatusCode::FORBIDDEN
+                };
+                for (address, way) in &mut ways {
+                    assert_eq!(
+                        status_over(way, method, &path, token).await,
+                        expected,
+                        "{method} {route} with {rights:?} at {address}, directly at \
+                         {direct_address}"
+                    );
+                }
+            }
+        }
+        server.stop().await;
+    }
+
     /// The types of the messages up to the answer to a `GET_CONNECTION_ID`, and why the
     /// server hung up if it did.
     async fn told(
@@ -736,10 +833,10 @@ mod tests {
         let db = config_db().await;
         let (auth, devices) = sign_in(db.clone()).await;
         moosicbox_profiles::PROFILES.add("test".to_string());
-        let (ws_server, handle) = crate::ws::server::WsServer::new(db);
+        let (ws_server, handle) = crate::ws::server::WsServer::new(db.clone());
         actix_web::rt::spawn(ws_server.run());
         crate::WS_SERVER_HANDLE.write().await.replace(handle);
-        let server = HttpServer::new({
+        let app = {
             let auth = auth.clone();
             move || {
                 App::new()
@@ -747,10 +844,11 @@ mod tests {
                     .service(crate::api::websocket)
                     .wrap(middleware(auth.clone()))
             }
-        })
-        .workers(1)
-        .bind("127.0.0.1:0")
-        .unwrap();
+        };
+        let server = HttpServer::new(app.clone())
+            .workers(1)
+            .bind("127.0.0.1:0")
+            .unwrap();
         let address = server.addrs()[0];
         actix_web::rt::spawn(server.run());
         let connect = async |token: &str| {
@@ -823,5 +921,34 @@ mod tests {
         let (_, _, _, mut client) = clients.remove(0);
         client.send(ask.clone()).await.unwrap();
         assert_eq!(told(&mut client).await.1, None);
+
+        // All of this holds over a direct connection too
+        #[cfg(feature = "direct-connections")]
+        {
+            let server = crate::direct::network_tests::Server::start(db, &auth, app).await;
+            let tokens = auth.sign_in("Display").await.unwrap();
+            let id = tokens.device_id.as_str();
+            let set = async |rights| auth.set_device_rights(id, rights).await.unwrap();
+            assert!(set(DeviceRights::ListenOnly).await);
+            let (_device, connection) = server.connect(id).await;
+            let url = format!(
+                "{}/ws?moosicboxProfile=test&authorization={}",
+                connection.url().replacen("http", "ws", 1),
+                tokens.access_token
+            );
+
+            let (mut client, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+            client.send(seek.clone()).await.unwrap();
+            client.send(ask.clone()).await.unwrap();
+            let (messages, end) = told(&mut client).await;
+            assert_eq!(end, None);
+            assert!(
+                messages.iter().any(|x| x["type"] == "REFUSED"),
+                "{messages:?}"
+            );
+            assert!(set(DeviceRights::Player).await);
+            assert_eq!(told(&mut client).await.1, Some(CloseCode::Policy));
+            server.stop().await;
+        }
     }
 }

@@ -13,11 +13,12 @@ use std::{
 
 use futures_util::{SinkExt as _, StreamExt as _};
 use moosicbox_auth_models::{
-    DEVICE_AUTHORIZATION_PATH, DEVICES_PATH, DeviceAuthorizationResponse, RIGHTS_PATH, TOKEN_PATH,
-    TokenRequest, TokenResponse,
+    DEVICE_AUTHORIZATION_PATH, DEVICES_PATH, DeviceAuthorizationResponse, DeviceRights,
+    RIGHTS_PATH, TOKEN_PATH, TokenRequest, TokenResponse,
 };
 use moosicbox_direct_connection::{
     DirectClient, DirectConnection, OpenError, PeerAddr, SecretKey, iroh,
+    pairing::{DEVICE_KEY_PATH, DeviceKey, ServerKey},
 };
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
@@ -25,14 +26,12 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-const SERVER_KEY: [u8; 32] = [1; 32];
-
 /// The server's process, which ends with the test.
 struct Server(Child);
 
 impl Server {
-    /// A server with its files in `home` that knows `device`, if any.
-    fn start(home: &Path, port: u16, device: Option<&SecretKey>) -> Self {
+    /// A server with its files in `home` that takes `direct` connections or not.
+    fn start(home: &Path, port: u16, direct: bool) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_moosicbox-server"));
         command
             .env("HOME", home)
@@ -47,11 +46,8 @@ impl Server {
             .env_remove("DIRECT_CONNECTIONS")
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        if let Some(device) = device {
-            command
-                .env("DIRECT_CONNECTIONS", "true")
-                .env("DIRECT_CONNECTIONS_KEY", "01".repeat(32))
-                .env("DIRECT_CONNECTIONS_DEVICES", device.public().to_string());
+        if direct {
+            command.env("DIRECT_CONNECTIONS", "true");
         }
         Self(command.spawn().unwrap())
     }
@@ -86,14 +82,15 @@ async fn device(key: &SecretKey) -> DirectClient {
     DirectClient::new(key.clone(), network)
 }
 
-fn server_addr(port: u16) -> PeerAddr {
-    let key = SecretKey::from_bytes(&SERVER_KEY).public();
-    iroh::server_at(key, SocketAddr::from(([127, 0, 0, 1], port)))
+/// The app's sign-in to a server.
+struct SignIn {
+    device_id: String,
+    access_token: String,
 }
 
-/// Signs a device in to the server at `addr`, and returns its access token. It's the first one, with
-/// full rights, or else a listen-only one that the one with the token `approver` lets in.
-async fn sign_in(addr: &str, approver: Option<&str>) -> String {
+/// Signs a device in to the server at `addr`, as its first one or approved by another one with the
+/// given rights.
+async fn sign_in(addr: &str, approver: Option<(&SignIn, DeviceRights)>) -> SignIn {
     let pairing = ask_json(
         addr,
         "POST",
@@ -102,16 +99,31 @@ async fn sign_in(addr: &str, approver: Option<&str>) -> String {
         r#"{"name":"Phone"}"#,
     );
     let pairing: DeviceAuthorizationResponse = serde_json::from_str(&pairing.await).unwrap();
-    if approver.is_some() {
-        let code = pairing.user_code;
-        let path = format!("{DEVICES_PATH}/pending/{code}/approve?rights=LISTEN_ONLY");
-        ask_json(addr, "POST", &path, approver, "").await;
+    if let Some((approver, rights)) = approver {
+        let (code, rights) = (pairing.user_code, rights.as_str());
+        let path = format!("{DEVICES_PATH}/pending/{code}/approve?rights={rights}");
+        ask_json(addr, "POST", &path, Some(&approver.access_token), "").await;
     }
     let request = TokenRequest::device_code(pairing.device_code);
     let request = serde_json::to_string(&request).unwrap();
     let tokens = ask_json(addr, "POST", TOKEN_PATH, None, &request).await;
     let tokens: TokenResponse = serde_json::from_str(&tokens).unwrap();
-    tokens.access_token
+    SignIn {
+        device_id: tokens.device_id,
+        access_token: tokens.access_token,
+    }
+}
+
+/// Exchanges keys with the server at `addr`, and returns where to connect to it.
+async fn exchange_keys(addr: &str, sign_in: &SignIn, key: &SecretKey) -> PeerAddr {
+    let body = serde_json::to_string(&DeviceKey::new(key, &sign_in.device_id)).unwrap();
+    let token = Some(sign_in.access_token.as_str());
+    let server = ask_json(addr, "PUT", DEVICE_KEY_PATH, token, &body).await;
+    let server: ServerKey = serde_json::from_str(&server).unwrap();
+    iroh::server_at(
+        server.public_key,
+        SocketAddr::from(([127, 0, 0, 1], server.port)),
+    )
 }
 
 /// The body of the server's answer, which must be a success.
@@ -182,28 +194,40 @@ async fn the_app_reaches_a_server_in_another_process() {
     let key = SecretKey::generate();
     let app = device(&key).await;
 
-    let mut server = Server::start(home.path(), port, Some(&key));
+    let mut server = Server::start(home.path(), port, true);
     until_healthy(&http).await;
 
-    let stranger = device(&SecretKey::generate()).await;
-    let refused = stranger.open(server_addr(port)).await;
-    assert!(
-        matches!(refused, Err(OpenError::UnknownDevice)),
-        "{refused:?}"
-    );
+    // Only signed-in devices get to exchange keys
+    let owner = sign_in(&http, None).await;
+    let account = sign_in(&http, Some((&owner, DeviceRights::Full))).await;
+    let token = Some(account.access_token.as_str());
+    let put = format!("PUT {DEVICE_KEY_PATH}");
+    let sent = serde_json::to_string(&DeviceKey::new(&key, &account.device_id)).unwrap();
+    let anonymous = send(&http, &put, None, &sent).await.unwrap();
+    assert!(anonymous.contains(" 401 "), "{anonymous}");
+    // And only with a key of their own
+    let sent = serde_json::to_string(&DeviceKey::new(&key, "another device")).unwrap();
+    let of_another = send(&http, &put, token, &sent).await.unwrap();
+    assert!(of_another.contains(" 400 "), "{of_another}");
 
-    let connection = app.open(server_addr(port)).await.unwrap();
+    let server_addr = exchange_keys(&http, &account, &key).await;
+    let stranger = device(&SecretKey::generate()).await;
+    assert_refused(&stranger, &server_addr).await;
+
+    let connection = app.open(server_addr.clone()).await.unwrap();
     let direct = local_addr(&connection);
     assert_ne!(direct, http);
     until_healthy(&direct).await;
 
     // The API works, and so does the WebSocket
-    let token = sign_in(&http, None).await;
-    let profile = send(&direct, "POST /config/profiles?name=test", Some(&token), "")
+    let profile = send(&direct, "POST /config/profiles?name=test", token, "")
         .await
         .unwrap();
     assert!(profile.contains("200 OK"), "{profile}");
-    let ws = format!("ws://{direct}/ws?moosicboxProfile=test&authorization={token}");
+    let ws = format!(
+        "ws://{direct}/ws?moosicboxProfile=test&authorization={}",
+        account.access_token
+    );
     let (mut ws, _) = tokio_tungstenite::connect_async(ws).await.unwrap();
     let message = r#"{"type":"GET_CONNECTION_ID"}"#;
     ws.send(message.into()).await.unwrap();
@@ -220,13 +244,38 @@ async fn the_app_reaches_a_server_in_another_process() {
     .await
     .expect("the server should answer over the WebSocket");
 
-    // The address stays the server's when it stops without a word and starts again
+    // The address stays the server's when it stops without a word and starts again. The two still
+    // know each other
     server.kill();
-    let _server = Server::start(home.path(), port, Some(&key));
+    let _server = Server::start(home.path(), port, true);
     until_healthy(&http).await;
     let took = until_healthy(&direct).await;
     println!("reached the restarted server after {took:?}");
     assert!(took < Duration::from_secs(30), "{took:?}");
+
+    // It signs itself out this way, and gets the answer. That ends its connections, and it can't
+    // come back
+    let ws = format!(
+        "ws://{direct}/ws?moosicboxProfile=test&authorization={}",
+        account.access_token
+    );
+    let (mut ws, _) = tokio_tungstenite::connect_async(ws).await.unwrap();
+    let path = format!("{DEVICES_PATH}/{}", account.device_id);
+    ask_json(&direct, "DELETE", &path, token, "").await;
+    timeout(Duration::from_secs(5), async {
+        while let Some(Ok(_)) = ws.next().await {}
+    })
+    .await
+    .expect("the WebSocket should end");
+    assert_refused(&app, &server_addr).await;
+}
+
+async fn assert_refused(device: &DirectClient, server: &PeerAddr) {
+    let refused = device.open(server.clone()).await;
+    assert!(
+        matches!(refused, Err(OpenError::UnknownDevice)),
+        "{refused:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -236,21 +285,17 @@ async fn a_listen_only_device_changes_nothing_over_a_direct_connection() {
     let http = format!("127.0.0.1:{port}");
     let key = SecretKey::generate();
     let app = device(&key).await;
-    let _server = Server::start(home.path(), port, Some(&key));
+    let _server = Server::start(home.path(), port, true);
     until_healthy(&http).await;
     let owner = sign_in(&http, None).await;
-    ask_json(
-        &http,
-        "POST",
-        "/config/profiles?name=test",
-        Some(&owner),
-        "",
-    )
-    .await;
-    let display = sign_in(&http, Some(&owner)).await;
-    let token = Some(display.as_str());
+    let full = Some(owner.access_token.as_str());
+    ask_json(&http, "POST", "/config/profiles?name=test", full, "").await;
+    let display = sign_in(&http, Some((&owner, DeviceRights::ListenOnly))).await;
+    let token = Some(display.access_token.as_str());
 
-    let connection = app.open(server_addr(port)).await.unwrap();
+    // It may send its key all the same
+    let server_addr = exchange_keys(&http, &display, &key).await;
+    let connection = app.open(server_addr).await.unwrap();
     let direct = local_addr(&connection);
 
     // It sees what there is
@@ -283,7 +328,10 @@ async fn a_listen_only_device_changes_nothing_over_a_direct_connection() {
     let after = ask_json(&direct, "GET", "/config/profiles", token, "").await;
     assert_eq!(after, profiles);
 
-    let ws = format!("ws://{direct}/ws?moosicboxProfile=test&authorization={display}");
+    let ws = format!(
+        "ws://{direct}/ws?moosicboxProfile=test&authorization={}",
+        display.access_token
+    );
     let (mut ws, _) = tokio_tungstenite::connect_async(ws).await.unwrap();
     let message = r#"{"type":"CREATE_AUDIO_ZONE","payload":{"name":"Kitchen"}}"#;
     ws.send(message.into()).await.unwrap();
@@ -306,7 +354,7 @@ async fn a_server_takes_no_direct_connections_unless_told_to() {
     let home = tempfile::tempdir().unwrap();
     let port = free_port();
 
-    let _server = Server::start(home.path(), port, None);
+    let _server = Server::start(home.path(), port, false);
     until_healthy(&format!("127.0.0.1:{port}")).await;
 
     // Its port is still free

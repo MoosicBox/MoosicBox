@@ -56,6 +56,7 @@ strum      = { workspace = true, features = ["derive", "std"] }
 
 [dev-dependencies]
 moosicbox_app_state         = { workspace = true }
+moosicbox_auth_models       = { workspace = true }
 moosicbox_direct_connection = { workspace = true, features = ["simulator"] }
 moosicbox_schema            = { workspace = true, features = ["sqlite"] }
 moosicbox_session           = { workspace = true, features = ["events"] }
@@ -63,7 +64,7 @@ moosicbox_session           = { workspace = true, features = ["events"] }
 switchy_connect  = { workspace = true, features = ["simulator"] }
 switchy_database = { workspace = true, features = ["simulator"] }
 switchy_env      = { workspace = true, features = ["simulator"] }
-switchy_http     = { workspace = true, features = ["simulator"] }
+switchy_http     = { workspace = true, features = ["json", "simulator"] }
 switchy_p2p      = { workspace = true, features = ["simulator"] }
 
 test-log = { workspace = true }

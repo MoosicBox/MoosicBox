@@ -671,6 +671,7 @@ profiling-tracy = [
 ]
 
 simulator = [
+    "auth-api",
     "dep:actix-http",
     "dep:hex",
     "dep:httparse",

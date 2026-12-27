@@ -12,6 +12,7 @@ It's experimental, and stands beside the tunnel. See
 The server lets the devices it knows reach its HTTP service:
 
 ```rust,ignore
+// A watch channel's receiver: devices can be added and removed
 let server = DirectServer::start(server_key, network, devices, http_service_addr);
 ```
 
@@ -32,6 +33,15 @@ lookup, so the app needs the server's address:
 let network = iroh::network(app_key.clone(), None).await?;
 let server_addr = iroh::server_at(server_public_key, "192.168.1.10:8000".parse()?);
 ```
+
+## Pairing
+
+A device that is signed in to the server sends its public key to
+`pairing::DEVICE_KEY_PATH`, with a proof that it has the secret one, and gets
+the server's key and port. It has to reach the server itself for that, such as
+on its home network: a request through the tunnel doesn't say which device it's
+from. The server gives the key to `DirectServer`, and takes it
+back when the device is signed out, which ends its connections.
 
 ## Security
 

@@ -14,13 +14,15 @@ version     = "0.6.0"
 examples = false
 
 [dependencies]
-switchy_async   = { workspace = true, features = ["macros", "time"] }
+switchy_async   = { workspace = true, features = ["macros", "sync", "time"] }
 switchy_connect = { workspace = true, features = ["forward", "tcp"] }
-switchy_p2p     = { workspace = true }
+switchy_p2p     = { workspace = true, features = ["serde"] }
 switchy_tcp     = { workspace = true, features = ["tokio"] }
 
 async-trait = { workspace = true }
+hex         = { workspace = true, features = ["std"] }
 log         = { workspace = true }
+serde       = { workspace = true, features = ["derive", "std"] }
 thiserror   = { workspace = true, features = ["std"] }
 
 [dev-dependencies]

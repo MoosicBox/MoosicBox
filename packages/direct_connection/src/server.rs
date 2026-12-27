@@ -4,11 +4,12 @@ use std::{collections::BTreeSet, net::SocketAddr, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use switchy_async::{
+    sync::watch,
     task::{JoinHandle, JoinSet},
-    time::timeout,
+    time::{sleep, timeout},
 };
 use switchy_connect::{
-    Backend,
+    Backend, Link,
     admission::{Admitted, PeerInfo, Refusal as LinkRefusal},
     forward::{Destination, ForwardLimits, Refusal, Requester, Resolver},
     node::Node,
@@ -25,6 +26,10 @@ const CONNECTIONS_PER_DEVICE: usize = 64;
 /// How long to try to reach the HTTP service, which is on this machine.
 const SERVICE_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How long a removed device's connections go on: it may have asked for that over one of them, such
+/// as to sign itself out, and gets the answer in this time.
+const LAST_ANSWER: Duration = Duration::from_millis(500);
+
 /// Lets devices reach this server's HTTP service directly, until it's closed or dropped.
 #[derive(Debug)]
 pub struct DirectServer {
@@ -33,7 +38,9 @@ pub struct DirectServer {
 }
 
 impl DirectServer {
-    /// Lets `devices`, and no others, reach the HTTP service at `service` over `network`.
+    /// Lets `devices`, and no others, reach the HTTP service at `service` over `network`. A device
+    /// that is taken out of `devices` can't connect
+    /// anymore, and loses the connections it has half a second later.
     ///
     /// Requests come to `service` from this machine, whoever sent them, so it must not trust
     /// them for that. `network` must be known to others by `key` too.
@@ -41,15 +48,16 @@ impl DirectServer {
     pub fn start(
         key: SecretKey,
         network: impl Backend,
-        devices: BTreeSet<PeerId>,
+        devices: watch::Receiver<BTreeSet<PeerId>>,
         service: SocketAddr,
     ) -> Self {
+        let known = devices.clone();
         let node = Arc::new(
             Node::builder(key)
                 .protocol(PROTOCOL)
                 .backend(network)
                 .admission(move |peer: &PeerInfo| {
-                    if devices.contains(&peer.peer) {
+                    if known.borrow().contains(&peer.peer) {
                         Ok(Admitted::new())
                     } else {
                         // Anyone can try, as often as they like
@@ -63,7 +71,7 @@ impl DirectServer {
                 )
                 .build(),
         );
-        let accepting = switchy_async::task::spawn(accept(node.clone()));
+        let accepting = switchy_async::task::spawn(accept(node.clone(), devices));
         Self { node, accepting }
     }
 
@@ -86,17 +94,44 @@ impl Drop for DirectServer {
     }
 }
 
-async fn accept(node: Arc<Node>) {
+async fn accept(node: Arc<Node>, devices: watch::Receiver<BTreeSet<PeerId>>) {
     // They end with this task
     let mut links = JoinSet::new();
     while let Some(link) = node.accept().await {
         log::debug!("Direct connection from {}", link.peer());
         let node = node.clone();
+        let devices = devices.clone();
         links.spawn(async move {
-            // Serves the link's connections, and yields only streams of other kinds
-            while node.accept_stream(&link).await.is_some() {}
+            switchy_async::select! {
+                () = serve(&node, &link) => {}
+                () = async {
+                    removed(devices, link.peer()).await;
+                    sleep(LAST_ANSWER).await;
+                } => {
+                    log::info!("Ending the direct connection from {}", link.peer());
+                    link.close(UNKNOWN_DEVICE, b"unknown device");
+                }
+            }
         });
         while links.try_join_next().is_some() {}
+    }
+}
+
+/// Serves the connections of `link` until it ends.
+async fn serve(node: &Node, link: &Link) {
+    // Yields only streams of other kinds
+    while node.accept_stream(link).await.is_some() {}
+}
+
+/// Waits until `device` isn't one of `devices`, which it may already not be.
+async fn removed(mut devices: watch::Receiver<BTreeSet<PeerId>>, device: PeerId) {
+    if devices
+        .wait_for(|devices| !devices.contains(&device))
+        .await
+        .is_err()
+    {
+        // Nobody can change them anymore
+        std::future::pending::<()>().await;
     }
 }
 
