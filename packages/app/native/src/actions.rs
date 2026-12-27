@@ -1345,25 +1345,28 @@ async fn current_or_new_session() -> Result<moosicbox_session_models::ApiSession
     if let Some(session) = STATE.get_current_session().await {
         return Ok(session);
     }
-    if STATE.current_sessions.read().await.is_empty() {
-        let audio_zone_id = match *STATE.current_playback_target.read().await {
-            Some(PlaybackTarget::AudioZone { audio_zone_id }) => Some(audio_zone_id),
-            _ => None,
-        };
-        STATE
-            .queue_ws_message(
-                InboundPayload::CreateSession(moosicbox_ws::models::CreateSessionPayload {
-                    payload: moosicbox_session_models::CreateSession {
-                        name: "New Session".to_string(),
-                        audio_zone_id,
-                        playlist: moosicbox_session_models::CreateSessionPlaylist::default(),
-                        media_quality: moosicbox_media_models::MediaQualityRequest::default(),
-                    },
-                }),
-                false,
-            )
-            .await?;
+    let first = STATE.current_sessions.read().await.first().cloned();
+    if let Some(session) = first {
+        crate::events::set_current_session(session.clone()).await;
+        return Ok(session);
     }
+    let audio_zone_id = match *STATE.current_playback_target.read().await {
+        Some(PlaybackTarget::AudioZone { audio_zone_id }) => Some(audio_zone_id),
+        _ => None,
+    };
+    STATE
+        .queue_ws_message(
+            InboundPayload::CreateSession(moosicbox_ws::models::CreateSessionPayload {
+                payload: moosicbox_session_models::CreateSession {
+                    name: "New Session".to_string(),
+                    audio_zone_id,
+                    playlist: moosicbox_session_models::CreateSessionPlaylist::default(),
+                    media_quality: moosicbox_media_models::MediaQualityRequest::default(),
+                },
+            }),
+            false,
+        )
+        .await?;
     // The server answers with its sessions, and the first becomes current
     for _ in 0..50 {
         if let Some(session) = STATE.get_current_session().await {

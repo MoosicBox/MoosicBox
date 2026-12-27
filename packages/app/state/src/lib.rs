@@ -771,6 +771,22 @@ impl std::fmt::Debug for AppState {
     }
 }
 
+/// Stops those of `players` that play.
+async fn stop_players(players: Vec<PlaybackTargetSessionPlayer>) {
+    for mut entry in players {
+        let playing = entry
+            .player
+            .playback
+            .read()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|p| p.playing);
+        if playing && let Err(e) = entry.player.stop(None).await {
+            log::debug!("stop_players: failed to stop player: {e:?}");
+        }
+    }
+}
+
 impl AppState {
     /// Returns the current connection lifecycle status.
     #[must_use]
@@ -991,18 +1007,7 @@ impl AppState {
     /// connections fetched from the current server.
     async fn drop_server_state(&self) {
         let players = std::mem::take(&mut *self.active_players.write().await);
-        for mut entry in players {
-            let playing = entry
-                .player
-                .playback
-                .read()
-                .unwrap()
-                .as_ref()
-                .is_some_and(|p| p.playing);
-            if playing && let Err(e) = entry.player.stop(None).await {
-                log::debug!("drop_server_state: failed to stop player: {e:?}");
-            }
-        }
+        stop_players(players).await;
         self.audio_zone_active_api_players.write().await.clear();
         self.pending_player_sessions.write().await.clear();
         self.current_players.write().await.clear();
@@ -1021,6 +1026,24 @@ impl AppState {
         for listener in &self.on_connections_updated_listeners {
             listener(&[]).await;
         }
+    }
+
+    /// Stops and forgets the players of sessions that are gone, which nobody
+    /// could pause anymore.
+    pub(crate) async fn drop_players_without_session(&self) {
+        let sessions = self.session_ids().await;
+        let gone = self
+            .active_players
+            .write()
+            .await
+            .extract_if(.., |x| !sessions.contains(&x.session_id))
+            .collect();
+        stop_players(gone).await;
+    }
+
+    async fn session_ids(&self) -> BTreeSet<u64> {
+        let sessions = self.current_sessions.read().await;
+        sessions.iter().map(|x| x.session_id).collect()
     }
 
     /// Replaces the active connection with a new complete configuration.
@@ -1945,6 +1968,7 @@ impl AppState {
     pub async fn update_audio_zones(&self) -> Result<(), AppStateError> {
         let audio_zones = self.current_audio_zones.read().await.clone();
         let players = self.current_players.read().await.clone();
+        let sessions = self.session_ids().await;
 
         log::debug!(
             "\
@@ -1956,6 +1980,11 @@ impl AppState {
         );
 
         for audio_zone in &audio_zones {
+            // It's deleted, or comes with the sessions, which update the zones
+            // again
+            if !sessions.contains(&audio_zone.session_id) {
+                continue;
+            }
             let players = audio_zone
                 .players
                 .clone()
@@ -3357,6 +3386,7 @@ mod tests {
     #[derive(Debug, Default)]
     struct SourcePlayer {
         source: Arc<std::sync::Mutex<Option<PlayerSource>>>,
+        stops: Arc<AtomicU64>,
     }
 
     #[async_trait::async_trait]
@@ -3365,6 +3395,7 @@ mod tests {
             Ok(())
         }
         async fn trigger_stop(&self) -> Result<(), PlayerError> {
+            self.stops.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
         async fn trigger_seek(&self, _seek: f64) -> Result<(), PlayerError> {
@@ -3391,6 +3422,70 @@ mod tests {
     }
 
     #[test_log::test(switchy_async::test)]
+    async fn a_deleted_session_stops_playing_here() {
+        let state = AppState::new();
+        *state.current_sessions.write().await =
+            vec![create_test_session(1, "One"), create_test_session(2, "Two")];
+        let mut stops = vec![];
+        for session_id in [1, 2] {
+            let player = SourcePlayer::default();
+            stops.push(Arc::clone(&player.stops));
+            let mut player = PlaybackHandler::new(player);
+            player
+                .update_playback(
+                    false,
+                    None,
+                    None,
+                    Some(true),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(session_id),
+                    Some("master".to_string()),
+                    None,
+                    false,
+                    None,
+                )
+                .await
+                .unwrap();
+            state
+                .active_players
+                .write()
+                .await
+                .push(PlaybackTargetSessionPlayer {
+                    playback_target: ApiPlaybackTarget::AudioZone { audio_zone_id: 1 },
+                    session_id,
+                    player,
+                    player_type: PlayerType::Local,
+                });
+        }
+
+        let sessions = moosicbox_ws::models::SessionsPayload {
+            payload: vec![create_test_session(2, "Two")],
+        };
+        state
+            .handle_ws_message(moosicbox_ws::models::OutboundPayload::Sessions(sessions))
+            .await
+            .unwrap();
+        for _ in 0..200 {
+            if stops[0].load(Ordering::SeqCst) > 0 {
+                break;
+            }
+            switchy_async::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        assert_eq!(stops[0].load(Ordering::SeqCst), 1, "the deleted one");
+        assert_eq!(stops[1].load(Ordering::SeqCst), 0, "the other");
+        let players = state.active_players.read().await;
+        let left = players.iter().map(|x| x.session_id).collect::<Vec<_>>();
+        drop(players);
+        assert_eq!(left, [2]);
+    }
+
+    #[test_log::test(switchy_async::test)]
     async fn a_reconnect_keeps_a_player_that_can_go_on() {
         let state = AppState::new();
         // Without players there's nothing to do, whatever is missing
@@ -3399,6 +3494,7 @@ mod tests {
         let source = Arc::default();
         let handler = PlaybackHandler::new(SourcePlayer {
             source: Arc::clone(&source),
+            ..SourcePlayer::default()
         });
         let id = handler.id;
         state
