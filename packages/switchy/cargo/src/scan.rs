@@ -594,19 +594,20 @@ impl CrateTree {
                         .insert(name.clone());
                     let mut child = module.to_vec();
                     child.push(name.clone());
-                    let path_attr = path_attribute(&item_mod.attrs);
-                    if let Some((_, inner)) = &item_mod.content {
-                        // Within a block, `path` attributes are relative to its directory too.
-                        let inner_dir = path_attr
-                            .map_or_else(|| dirs.modules.join(&name), |p| dirs.paths.join(p));
-                        let inner_dirs = Dirs {
-                            modules: inner_dir.clone(),
-                            paths: inner_dir,
-                        };
-                        self.index_items(inner, &child, &inner_dirs, features, children);
-                    } else {
-                        let by_path = path_attr.is_some();
-                        let file = path_attr.map_or_else(
+                    for path in path_attributes(&item_mod.attrs, features) {
+                        let by_path = path.is_some();
+                        if let Some((_, inner)) = &item_mod.content {
+                            // Within a block, `path` attributes are relative to its directory too.
+                            let inner_dir = path
+                                .map_or_else(|| dirs.modules.join(&name), |p| dirs.paths.join(p));
+                            let inner_dirs = Dirs {
+                                modules: inner_dir.clone(),
+                                paths: inner_dir,
+                            };
+                            self.index_items(inner, &child, &inner_dirs, features, children);
+                            continue;
+                        }
+                        let file = path.map_or_else(
                             || {
                                 let flat = dirs.modules.join(format!("{name}.rs"));
                                 if flat.is_file() {
@@ -619,7 +620,7 @@ impl CrateTree {
                         );
                         children.push(Child {
                             file,
-                            module: child,
+                            module: child.clone(),
                             by_path,
                             line: item_mod.ident.span().start().line,
                         });
@@ -789,17 +790,53 @@ struct Child {
     line: usize,
 }
 
-fn path_attribute(attrs: &[Attribute]) -> Option<String> {
-    attrs.iter().find_map(|attr| match &attr.meta {
-        Meta::NameValue(meta) if meta.path.is_ident("path") => match &meta.value {
-            Expr::Lit(lit) => match &lit.lit {
-                syn::Lit::Str(s) => Some(s.value()),
+/// The files the `path` attributes (`cfg_attr`'s too) may name for a module, `None` standing for
+/// the one its name gives: several where the build decides by what is not known here.
+fn path_attributes(attrs: &[Attribute], features: &BTreeSet<String>) -> Vec<Option<String>> {
+    fn path(meta: &Meta) -> Option<String> {
+        match meta {
+            Meta::NameValue(meta) if meta.path.is_ident("path") => match &meta.value {
+                Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Str(path),
+                    ..
+                }) => Some(path.value()),
                 _ => None,
             },
             _ => None,
-        },
-        _ => None,
-    })
+        }
+    }
+
+    let mut found = Vec::new();
+    for attr in attrs {
+        if let Some(path) = path(&attr.meta) {
+            found.push(Some(path));
+            return found;
+        }
+        let Meta::List(list) = &attr.meta else {
+            continue;
+        };
+        if !list.path.is_ident("cfg_attr") {
+            continue;
+        }
+        let Ok(metas) = list
+            .parse_args_with(syn::punctuated::Punctuated::<Meta, syn::Token![,]>::parse_terminated)
+        else {
+            continue;
+        };
+        let Some(path) = metas.iter().skip(1).find_map(path) else {
+            continue;
+        };
+        match eval_cfg(&metas[0], features) {
+            Cfg::False => {}
+            Cfg::True => {
+                found.push(Some(path));
+                return found;
+            }
+            Cfg::Unknown => found.push(Some(path)),
+        }
+    }
+    found.push(None);
+    found
 }
 
 /// An import: the name it brings in (`None` for a glob) and the path it stands for.
@@ -1600,6 +1637,37 @@ mod tests {
                 "src/a/block/d.rs:1: uses std::fs::read",
                 "src/a/c.rs:1: uses std::fs::read",
                 "src/lib.rs:2: module gone: its file is not found",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_module_is_read_from_the_file_the_build_uses() {
+        let read = "fn f() { std::fs::read(\"x\"); }";
+        let findings = scan_crate(
+            &[
+                (
+                    "lib.rs",
+                    "#[cfg_attr(feature = \"simulator\", path = \"simulated.rs\")]\nmod a;\n\
+                     #[cfg_attr(not(feature = \"simulator\"), path = \"other.rs\")]\nmod b;\n\
+                     #[cfg_attr(target_endian = \"big\", path = \"big.rs\")]\nmod c;",
+                ),
+                ("simulated.rs", read),
+                ("a.rs", read),
+                ("other.rs", read),
+                ("b.rs", ""),
+                ("big.rs", read),
+                ("c.rs", read),
+            ],
+            &Rules::default(),
+            &["simulator"],
+        );
+        assert_eq!(
+            findings,
+            [
+                "src/big.rs:1: uses std::fs::read",
+                "src/c.rs:1: uses std::fs::read",
+                "src/simulated.rs:1: uses std::fs::read",
             ]
         );
     }
