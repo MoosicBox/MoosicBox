@@ -18,7 +18,7 @@ use moosicbox_app_state::REMOTE_MEDIA_APIS;
 use moosicbox_library_models::HiddenKind;
 use moosicbox_media_models::{ApiMediaItem, MediaRef, Playable};
 use moosicbox_music_models::api::{ApiAlbum, ApiArtist, ApiTrack};
-use moosicbox_session_models::{PlaybackTarget, UpdateSession, UpdateSessionPlaylist};
+use moosicbox_session_models::{PlaybackTarget, RepeatMode, UpdateSession, UpdateSessionPlaylist};
 use moosicbox_video_models::ChannelTab;
 use moosicbox_ws::models::{InboundPayload, UpdateSessionPayload};
 use switchy::random::seq::SliceRandom as _;
@@ -409,14 +409,7 @@ pub(crate) async fn run_action(action: Action, value: Option<Value>) -> Result<(
                     .await
                 }
                 Action::PreviousTrack => {
-                    if let Some(position) = session.position {
-                        let seek = session.seek.unwrap_or(0.0);
-                        let position = if seek < 5.0 && position > 0 {
-                            position - 1
-                        } else {
-                            position
-                        };
-
+                    if let Some(position) = previous_position(&session) {
                         send(UpdateSession {
                             position: Some(position),
                             seek: Some(0.0),
@@ -428,18 +421,15 @@ pub(crate) async fn run_action(action: Action, value: Option<Value>) -> Result<(
                     }
                 }
                 Action::NextTrack => {
-                    if let Some(position) = session.position {
-                        if usize::from(position) + 1 >= session.playlist.items.len() {
-                            log::debug!("handle_action: already at last track");
-                            return Ok(());
-                        }
+                    if let Some(position) = next_position(&session) {
                         send(UpdateSession {
-                            position: Some(position + 1),
+                            position: Some(position),
                             seek: Some(0.0),
                             ..base
                         })
                         .await
                     } else {
+                        log::debug!("handle_action: nothing is next");
                         Ok(())
                     }
                 }
@@ -960,6 +950,33 @@ pub(crate) async fn run_action(action: Action, value: Option<Value>) -> Result<(
     }
 }
 
+/// Where the next button goes: to the next item, or to the first after the
+/// last when the queue repeats, as the player does by itself.
+fn next_position(session: &moosicbox_session_models::ApiSession) -> Option<u16> {
+    let next = session.position?.checked_add(1)?;
+    let items = session.playlist.items.len();
+    if usize::from(next) < items {
+        Some(next)
+    } else {
+        (session.repeat == RepeatMode::All && items > 0).then_some(0)
+    }
+}
+
+/// Where the previous button goes: to the start of an item that played for a
+/// while, else to the item before it. Before the first is the last when the
+/// queue repeats, else the first starts over.
+fn previous_position(session: &moosicbox_session_models::ApiSession) -> Option<u16> {
+    let position = session.position?;
+    if session.seek.unwrap_or(0.0) >= 5.0 {
+        return Some(position);
+    }
+    if position == 0 && session.repeat == RepeatMode::All {
+        let last = session.playlist.items.len().saturating_sub(1);
+        return Some(u16::try_from(last).unwrap_or(u16::MAX));
+    }
+    Some(position.saturating_sub(1))
+}
+
 /// A failed route's error, as an action's (for `map_err`, which hands it
 /// over).
 #[allow(clippy::needless_pass_by_value)]
@@ -1390,7 +1407,10 @@ mod tests {
     use moosicbox_session_models::{ApiSession, ApiSessionPlaylist};
     use moosicbox_video_models::api::ApiVideo;
 
-    use super::{ActionVideos, PlayFrom, moved_position, play_from};
+    use super::{
+        ActionVideos, PlayFrom, RepeatMode, moved_position, next_position, play_from,
+        previous_position,
+    };
 
     fn playing(ids: &[&str], position: u16, playing: bool) -> ApiSession {
         ApiSession {
@@ -1412,6 +1432,46 @@ mod tests {
             },
             ..ApiSession::default()
         }
+    }
+
+    #[test]
+    fn next_and_previous_follow_the_repeat_mode() {
+        use RepeatMode::{All, Off, One};
+
+        for (repeat, position, next, previous) in [
+            (Off, 0, Some(1), 0),
+            (Off, 2, None, 1),
+            (One, 0, Some(1), 0),
+            (One, 2, None, 1),
+            (All, 0, Some(1), 2),
+            (All, 2, Some(0), 1),
+        ] {
+            let session = ApiSession {
+                repeat,
+                ..playing(&["a", "b", "c"], position, true)
+            };
+            assert_eq!(next_position(&session), next, "{repeat:?} at {position}");
+            assert_eq!(
+                previous_position(&session),
+                Some(previous),
+                "{repeat:?} at {position}"
+            );
+
+            let further = ApiSession {
+                seek: Some(5.0),
+                ..session
+            };
+            assert_eq!(previous_position(&further), Some(position), "starts over");
+        }
+
+        let empty = ApiSession {
+            repeat: All,
+            ..playing(&[], 0, false)
+        };
+        assert_eq!(next_position(&empty), None);
+        assert_eq!(previous_position(&empty), Some(0));
+        assert_eq!(next_position(&ApiSession::default()), None);
+        assert_eq!(previous_position(&ApiSession::default()), None);
     }
 
     fn video(id: &str) -> ActionVideos {
