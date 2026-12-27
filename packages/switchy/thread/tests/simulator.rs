@@ -1067,6 +1067,32 @@ fn pooled_threads_reuse_the_threads_of_finished_ones_and_change_no_schedule() {
     }
 }
 
+/// What a process's threads leave in thread-locals is never another's.
+#[test]
+fn pooled_threads_are_reused_within_a_process_only() {
+    use switchy_simulation::process::Process;
+
+    let outcome = simulator::run(1, || {
+        let process = |serial| Process::new(serial, 7, vec!["bmux".into()], "/bin/bmux".into());
+        let used = |process: &Arc<Process>| {
+            process.enter(|| {
+                simulator::thread::Builder::new()
+                    .name("pooled".to_owned())
+                    .pooled(true)
+                    .spawn(|| std::thread::current().id())
+                    .unwrap()
+                    .join()
+                    .unwrap()
+            })
+        };
+        let (one, two) = (process(1), process(2));
+        let first = used(&one);
+        assert_ne!(used(&two), first);
+        assert_eq!(used(&one), first);
+    });
+    assert!(outcome.result.is_ok());
+}
+
 #[test]
 fn a_run_ends_with_a_pooled_thread_stuck_on_a_reused_thread() {
     let outcome = simulator::run(1, || {

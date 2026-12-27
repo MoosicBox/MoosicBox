@@ -92,7 +92,7 @@ impl Builder {
     }
 
     /// Run the thread on an OS thread that an earlier pooled one of the same name and stack
-    /// size finished on, if there is one: for a simulated thread pool, whose real counterpart
+    /// size finished on in the same simulated process, if there is one: for a simulated thread pool, whose real counterpart
     /// reuses its threads. As there, the thread may find what an earlier one left in its
     /// thread-locals. The scheduler sees a new thread either way, so schedules do not change.
     #[must_use]
@@ -280,6 +280,7 @@ fn start_os_thread(
     let seat = Arc::new(Seat {
         name: name.to_string(),
         stack_size,
+        process: current_process(),
         next: Mutex::new(Some(job)),
     });
     let started = std::time::Instant::now();
@@ -315,10 +316,18 @@ pub(super) type Job = Box<dyn FnOnce(&Arc<Seat>) -> Option<NextJob> + Send>;
 /// A [`Job`] a finished simulated thread's OS thread goes on with.
 pub(super) struct NextJob(pub(super) Job);
 
+/// The serial number of the simulated process the current thread belongs to, if a simulated one.
+pub(super) fn current_process() -> Option<u64> {
+    switchy_simulation::process::current().map(|process| process.serial())
+}
+
 /// An OS thread that simulated threads run on, one after another if they are pooled.
 pub(super) struct Seat {
     pub(super) name: String,
     pub(super) stack_size: Option<usize>,
+    /// The simulated process whose threads it runs ([`current_process`]): what they leave in
+    /// thread-locals is no other's.
+    pub(super) process: Option<u64>,
     /// The job it is to run next.
     pub(super) next: Mutex<Option<Job>>,
 }

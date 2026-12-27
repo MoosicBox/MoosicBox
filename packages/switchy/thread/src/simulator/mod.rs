@@ -1081,12 +1081,11 @@ impl Scheduler {
         stack_size: Option<usize>,
         job: thread::Job,
     ) -> Result<std::thread::Thread, thread::Job> {
+        let process = thread::current_process();
         let mut inner = lock(&self.inner);
-        let Some(at) = inner
-            .idle
-            .iter()
-            .rposition(|(seat, _)| seat.name == name && seat.stack_size == stack_size)
-        else {
+        let Some(at) = inner.idle.iter().rposition(|(seat, _)| {
+            seat.name == name && seat.stack_size == stack_size && seat.process == process
+        }) else {
             return Err(job);
         };
         let (seat, last) = inner.idle.remove(at);

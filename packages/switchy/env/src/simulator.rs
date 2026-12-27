@@ -312,6 +312,16 @@ pub fn temp_dir() -> std::path::PathBuf {
     var_os("TMPDIR").map_or_else(|| "/tmp".into(), Into::into)
 }
 
+/// Every environment variable, as [`std::env::vars_os`] gives them.
+#[must_use]
+pub fn vars_os() -> BTreeMap<std::ffi::OsString, std::ffi::OsString> {
+    provider()
+        .vars()
+        .into_iter()
+        .map(|(name, value)| (name.into(), value.into()))
+        .collect()
+}
+
 /// Get an environment variable as an `OsString`, as [`std::env::var_os`] does
 #[must_use]
 pub fn var_os(name: &str) -> Option<std::ffi::OsString> {

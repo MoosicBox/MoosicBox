@@ -130,6 +130,12 @@ pub fn vars() -> BTreeMap<String, String> {
 
 pub use std::env::{args_os, current_exe, temp_dir};
 
+/// Every environment variable, also those that are not Unicode (see [`std::env::vars_os`])
+#[must_use]
+pub fn vars_os() -> BTreeMap<std::ffi::OsString, std::ffi::OsString> {
+    std::env::vars_os().collect()
+}
+
 /// Get an environment variable as an `OsString` (see [`std::env::var_os`])
 #[must_use]
 pub fn var_os(name: &str) -> Option<std::ffi::OsString> {

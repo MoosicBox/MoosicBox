@@ -217,7 +217,7 @@ macro_rules! impl_env {
     ($module:ident $(,)?) => {
         pub use $module::{
             args_os, current_exe, temp_dir, var, var_exists, var_or, var_os, var_parse,
-            var_parse_opt, var_parse_or, vars,
+            var_parse_opt, var_parse_or, vars, vars_os,
         };
     };
 }
