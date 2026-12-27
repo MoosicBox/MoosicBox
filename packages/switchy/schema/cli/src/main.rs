@@ -216,7 +216,7 @@ enum Commands {
         /// Run migrations up to this specific migration ID
         #[arg(long)]
         up_to: Option<String>,
-        /// Run only this many migrations
+        /// Run only this many pending migrations
         #[arg(long)]
         steps: Option<usize>,
         /// Dry run - show what would be done without executing
@@ -225,7 +225,7 @@ enum Commands {
         /// Force migration even if dirty state detected (dangerous)
         #[arg(long)]
         force: bool,
-        /// Automatically retry failed migrations
+        /// Kept for scripts: failed migrations are always run again
         #[arg(long)]
         retry_failed: bool,
         /// Require checksum validation before running migrations
@@ -814,7 +814,8 @@ async fn show_status(
 /// # Errors
 ///
 /// Returns an error if:
-/// * Both `up_to` and `steps` arguments are specified (mutually exclusive)
+/// * The migration to run up to doesn't exist
+/// * Another migration runner is at work for too long
 /// * Database connection fails (invalid URL, network issues, authentication)
 /// * Checksum validation fails when `require_checksum_validation` is enabled
 /// * Migration execution fails (SQL errors, constraint violations)
@@ -838,13 +839,6 @@ async fn run_migrations(
 ) -> Result<()> {
     use switchy_schema::runner::{ChecksumConfig, ExecutionStrategy, MigrationRunner};
 
-    // Validate arguments
-    if up_to.is_some() && steps.is_some() {
-        return Err(CliError::Config(
-            "Cannot specify both --up-to and --steps".to_string(),
-        ));
-    }
-
     // Check environment variable with CLI priority
     let require_validation = require_checksum_validation
         || std::env::var("MIGRATION_REQUIRE_CHECKSUM_VALIDATION")
@@ -862,17 +856,23 @@ async fn run_migrations(
     let db = utils::database::connect_with_options(&database_url, duckdb_options).await?;
 
     // Determine execution strategy
-    let strategy = match (up_to.clone(), steps) {
-        (Some(id), None) => ExecutionStrategy::UpTo(id),
-        (None, Some(n)) => ExecutionStrategy::Steps(n),
-        (None, None) => {
-            if dry_run {
-                ExecutionStrategy::DryRun
-            } else {
-                ExecutionStrategy::All
-            }
-        }
-        (Some(_), Some(_)) => unreachable!(), // Already validated above
+    let (strategy, strategy_desc) = match (up_to, steps) {
+        (Some(id), Some(n)) => (
+            ExecutionStrategy::StepsUpTo(n, id.clone()),
+            format!("Apply next {n} migration(s) up to '{id}'"),
+        ),
+        (Some(id), None) => (
+            ExecutionStrategy::UpTo(id.clone()),
+            format!("Apply migrations up to '{id}'"),
+        ),
+        (None, Some(n)) => (
+            ExecutionStrategy::Steps(n),
+            format!("Apply next {n} migration(s)"),
+        ),
+        (None, None) => (
+            ExecutionStrategy::All,
+            "Apply all pending migrations".to_string(),
+        ),
     };
 
     // Configure checksum validation
@@ -903,13 +903,8 @@ async fn run_migrations(
 
     if retry_failed {
         use colored::Colorize;
-        println!(
-            "{}",
-            "🔄 INFO: Automatically retrying failed migrations"
-                .blue()
-                .bold()
-        );
-        println!("Failed migrations will be removed and retried automatically...");
+        println!("{}", "🔄 INFO: Retrying failed migrations".blue().bold());
+        println!("Failed migrations always run again, also without --retry-failed.");
         println!();
         runner = runner.with_auto_retry_failed(true);
     }
@@ -918,22 +913,14 @@ async fn run_migrations(
     let action = if dry_run { "Dry run" } else { "Running" };
     println!("{action} migrations from: {}", migrations_dir.display());
 
-    // Show strategy description
-    let strategy_desc = match (up_to.as_ref(), steps, dry_run) {
-        (Some(id), None, false) => format!("Strategy: Apply migrations up to '{id}'"),
-        (None, Some(n), false) => format!("Strategy: Apply next {n} migration(s)"),
-        (None, None, true) => "Strategy: Dry run (validate only)".to_string(),
-        (None, None, false) => "Strategy: Apply all pending migrations".to_string(),
-        _ => unreachable!(), // Already validated above
-    };
-    println!("{strategy_desc}");
+    println!("Strategy: {strategy_desc}");
 
     println!("Migration table: {migration_table}");
     println!();
 
     // Get migration status before running
     let migrations_before = runner.list_migrations(&*db).await?;
-    let pending_before: Vec<_> = migrations_before.iter().filter(|m| !m.applied).collect();
+    let planned = runner.plan(&*db).await?;
 
     // If strict mode is enabled, validate checksums even when no migrations are pending
     if require_validation && !migrations_before.is_empty() {
@@ -955,30 +942,30 @@ async fn run_migrations(
             );
             eprintln!("If you're certain the changes are safe, you can:");
             eprintln!("  1. Run without --require-checksum-validation flag");
-            eprintln!("  2. Use 'validate' command with --update flag to update checksums");
+            eprintln!("  2. Undo the changes to the migration files");
             return Err(
                 switchy_schema::MigrationError::ChecksumValidationFailed { mismatches }.into(),
             );
         }
     }
 
-    if pending_before.is_empty() && !require_validation {
+    if planned.is_empty() && !require_validation {
         println!("No pending migrations found.");
         return Ok(());
     }
 
     if dry_run {
-        println!("Would apply {} migration(s):", pending_before.len());
-        for migration in &pending_before {
-            println!("  • {}", migration.id);
+        println!("Would apply {} migration(s):", planned.len());
+        for id in &planned {
+            println!("  • {id}");
         }
         println!();
         println!("Dry run completed. No changes were made.");
     } else {
-        if pending_before.is_empty() {
+        if planned.is_empty() {
             println!("No pending migrations to apply. Running checksum validation only.");
         } else {
-            println!("Applying {} migration(s):", pending_before.len());
+            println!("Applying {} migration(s):", planned.len());
         }
 
         // Run migrations
@@ -1005,6 +992,8 @@ async fn run_migrations(
 ///
 /// Returns an error if:
 /// * Multiple rollback strategies are specified (--steps, --to, --all are mutually exclusive)
+/// * The migration to roll back to isn't applied
+/// * Another migration runner is at work for too long
 /// * Database connection fails (invalid URL, network issues, authentication)
 /// * Reading user confirmation from stdin fails
 /// * Rollback execution fails (SQL errors, constraint violations)
@@ -1089,21 +1078,15 @@ async fn rollback_migrations(
         return Ok(());
     }
 
-    // Show which migrations would be affected
-    println!("Applied migrations (most recent first):");
-    let mut applied_reversed = applied_before.clone();
-    applied_reversed.reverse(); // Show in reverse chronological order
+    let planned = runner.plan_rollback(&*db, &strategy).await?;
+    if planned.is_empty() {
+        println!("No migrations to rollback.");
+        return Ok(());
+    }
 
-    for (i, migration) in applied_reversed.iter().enumerate() {
-        let marker = match &strategy {
-            RollbackStrategy::Last if i == 0 => " ← will rollback",
-            RollbackStrategy::Steps(n) if i < *n => " ← will rollback",
-            RollbackStrategy::DownTo(target_id) if migration.id > *target_id => " ← will rollback",
-            RollbackStrategy::All => " ← will rollback",
-            _ => "",
-        };
-
-        println!("  {} {}{marker}", i + 1, migration.id);
+    println!("Migrations to rollback, in this order:");
+    for (i, id) in planned.iter().enumerate() {
+        println!("  {} {id}", i + 1);
     }
 
     println!();
@@ -2724,36 +2707,6 @@ mod tests {
     }
 
     // Tests for internal validation logic
-    #[switchy_async::test]
-    async fn test_run_migrations_conflicting_strategies() {
-        // Test that specifying both up_to and steps is rejected
-        let result = run_migrations(
-            "sqlite://:memory:".to_string(),
-            PathBuf::from("./migrations"),
-            "__switchy_migrations".to_string(),
-            Some("target_migration".to_string()), // up_to
-            Some(5),                              // steps - conflicting with up_to
-            false,                                // dry_run
-            false,                                // force
-            false,                                // retry_failed
-            false,                                // require_checksum_validation
-            utils::database::DuckDbConnectOptions::default(),
-        )
-        .await;
-
-        assert!(result.is_err(), "Should fail with conflicting strategies");
-        match result {
-            Err(CliError::Config(message)) => {
-                assert!(
-                    message.contains("Cannot specify both --up-to and --steps"),
-                    "Error message should indicate conflicting options: {message}"
-                );
-            }
-            Err(other) => panic!("Expected Config error, got: {other:?}"),
-            Ok(()) => panic!("Expected error but got success"),
-        }
-    }
-
     #[switchy_async::test]
     async fn test_rollback_migrations_conflicting_strategies() {
         // Test that specifying multiple rollback strategies is rejected

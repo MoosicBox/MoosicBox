@@ -105,11 +105,11 @@ switchy-migrate migrate -d sqlite://db.sqlite --steps 3
 - `-d, --database-url <URL>`: Database connection URL (required)
 - `-m, --migrations-dir <PATH>`: Directory containing migrations (default: `./migrations`)
 - `--migration-table <NAME>`: Migration table name (default: `__switchy_migrations`)
-- `--up-to <ID>`: Run migrations up to this specific migration ID
-- `--steps <N>`: Run only this many migrations
-- `--dry-run`: Show what would be done without executing
+- `--up-to <ID>`: Run pending migrations up to this specific migration ID, which has to exist
+- `--steps <N>`: Run only this many pending migrations, also together with `--up-to`
+- `--dry-run`: Show what would be done with the other options, without changing anything
 - `--force`: Force migration even if dirty state detected (dangerous)
-- `--retry-failed`: Automatically retry failed migrations
+- `--retry-failed`: Kept for scripts: failed migrations are always run again
 - `--require-checksum-validation`: Require checksum validation before running migrations
 
 ### rollback
@@ -129,7 +129,7 @@ switchy-migrate rollback -d sqlite://db.sqlite --all --dry-run
 - `-d, --database-url <URL>`: Database connection URL (required)
 - `-m, --migrations-dir <PATH>`: Directory containing migrations (default: `./migrations`)
 - `--migration-table <NAME>`: Migration table name (default: `__switchy_migrations`)
-- `--to <ID>`: Rollback to this migration ID (not including it)
+- `--to <ID>`: Rollback to this migration ID (not including it), which has to be applied
 - `--steps <N>`: Number of migrations to rollback (default: 1)
 - `--all`: Rollback all migrations
 - `--dry-run`: Show what would be done without executing
