@@ -1535,6 +1535,10 @@ pub enum DatabaseError {
     /// reason, dropping this connection is not enough while the process has another handle to the
     /// file. A new connection then shares the engine's state with that handle. Only after every
     /// handle to the file is dropped does the next open read the log from disk again.
+    ///
+    /// This is not the only error with that risk. The engine reports some failures of the same
+    /// checkpoint as an error of its own, such as `CheckpointFailed`, and [`Database::close`] returns
+    /// those as `DatabaseError::Turso`. Treat them in the same way.
     #[error("WAL checkpoint did not complete during close")]
     CheckpointIncomplete,
     /// Database operation conflicts with a lock on the same connection/shared cache.
@@ -2458,10 +2462,13 @@ pub trait Database: Send + Sync + std::fmt::Debug {
 
     /// Completes graceful backend-specific connection shutdown.
     ///
-    /// Calling this method more than once must be safe, with one exception: do not call it again
-    /// after [`DatabaseError::CheckpointIncomplete`]. After it succeeds, later operations should
-    /// fail with a closed-connection error. Backends may flush or checkpoint as part of their
-    /// normal close semantics.
+    /// Calling this method again after it succeeded must be safe, and later operations should fail
+    /// with a closed-connection error. Backends may flush or checkpoint as part of their normal
+    /// close semantics.
+    ///
+    /// On Turso, do not call it again after any error. [`DatabaseError::CheckpointIncomplete`] is one
+    /// of them, but other errors of the checkpoint carry the same risk: a second checkpoint can
+    /// truncate the only durable copy of commits. Drop every handle to the file instead.
     ///
     /// # Errors
     ///
