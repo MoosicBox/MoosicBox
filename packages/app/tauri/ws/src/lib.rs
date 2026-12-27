@@ -5,7 +5,11 @@
 //!
 //! # Features
 //!
-//! * Automatic reconnection with exponential backoff on connection failures
+//! * Automatic reconnection with exponential backoff on connection failures, and when
+//!   the server stops answering, the computer slept or the network changed
+//! * One [`Outbox`] across connections: what's sent while there is none goes out over
+//!   the next one, unless it waited too long
+//! * TLS with the certificate authorities of the operating system, and extra ones
 //! * Async/await based API using tokio
 //! * Message multiplexing with separate send/receive channels
 //! * Graceful cancellation and connection closing
@@ -41,26 +45,67 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
-use std::future::Future;
-use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use futures_channel::mpsc::UnboundedSender;
-use futures_util::{StreamExt as _, future, pin_mut};
+use futures_util::{SinkExt as _, StreamExt as _};
 use switchy_async::{
     select,
     sync::mpsc::{SendError, Sender},
-    time::sleep,
+    time::{sleep, timeout},
     util::CancellationToken,
 };
 use thiserror::Error;
 use tokio_tungstenite::tungstenite::http::StatusCode;
-use tokio_tungstenite::{
-    connect_async,
-    tungstenite::{Error, Message},
+use tokio_tungstenite::tungstenite::{
+    Error, Message, client::IntoClientRequest as _, handshake::client::Request,
 };
+
+mod clock;
+mod connection;
+mod outbox;
+
+use clock::{Moment, Surroundings};
+use connection::{Connection, connect};
+pub use connection::{WebSocket, open};
+use outbox::Outgoing;
+pub use outbox::{MAX_MESSAGE_SIZE, Outbox, OutgoingMessage};
+
+/// How the connection is watched.
+#[derive(Debug, Clone, Copy)]
+struct Timing {
+    /// How long connecting may take.
+    connect: Duration,
+    /// How often the server is pinged.
+    ping: Duration,
+    /// How long the server may show no sign of life.
+    silence: Duration,
+    /// How long the server may take to answer when the connection is in doubt.
+    answer: Duration,
+    /// How long, instead of these two, a server may be silent over a message if it answers
+    /// nothing until it's done with it. A `UPnP` renderer may take half a minute, and the
+    /// next command waits for it.
+    busy: Duration,
+    /// How often to look at all this.
+    check: Duration,
+    /// How long a connection must have lasted for the next one to be made at once.
+    settled: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            connect: Duration::from_secs(10),
+            ping: Duration::from_secs(5),
+            silence: Duration::from_secs(15),
+            answer: Duration::from_secs(3),
+            busy: Duration::from_mins(1),
+            check: Duration::from_secs(1),
+            settled: Duration::from_secs(5),
+        }
+    }
+}
 
 fn reconnect_delay(retry_attempt: u32) -> Duration {
     let exponent = retry_attempt.saturating_sub(1).min(5);
@@ -91,6 +136,10 @@ pub enum ConnectWsError {
     /// The websocket connection was rejected with an HTTP 401 Unauthorized response.
     #[error("Unauthorized")]
     Unauthorized,
+    /// The server sent a message over the limit. It would do so again after
+    /// connecting again, so this isn't retried.
+    #[error("The server sent more than the app can take at once: {0}")]
+    MessageTooLarge(String),
 }
 
 /// Messages that can be sent or received over a websocket connection.
@@ -106,6 +155,9 @@ pub enum WsMessage {
 /// Error type for websocket send operations.
 #[derive(Debug, Error)]
 pub enum WebsocketSendError {
+    /// The message, of this many bytes, is over [`MAX_MESSAGE_SIZE`].
+    #[error("too much to send at once ({} MiB, the limit is {} MiB)", .0.div_ceil(1024 * 1024), MAX_MESSAGE_SIZE / 1024 / 1024)]
+    TooLarge(usize),
     /// An unknown error occurred during the send operation.
     #[error("Unknown: {0}")]
     Unknown(String),
@@ -147,7 +199,7 @@ pub enum CloseError {
 /// A handle to a websocket connection that allows sending messages and closing the connection.
 #[derive(Clone)]
 pub struct WsHandle {
-    sender: Arc<RwLock<Option<UnboundedSender<WsMessage>>>>,
+    outbox: Outbox,
     cancellation_token: CancellationToken,
 }
 
@@ -160,43 +212,35 @@ impl WsHandle {
     pub fn close(&self) {
         self.cancellation_token.cancel();
     }
+
+    /// Queues a message for this connection, or the next if this one ends.
+    ///
+    /// # Errors
+    ///
+    /// * Returns [`WebsocketSendError::TooLarge`] if the message is too large to send
+    pub fn queue(&self, message: OutgoingMessage) -> Result<(), WebsocketSendError> {
+        self.outbox.push(message)
+    }
 }
 
 #[async_trait]
 impl WebsocketSender for WsHandle {
-    /// Sends a text message over the websocket connection.
+    /// Queues a text message for this connection, or the next if this one ends.
     ///
     /// # Errors
     ///
-    /// * Returns [`WebsocketSendError::Unknown`] if the send operation fails
-    ///
-    /// # Panics
-    ///
-    /// * Panics if the internal `RwLock` is poisoned
+    /// * Returns [`WebsocketSendError::TooLarge`] if the message is too large to send
     async fn send(&self, data: &str) -> Result<(), WebsocketSendError> {
-        if let Some(sender) = self.sender.read().unwrap().as_ref() {
-            sender
-                .unbounded_send(WsMessage::TextMessage(data.to_string()))
-                .map_err(|e| WebsocketSendError::Unknown(e.to_string()))?;
-        }
-        Ok(())
+        self.queue(OutgoingMessage::new(data))
     }
 
-    /// Sends a ping message over the websocket connection.
+    /// Has the server pinged.
     ///
     /// # Errors
     ///
-    /// * Returns [`WebsocketSendError::Unknown`] if the send operation fails
-    ///
-    /// # Panics
-    ///
-    /// * Panics if the internal `RwLock` is poisoned
+    /// * Never fails
     async fn ping(&self) -> Result<(), WebsocketSendError> {
-        if let Some(sender) = self.sender.read().unwrap().as_ref() {
-            sender
-                .unbounded_send(WsMessage::Ping)
-                .map_err(|e| WebsocketSendError::Unknown(e.to_string()))?;
-        }
+        self.outbox.ping();
         Ok(())
     }
 }
@@ -221,7 +265,9 @@ fn encode_query_value(value: &str) -> String {
 pub struct WsClient {
     url: String,
     authorization: Option<String>,
-    sender: Arc<RwLock<Option<UnboundedSender<WsMessage>>>>,
+    root_certificates: Vec<Vec<u8>>,
+    timing: Timing,
+    outbox: Outbox,
     cancellation_token: CancellationToken,
 }
 
@@ -231,13 +277,18 @@ impl WsClient {
     /// Returns a tuple containing the client and a handle to control the connection.
     #[must_use]
     pub fn new(url: String) -> (Self, WsHandle) {
-        Self::new_inner(url, CancellationToken::new())
+        Self::with_outbox(url, Outbox::default())
     }
 
-    fn new_inner(url: String, cancellation_token: CancellationToken) -> (Self, WsHandle) {
-        let sender = Arc::new(RwLock::new(None));
+    /// Creates a new websocket client that sends what is in `outbox`, which only one
+    /// client may do at a time.
+    ///
+    /// Returns a tuple containing the client and a handle to control the connection.
+    #[must_use]
+    pub fn with_outbox(url: String, outbox: Outbox) -> (Self, WsHandle) {
+        let cancellation_token = CancellationToken::new();
         let handle = WsHandle {
-            sender: sender.clone(),
+            outbox: outbox.clone(),
             cancellation_token: cancellation_token.clone(),
         };
 
@@ -245,7 +296,9 @@ impl WsClient {
             Self {
                 url,
                 authorization: None,
-                sender,
+                root_certificates: vec![],
+                timing: Timing::default(),
+                outbox,
                 cancellation_token,
             },
             handle,
@@ -270,8 +323,16 @@ impl WsClient {
         self
     }
 
+    /// Trusts these certificate authorities (DER), on top of those the operating system
+    /// trusts. All of them have to be valid certificates.
+    #[must_use]
+    pub fn with_root_certificates(mut self, certificates: Vec<Vec<u8>>) -> Self {
+        self.root_certificates = certificates;
+        self
+    }
+
     async fn message_handler(
-        tx: Sender<WsMessage>,
+        tx: &Sender<WsMessage>,
         m: Message,
     ) -> Result<(), SendError<WsMessage>> {
         log::trace!("Received WebSocket message");
@@ -304,10 +365,7 @@ impl WsClient {
     /// # Errors
     ///
     /// * Returns [`ConnectWsError::Unauthorized`] if the websocket connection is unauthorized
-    ///
-    /// # Panics
-    ///
-    /// * Panics if the internal `RwLock` is poisoned
+    /// * Returns [`ConnectWsError::MessageTooLarge`] if the server sent a message over the limit
     ///
     /// # Examples
     ///
@@ -340,11 +398,13 @@ impl WsClient {
     /// Starts the websocket connection and reports reconnect attempts.
     ///
     /// `on_reconnect` receives the one-based retry attempt after a failed
-    /// handshake. Cancellation prevents further callback publication.
+    /// handshake, or when the connection was lost. Cancellation prevents
+    /// further callback publication.
     ///
     /// # Errors
     ///
     /// * Returns [`ConnectWsError::Unauthorized`] if authentication is rejected
+    /// * Returns [`ConnectWsError::MessageTooLarge`] if the server sent a message over the limit
     pub async fn start_with_lifecycle(
         &self,
         client_id: Option<String>,
@@ -354,165 +414,92 @@ impl WsClient {
         on_reconnect: impl Fn(u32) + Send + 'static,
         tx: Sender<WsMessage>,
     ) -> Result<(), ConnectWsError> {
-        self.start_handler(
-            client_id,
-            signature_token,
-            profile,
-            Self::message_handler,
-            on_start,
-            on_reconnect,
-            tx,
+        // Only a tunnel needs a client ID. Its server hands messages on, and is never busy
+        let tunnel = client_id.is_some();
+        let url = self.connect_url(client_id, signature_token, &profile);
+        let cancelled = self.cancellation_token.cancelled();
+        select!(
+            result = self.run(&url, tunnel, on_start, on_reconnect, tx) => result,
+            () = cancelled => {
+                log::debug!("WebSocket client closed");
+                Ok(())
+            }
         )
-        .await
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        clippy::too_many_lines,
-        clippy::cognitive_complexity
-    )]
-    async fn start_handler<T, O>(
+    fn connect_url(
         &self,
         client_id: Option<String>,
         signature_token: Option<String>,
-        profile: String,
-        handler: fn(sender: Sender<T>, m: Message) -> O,
-        on_start: impl Fn() + Send + 'static,
-        on_reconnect: impl Fn(u32) + Send + 'static,
-        tx: Sender<T>,
-    ) -> Result<(), ConnectWsError>
-    where
-        T: Send + 'static,
-        O: Future<Output = Result<(), SendError<T>>> + Send + 'static,
-    {
-        let url = self.url.clone();
-        let sender_arc = self.sender.clone();
-        let cancellation_token = self.cancellation_token.clone();
+        profile: &str,
+    ) -> String {
+        let client = client_id.map_or_else(String::new, |id| {
+            let signature =
+                signature_token.map_or_else(String::new, |token| format!("&signature={token}"));
+            format!("&clientId={id}{signature}")
+        });
+        let authorization = self
+            .authorization
+            .as_deref()
+            .map_or_else(String::new, |token| {
+                format!("&authorization={}", encode_query_value(token))
+            });
+        format!(
+            "{}?moosicboxProfile={profile}{client}{authorization}",
+            self.url
+        )
+    }
 
+    /// Connects again and again, until something can't be helped by that.
+    async fn run(
+        &self,
+        url: &str,
+        tunnel: bool,
+        on_start: impl Fn() + Send,
+        on_reconnect: impl Fn(u32) + Send,
+        tx: Sender<WsMessage>,
+    ) -> Result<(), ConnectWsError> {
         let mut retry_attempt = 0_u32;
+        let mut server = None;
 
         loop {
-            let close_token = CancellationToken::new();
+            // Also whatever an earlier client left when it was stopped
+            self.outbox.connection_ended();
 
-            let (txf, rxf) = futures_channel::mpsc::unbounded();
-
-            sender_arc.write().unwrap().replace(txf.clone());
-
-            let profile_param = format!("?moosicboxProfile={profile}");
-            let client_id_param = client_id
-                .as_ref()
-                .map_or_else(String::new, |id| format!("&clientId={id}"));
-            let signature_token_param = if client_id.is_some() {
-                signature_token
-                    .as_ref()
-                    .map_or_else(String::new, |token| format!("&signature={token}"))
-            } else {
-                String::new()
-            };
-            let authorization_param = self
-                .authorization
-                .as_deref()
-                .map_or_else(String::new, |token| {
-                    format!("&authorization={}", encode_query_value(token))
-                });
-            let url = format!(
-                "{url}{profile_param}{client_id_param}{signature_token_param}{authorization_param}"
-            );
             log::debug!("Connecting to WebSocket server");
-            #[allow(clippy::redundant_pub_crate)]
-            match select!(
-                resp = connect_async(url) => resp,
-                () = cancellation_token.cancelled() => {
-                    log::debug!("Cancelling connect");
-                    break;
-                }
-            ) {
-                Ok((ws_stream, _)) => {
-                    log::debug!("WebSocket handshake has been successfully completed");
-                    on_start();
+            let connected = timeout(self.timing.connect, self.connect(url))
+                .await
+                .unwrap_or_else(|_| Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into()));
 
+            match connected {
+                Ok(mut connection) => {
+                    connection.prompt |= tunnel;
                     if retry_attempt > 0 {
                         log::info!("WebSocket successfully reconnected");
-                        retry_attempt = 0;
                     }
+                    server = Some(connection.server);
+                    let started = Moment::now();
+                    on_start();
 
-                    let (write, read) = ws_stream.split();
-
-                    let ws_writer = rxf
-                        .map(|message| match message {
-                            WsMessage::TextMessage(message) => {
-                                moosicbox_logging::debug_or_trace!(
-                                    ("Sending text packet from request"),
-                                    ("Sending text packet from request message={message}")
-                                );
-                                Ok(Message::Text(message.into()))
-                            }
-                            WsMessage::Message(bytes) => {
-                                log::debug!("Sending packet from request");
-                                Ok(Message::Binary(bytes.to_vec().into()))
-                            }
-                            WsMessage::Ping => {
-                                log::trace!("Sending ping");
-                                Ok(Message::Ping(vec![].into()))
-                            }
-                        })
-                        .forward(write);
-
-                    let ws_reader = read.for_each(|m| async {
-                        let m = match m {
-                            Ok(m) => m,
-                            Err(e) => {
-                                log::error!("Send Loop error: {e:?}");
-                                close_token.cancel();
-                                return;
-                            }
-                        };
-
-                        // In the order they arrive: a download that starts and
-                        // fails at once must be heard starting, then failing
-                        if let Err(e) = handler(tx.clone(), m).await {
-                            log::error!("Handler Send Loop error: {e:?}");
-                            close_token.cancel();
+                    let surroundings = Surroundings::new(server);
+                    match self.run_connection(connection, surroundings, &tx).await {
+                        Err(Error::Capacity(e)) => {
+                            log::error!("The server sent a message over the limit: {e}");
+                            return Err(ConnectWsError::MessageTooLarge(e.to_string()));
                         }
-                    });
-
-                    let pinger = switchy_async::runtime::Handle::current().spawn_with_name("ws: pinger", {
-                        let txf = txf.clone();
-                        let close_token = close_token.clone();
-                        let cancellation_token = cancellation_token.clone();
-
-                        async move {
-                            loop {
-                                select!(
-                                    () = close_token.cancelled() => { break; }
-                                    () = cancellation_token.cancelled() => { break; }
-                                    () = tokio::time::sleep(std::time::Duration::from_secs(5)) => {
-                                        log::trace!("Sending ping to server");
-                                        if let Err(e) = txf.unbounded_send(WsMessage::Ping) {
-                                            log::error!("Pinger Send Loop error: {e:?}");
-                                            close_token.cancel();
-                                            break;
-                                        }
-                                    }
-                                );
-                            }
-                        }
-                    });
-
-                    pin_mut!(ws_writer, ws_reader);
-                    select!(
-                        () = close_token.cancelled() => {}
-                        () = cancellation_token.cancelled() => {}
-                        _ = future::select(ws_writer, ws_reader) => {}
-                    );
-                    if !close_token.is_cancelled() {
-                        close_token.cancel();
+                        Err(e) => log::warn!("WebSocket connection lost: {e}"),
+                        Ok(()) => log::info!("WebSocket connection closed"),
                     }
-                    log::debug!("start_handler: Waiting for pinger to finish...");
-                    if let Err(e) = pinger.await {
-                        log::warn!("start_handler: Pinger failed to finish: {e:?}");
+                    // The connection can end in the moment it's closed from here
+                    if self.cancellation_token.is_cancelled() {
+                        return Ok(());
                     }
-                    log::info!("WebSocket connection closed");
+                    if started.elapsed() >= self.timing.settled {
+                        retry_attempt = 1;
+                        on_reconnect(retry_attempt);
+                        continue;
+                    }
+                    retry_attempt = retry_attempt.saturating_add(1);
                 }
                 Err(Error::Http(response)) if response.status() == StatusCode::UNAUTHORIZED => {
                     log::warn!("WebSocket authentication required");
@@ -520,44 +507,145 @@ impl WsClient {
                 }
                 Err(err) => {
                     retry_attempt = retry_attempt.saturating_add(1);
-                    on_reconnect(retry_attempt);
                     if retry_attempt == 1 {
-                        log::warn!("WebSocket connection unavailable; reconnecting");
+                        log::warn!("WebSocket connection unavailable; reconnecting: {err}");
                     } else {
                         log::debug!("WebSocket reconnect attempt {retry_attempt} failed: {err}");
-                    }
-                    if let Error::Http(response) = err {
-                        log::warn!(
-                            "WebSocket handshake rejected with status {}",
-                            response.status()
-                        );
-                    } else {
-                        log::debug!("Failed to connect to websocket server: {err}");
                     }
                 }
             }
 
-            if retry_attempt > 0 {
-                let delay = reconnect_delay(retry_attempt);
-                select!(
-                    () = sleep(delay) => {}
-                    () = cancellation_token.cancelled() => {
-                        log::debug!("Cancelling retry");
-                        break;
-                    }
-                );
+            on_reconnect(retry_attempt);
+            select!(
+                () = sleep(reconnect_delay(retry_attempt)) => {}
+                () = self.surroundings_change(Surroundings::new(server)) => {}
+            );
+        }
+    }
+
+    async fn connect(&self, url: &str) -> Result<Connection, Error> {
+        let request: Request = url.into_client_request()?;
+        connect(request, &self.root_certificates).await
+    }
+
+    /// Waits until the computer was asleep, or reaches the server another way.
+    async fn surroundings_change(&self, mut surroundings: Surroundings) {
+        loop {
+            sleep(self.timing.check).await;
+            if surroundings.changed(self.timing.check) {
+                log::debug!("Woke up, or the network changed");
+                return;
             }
         }
+    }
 
-        log::debug!("Handler closed");
+    /// Sends and receives until the connection ends.
+    async fn run_connection(
+        &self,
+        connection: Connection,
+        surroundings: Surroundings,
+        tx: &Sender<WsMessage>,
+    ) -> Result<(), Error> {
+        let Connection {
+            stream,
+            last_seen,
+            prompt,
+            ..
+        } = connection;
+        let (mut write, mut read) = stream.split();
 
-        Ok(())
+        let writer = async {
+            loop {
+                let message = match self.outbox.next().await {
+                    Outgoing::Text(message) => {
+                        moosicbox_logging::debug_or_trace!(
+                            ("Sending text packet from request"),
+                            ("Sending text packet from request message={message}")
+                        );
+                        Message::Text(message.into())
+                    }
+                    Outgoing::Ping(payload) => Message::Ping(Bytes::copy_from_slice(&payload)),
+                };
+                write.send(message).await?;
+            }
+        };
+
+        // In the order they arrive: a download that starts and fails at once must be
+        // heard starting, then failing
+        let reader = async {
+            while let Some(message) = read.next().await {
+                let message = message?;
+                if let Message::Pong(payload) = &message {
+                    self.outbox.confirm(payload);
+                }
+                if let Err(e) = Self::message_handler(tx, message).await {
+                    log::error!("Handler Send Loop error: {e:?}");
+                    break;
+                }
+            }
+            Ok(())
+        };
+
+        select!(
+            result = writer => result,
+            result = reader => result,
+            () = self.watch(&last_seen, surroundings, prompt) => {
+                Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into())
+            }
+        )
+    }
+
+    /// Pings the server until it doesn't answer. `prompt` tells whether it does so while
+    /// it's busy.
+    async fn watch(
+        &self,
+        last_seen: &connection::LastSeen,
+        mut surroundings: Surroundings,
+        prompt: bool,
+    ) {
+        let mut pinged = Moment::now();
+        // The ping sent since the connection is in doubt, and when that was
+        let mut doubt: Option<(u64, Moment)> = None;
+
+        loop {
+            sleep(self.timing.check).await;
+            let busy = !prompt && self.outbox.is_unconfirmed();
+            let patience = |usual| if busy { self.timing.busy } else { usual };
+
+            // What came in before says nothing about the connection now, and neither does
+            // that nothing came in while the computer slept
+            if surroundings.changed(self.timing.check) && doubt.is_none() {
+                log::debug!("Woke up, or the network changed: checking the connection");
+                doubt = Some((self.outbox.ping(), Moment::now()));
+            }
+            if let Some((ping, since)) = doubt {
+                if self.outbox.is_answered(ping) {
+                    doubt = None;
+                } else if since.elapsed() > patience(self.timing.answer) {
+                    return;
+                }
+            } else if last_seen.elapsed() > patience(self.timing.silence) {
+                return;
+            }
+
+            if pinged.elapsed() >= self.timing.ping {
+                log::trace!("Sending ping to server");
+                self.outbox.ping();
+                pinged = Moment::now();
+            }
+        }
     }
 }
 
 #[cfg(test)]
+mod server_tests;
+
+#[cfg(test)]
 mod tests {
-    use std::io::{Read as _, Write as _};
+    use std::{
+        io::{Read as _, Write as _},
+        sync::Arc,
+    };
 
     use super::*;
     use switchy_async::sync::mpsc;
@@ -900,7 +988,7 @@ mod tests {
         let text = "hello world".to_string();
         let message = Message::Text(text.clone().into());
 
-        let result = WsClient::message_handler(tx, message).await;
+        let result = WsClient::message_handler(&tx, message).await;
 
         assert!(result.is_ok());
         let received = rx.recv_async().await.unwrap();
@@ -916,7 +1004,7 @@ mod tests {
         let data = vec![1u8, 2, 3, 4, 5];
         let message = Message::Binary(data.clone().into());
 
-        let result = WsClient::message_handler(tx, message).await;
+        let result = WsClient::message_handler(&tx, message).await;
 
         assert!(result.is_ok());
         let received = rx.recv_async().await.unwrap();
@@ -931,7 +1019,7 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded();
         let message = Message::Ping(vec![].into());
 
-        let result = WsClient::message_handler(tx, message).await;
+        let result = WsClient::message_handler(&tx, message).await;
 
         assert!(result.is_ok());
         let received = rx.recv_async().await.unwrap();
@@ -943,7 +1031,7 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded();
         let message = Message::Pong(vec![].into());
 
-        let result = WsClient::message_handler(tx, message).await;
+        let result = WsClient::message_handler(&tx, message).await;
 
         assert!(result.is_ok());
         // Pong messages should not be forwarded
@@ -955,119 +1043,18 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded();
         let message = Message::Close(None);
 
-        let result = WsClient::message_handler(tx, message).await;
+        let result = WsClient::message_handler(&tx, message).await;
 
         assert!(result.is_ok());
         // The server closing is not a message for the app
         assert!(rx.try_recv().is_err());
     }
 
-    #[test_log::test(switchy_async::test)]
-    async fn test_ws_handle_send_with_no_sender() {
-        let handle = WsHandle {
-            sender: Arc::new(RwLock::new(None)),
-            cancellation_token: CancellationToken::new(),
-        };
-
-        // Send should succeed silently when there's no sender
-        let result = handle.send("test message").await;
-        assert!(result.is_ok());
-    }
-
-    #[test_log::test(switchy_async::test)]
-    async fn test_ws_handle_send_with_active_sender() {
-        let (tx, mut rx) = futures_channel::mpsc::unbounded();
-        let handle = WsHandle {
-            sender: Arc::new(RwLock::new(Some(tx))),
-            cancellation_token: CancellationToken::new(),
-        };
-
-        let result = handle.send("test message").await;
-
-        assert!(result.is_ok());
-        let received = rx.try_recv().unwrap();
-        match received {
-            WsMessage::TextMessage(s) => assert_eq!(s, "test message"),
-            _ => panic!("Expected TextMessage"),
-        }
-    }
-
-    #[test_log::test(switchy_async::test)]
-    async fn test_ws_handle_send_with_closed_channel() {
-        let (tx, rx) = futures_channel::mpsc::unbounded();
-        // Close the receiver to simulate channel being closed
-        drop(rx);
-
-        let handle = WsHandle {
-            sender: Arc::new(RwLock::new(Some(tx))),
-            cancellation_token: CancellationToken::new(),
-        };
-
-        let result = handle.send("test message").await;
-
-        assert!(result.is_err());
-        match result {
-            Err(WebsocketSendError::Unknown(msg)) => {
-                assert!(msg.contains("send"));
-            }
-            _ => panic!("Expected Unknown error"),
-        }
-    }
-
-    #[test_log::test(switchy_async::test)]
-    async fn test_ws_handle_ping_with_no_sender() {
-        let handle = WsHandle {
-            sender: Arc::new(RwLock::new(None)),
-            cancellation_token: CancellationToken::new(),
-        };
-
-        // Ping should succeed silently when there's no sender
-        let result = handle.ping().await;
-        assert!(result.is_ok());
-    }
-
-    #[test_log::test(switchy_async::test)]
-    async fn test_ws_handle_ping_with_active_sender() {
-        let (tx, mut rx) = futures_channel::mpsc::unbounded();
-        let handle = WsHandle {
-            sender: Arc::new(RwLock::new(Some(tx))),
-            cancellation_token: CancellationToken::new(),
-        };
-
-        let result = handle.ping().await;
-
-        assert!(result.is_ok());
-        let received = rx.try_recv().unwrap();
-        assert!(matches!(received, WsMessage::Ping));
-    }
-
-    #[test_log::test(switchy_async::test)]
-    async fn test_ws_handle_ping_with_closed_channel() {
-        let (tx, rx) = futures_channel::mpsc::unbounded();
-        // Close the receiver to simulate channel being closed
-        drop(rx);
-
-        let handle = WsHandle {
-            sender: Arc::new(RwLock::new(Some(tx))),
-            cancellation_token: CancellationToken::new(),
-        };
-
-        let result = handle.ping().await;
-
-        assert!(result.is_err());
-        match result {
-            Err(WebsocketSendError::Unknown(msg)) => {
-                assert!(msg.contains("send"));
-            }
-            _ => panic!("Expected Unknown error"),
-        }
-    }
-
     #[test_log::test]
     fn test_ws_handle_close_cancels_token() {
         let token = CancellationToken::new();
         let handle = WsHandle {
-            sender: Arc::new(RwLock::new(None)),
+            outbox: Outbox::default(),
             cancellation_token: token.clone(),
         };
 
@@ -1077,18 +1064,14 @@ mod tests {
     }
 
     #[test_log::test]
-    fn test_ws_client_new_returns_client_and_handle_with_shared_state() {
+    fn test_ws_client_new_returns_client_and_handle_with_shared_outbox() {
         let (client, handle) = WsClient::new("ws://localhost:8080".to_string());
 
         // Verify the URL is set correctly
         assert_eq!(client.url, "ws://localhost:8080");
 
-        // Verify sender is initially None
-        assert!(client.sender.read().unwrap().is_none());
-        assert!(handle.sender.read().unwrap().is_none());
-
-        // Verify they share the same sender Arc
-        assert!(Arc::ptr_eq(&client.sender, &handle.sender));
+        handle.queue(OutgoingMessage::new("hello")).unwrap();
+        assert!(!client.outbox.is_empty());
     }
 
     #[test_log::test]
@@ -1111,7 +1094,7 @@ mod tests {
         drop(rx);
 
         let message = Message::Text("test".to_string().into());
-        let result = WsClient::message_handler(tx, message).await;
+        let result = WsClient::message_handler(&tx, message).await;
 
         // Should return an error when the channel is closed
         assert!(result.is_err());

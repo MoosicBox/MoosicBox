@@ -196,8 +196,13 @@ The web interface supports additional deployment options:
 | `WINDOW_X`      | Initial window X position                                    | -        |
 | `WINDOW_Y`      | Initial window Y position                                    | -        |
 | `MAX_THREADS`   | Maximum blocking threads                                     | `64`     |
+| `EXTRA_CA_FILE` | PEM file with CAs to trust on top of the system's             | -        |
 | `TOKIO_CONSOLE` | `0` turns off the tokio console (`console-subscriber` only)  | -        |
 | `RUST_LOG`      | Logging configuration                                        | -        |
+
+For a server with a certificate of a private CA, add the CA to the operating system's
+store, or name its certificate in `EXTRA_CA_FILE` (which has no effect on Android, or on
+what a web view loads by itself). Certificates are always checked.
 
 Note: Server connection settings are configured through the in-app settings interface rather than environment variables.
 

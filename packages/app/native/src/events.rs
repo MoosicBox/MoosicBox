@@ -164,13 +164,11 @@ async fn handle_local_playback_event(
 
     if is_local_app_playback(state, playback_id).await
         && let Some(handle) = state.ws_handle.read().await.clone()
-        && let Err(e) = state
-            .send_ws_message(
-                &handle,
-                InboundPayload::UpdateSession(UpdateSessionPayload { payload: update }),
-                false,
-            )
-            .await
+        && let Err(e) = state.send_ws_message(
+            &handle,
+            InboundPayload::UpdateSession(UpdateSessionPayload { payload: update }),
+            false,
+        )
     {
         log::error!("Failed to propagate UpdateSession ws message: {e:?}");
     }
@@ -430,6 +428,14 @@ async fn refresh_search_results() {
     if let Err(e) = renderer.render(view).await {
         log::error!("Failed to render search results: {e:?}");
     }
+}
+
+/// Tells the user that what they did may not have got to the server.
+pub async fn commands_not_sent() {
+    crate::actions::show(moosicbox_app_native_ui::toast(
+        "Couldn't reach the server, so your last change may be missing there",
+    ))
+    .await;
 }
 
 /// Shows a connection status change in the sidebar, on the home page and

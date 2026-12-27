@@ -8,7 +8,12 @@ The MoosicBox Tauri WebSocket package provides:
 
 - **WebSocket Client**: Tauri-specific async WebSocket client with message handling
 - **Real-time Communication**: Live updates and messaging for Tauri applications
-- **Connection Management**: Automatic reconnection and error handling
+- **Connection Management**: Automatic reconnection, also when the server stops answering,
+  the computer slept or the network changed
+- **One Outbox**: What is sent while there is no connection goes out over the next one,
+  unless it waited for more than 30 seconds or two connections ended on it. The server
+  confirms what it has; through a tunnel, that's the tunnel's server
+- **Private CAs**: Trusts the operating system's certificate store and extra certificates
 - **Cancellation Support**: Graceful shutdown via cancellation tokens
 
 ## Installation
@@ -64,12 +69,19 @@ handle.close();
 ### `WsClient`
 
 - `new(url: String) -> (Self, WsHandle)`: Creates a new WebSocket client and handle
+- `with_outbox(url: String, outbox: Outbox) -> (Self, WsHandle)`: The same, sending what is in `outbox`
+- `with_root_certificates(certificates: Vec<Vec<u8>>) -> Self`: Trusts these CAs (DER) as well
 - `with_cancellation_token(token: CancellationToken) -> Self`: Sets a custom cancellation token
 - `start(...)`: Starts the WebSocket connection with automatic reconnection
+
+### `open(request: Request, extra_roots: &[Vec<u8>]) -> Result<WebSocket, Error>`
+
+Opens another WebSocket of the server, with the same trust in certificates.
 
 ### `WsHandle`
 
 - `close()`: Closes the WebSocket connection
+- `queue(message: OutgoingMessage)`: Sends a message, which may replace others that wait
 - Implements `WebsocketSender` trait
 
 ### `WebsocketSender` trait
@@ -79,11 +91,13 @@ handle.close();
 
 ### `WebsocketSendError` enum
 
+- `TooLarge(usize)`: Returned for a message over `MAX_MESSAGE_SIZE` (8 MiB)
 - `Unknown(String)`: Returned when a send or ping operation fails
 
 ### `ConnectWsError` enum
 
 - `Unauthorized`: Returned by `WsClient::start` when the server rejects the WebSocket handshake with HTTP 401
+- `MessageTooLarge`: Returned by `WsClient::start` when the server sends more than 64 MiB at once
 
 ### `WsMessage` enum
 

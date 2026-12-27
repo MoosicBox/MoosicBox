@@ -25,18 +25,23 @@ switchy_async = { workspace = true, features = [
     "util",
 ] }
 
-async-trait       = { workspace = true }
-bytes             = { workspace = true }
-futures-channel   = { workspace = true }
-futures-util      = { workspace = true }
-log               = { workspace = true }
-thiserror         = { workspace = true, features = ["std"] }
-tokio             = { workspace = true, features = ["macros", "time", "tracing"] }
-tokio-tungstenite = { workspace = true }
+switchy_time = { workspace = true, features = ["std"] }
+
+async-trait              = { workspace = true }
+bytes                    = { workspace = true }
+futures-util             = { workspace = true, features = ["sink"] }
+log                      = { workspace = true }
+rustls                   = { workspace = true }
+rustls-platform-verifier = { workspace = true }
+thiserror                = { workspace = true, features = ["std"] }
+tokio                    = { workspace = true, features = ["macros", "net", "time", "tracing"] }
+tokio-tungstenite        = { workspace = true }
 
 [dev-dependencies]
-test-log = { workspace = true }
-tokio    = { workspace = true, features = ["rt-multi-thread"] }
+pretty_assertions = { workspace = true }
+rcgen             = { workspace = true }
+test-log          = { workspace = true }
+tokio             = { workspace = true, features = ["rt-multi-thread"] }
 
 [features]
 default = []
@@ -44,4 +49,5 @@ default = []
 fail-on-warnings = [
     "moosicbox_logging/fail-on-warnings",
     "switchy_async/fail-on-warnings",
+    "switchy_time/fail-on-warnings",
 ]

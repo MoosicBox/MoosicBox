@@ -208,8 +208,9 @@ pub async fn monitor_server(
     }
 
     log::debug!("spectrum: monitoring the server's pipeline {pipeline}");
-    let (mut stream, _) = switchy::unsync::select! {
-        connected = tokio_tungstenite::connect_async(request).fuse() => connected?,
+    let extra_roots = switchy::http::reqwest::extra_ca_certificates();
+    let mut stream = switchy::unsync::select! {
+        connected = moosicbox_app_ws::open(request, extra_roots).fuse() => connected?,
         () = token.cancelled().fuse() => return Ok(()),
     };
 

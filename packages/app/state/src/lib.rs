@@ -49,7 +49,7 @@ use std::{
 };
 
 use hyperchad::state::sqlite::SqlitePersistence;
-use moosicbox_app_ws::{ConnectWsError, WsHandle};
+use moosicbox_app_ws::{ConnectWsError, Outbox, WsHandle};
 use moosicbox_audio_output::{AudioOutputInfo, AudioOutputScannerError};
 use moosicbox_audio_zone::models::{ApiAudioZoneWithSession, ApiPlayer};
 use moosicbox_music_models::PlaybackQuality;
@@ -62,7 +62,7 @@ use moosicbox_session::models::{
     ApiConnection, ApiPlaybackTarget, ApiSession, ApiUpdateSession, ApiUpdateSessionPlaylist,
     RegisterConnection, RegisterPlayer,
 };
-use moosicbox_ws::models::{InboundPayload, OutboundPayload};
+use moosicbox_ws::models::OutboundPayload;
 use serde::{Deserialize, Serialize};
 use switchy_async::sync::{RwLock, RwLockReadGuard};
 use switchy_async::util::CancellationToken;
@@ -81,6 +81,8 @@ pub use device_sign_in::{DeviceCredentials, REFRESH_EVERY};
 /// connections to `MoosicBox` servers, handling incoming/outgoing messages, and
 /// synchronizing playback state across clients.
 pub mod ws;
+
+mod in_order;
 
 type ApiPlayersMap = (ApiPlayer, PlayerType, AudioOutputInfo);
 
@@ -283,7 +285,8 @@ impl ConnectionConfig {
     /// The URL is compared without trailing slashes, so `http://host/` and
     /// `http://host` are the same server. The built-in server is
     /// [`BUILT_IN_SERVER_SCOPE`] whatever its address, so what's remembered
-    /// for it outlives the port it ran on.
+    /// for it outlives the port it ran on. Behind a tunnel, the client ID tells
+    /// one home from another at the same URL.
     #[must_use]
     pub fn server_scope(&self) -> String {
         let server = if self.built_in {
@@ -291,7 +294,11 @@ impl ConnectionConfig {
         } else {
             self.api_url.trim_end_matches('/')
         };
-        format!("{server}#{}", self.profile)
+        let home = match &self.client_id {
+            Some(client_id) if !self.built_in => format!("@{client_id}"),
+            _ => String::new(),
+        };
+        format!("{server}{home}#{}", self.profile)
     }
 
     /// Marks this as the connection to the server built into the app.
@@ -592,8 +599,13 @@ pub struct AppState {
     pub active_players: Arc<RwLock<Vec<PlaybackTargetSessionPlayer>>>,
     /// Current playback quality setting
     pub playback_quality: Arc<RwLock<Option<PlaybackQuality>>>,
-    /// Buffer for `WebSocket` messages sent before connection is established
-    pub ws_message_buffer: Arc<RwLock<Vec<InboundPayload>>>,
+    /// The messages for the server that weren't sent yet, or not confirmed. It lasts
+    /// until the app moves to another server.
+    ws_outbox: Arc<RwLock<Outbox>>,
+    /// Applies the server's messages in the order they came
+    ws_messages: Arc<in_order::InOrder>,
+    /// Applies the user's own updates in the order they were made
+    ws_updates: Arc<in_order::InOrder>,
     /// Currently selected playback target
     pub current_playback_target: Arc<RwLock<Option<PlaybackTarget>>>,
     /// List of all connections
@@ -641,6 +653,10 @@ pub struct AppState {
             >,
         >,
     >,
+    /// Listeners called when commands of the user couldn't be sent to the server
+    #[allow(clippy::type_complexity)]
+    pub on_commands_not_sent_listeners:
+        Vec<Arc<Box<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>>>,
     /// Currently selected session identifier
     pub current_session_id: Arc<RwLock<Option<u64>>>,
     /// [`ConnectionConfig::server_scope`] of the last activated connection,
@@ -739,7 +755,7 @@ impl std::fmt::Debug for AppState {
             )
             .field("active_players", &self.active_players)
             .field("playback_quality", &self.playback_quality)
-            .field("ws_message_buffer", &self.ws_message_buffer)
+            .field("ws_outbox", &self.ws_outbox)
             .field("current_playback_target", &self.current_playback_target)
             .field("current_connections", &self.current_connections)
             .field("pending_player_sessions", &self.pending_player_sessions)
@@ -990,7 +1006,7 @@ impl AppState {
         self.audio_zone_active_api_players.write().await.clear();
         self.pending_player_sessions.write().await.clear();
         self.current_players.write().await.clear();
-        self.ws_message_buffer.write().await.clear();
+        self.forget_messages().await;
 
         self.current_sessions.write().await.clear();
         self.forget_volumes().await;
@@ -1096,6 +1112,7 @@ impl AppState {
         self.set_connection_status(ConnectionStatus::ShuttingDown)
             .await;
         self.close_ws_connection().await?;
+        self.forget_messages().await;
         self.cancel_connection_tasks().await;
         self.connection_config.write().await.take();
         self.active_server.write().await.take();
@@ -1334,6 +1351,22 @@ impl AppState {
                 let listener = listener.clone();
                 let status = status.to_owned();
                 Box::pin(async move { listener(status).await })
+            })));
+        self
+    }
+
+    /// Adds a listener called when commands of the user were given up, since the
+    /// server couldn't be reached in time.
+    #[must_use]
+    pub fn with_on_commands_not_sent_listener<F: Future<Output = ()> + Send>(
+        mut self,
+        listener: impl Fn() -> F + Send + Sync + 'static,
+    ) -> Self {
+        let listener = Arc::new(Box::new(listener));
+        self.on_commands_not_sent_listeners
+            .push(Arc::new(Box::new(move || {
+                let listener = listener.clone();
+                Box::pin(async move { listener().await })
             })));
         self
     }

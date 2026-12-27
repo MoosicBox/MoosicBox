@@ -186,14 +186,11 @@ async fn propagate_playback_event(update: UpdateSession, to_plugin: bool) -> Res
             }),
         )?;
 
-        if let Err(e) = STATE
-            .send_ws_message(
-                &handle,
-                InboundPayload::UpdateSession(UpdateSessionPayload { payload: update }),
-                false,
-            )
-            .await
-        {
+        if let Err(e) = STATE.send_ws_message(
+            &handle,
+            InboundPayload::UpdateSession(UpdateSessionPayload { payload: update }),
+            false,
+        ) {
             log::error!("Failed to propagate UpdateSession ws message: {e:?}");
         }
     } else {

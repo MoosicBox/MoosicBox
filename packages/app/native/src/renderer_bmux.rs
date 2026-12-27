@@ -16,7 +16,11 @@ const MAX_BYTES: usize = 8 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(15);
 
 static CLIENT: LazyLock<Result<Client, reqwest::Error>> = LazyLock::new(|| {
-    Client::builder()
+    let mut client = Client::builder();
+    for certificate in switchy::http::reqwest::extra_ca_certificates() {
+        client = client.tls_certs_merge([reqwest::Certificate::from_der(certificate)?]);
+    }
+    client
         .redirect(reqwest::redirect::Policy::none())
         .timeout(TIMEOUT)
         .connect_timeout(Duration::from_secs(5))

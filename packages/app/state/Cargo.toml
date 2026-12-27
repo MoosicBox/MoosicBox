@@ -34,11 +34,11 @@ moosicbox_remote_library        = { workspace = true }
 moosicbox_session               = { workspace = true }
 
 moosicbox_upnp = { workspace = true, optional = true, features = ["player"] }
-moosicbox_ws = { workspace = true }
-switchy_async = { workspace = true, features = ["macros", "sync", "tokio"] }
-switchy_http = { workspace = true, features = ["json", "reqwest", "stream"] }
-switchy_time = { workspace = true, features = ["std"] }
-switchy_upnp = { workspace = true, optional = true }
+moosicbox_ws   = { workspace = true }
+switchy_async  = { workspace = true, features = ["macros", "sync", "tokio"] }
+switchy_http   = { workspace = true, features = ["json", "reqwest", "stream"] }
+switchy_time   = { workspace = true, features = ["std"] }
+switchy_upnp   = { workspace = true, optional = true }
 
 log        = { workspace = true }
 nanoid     = { workspace = true }
@@ -48,9 +48,22 @@ strum      = { workspace = true, features = ["std"] }
 thiserror  = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
-async-trait   = { workspace = true }
-switchy_async = { workspace = true, features = ["macros", "tokio"] }
-test-log      = { workspace = true }
+async-trait       = { workspace = true }
+futures-util      = { workspace = true, features = ["sink"] }
+pretty_assertions = { workspace = true }
+rcgen             = { workspace = true }
+rustls            = { workspace = true }
+switchy_async     = { workspace = true, features = ["macros", "tokio"] }
+test-log          = { workspace = true }
+tokio-tungstenite = { workspace = true }
+
+tokio = { workspace = true, features = [
+    "io-util",
+    "macros",
+    "net",
+    "rt-multi-thread",
+    "time",
+] }
 
 [features]
 default = ["all-sources", "upnp"]

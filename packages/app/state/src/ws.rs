@@ -7,7 +7,7 @@
 //! # Features
 //!
 //! * `WebSocket` connection initialization and teardown
-//! * Message queuing and buffering for unreliable connections
+//! * One queue of messages for the server, whatever becomes of the connection
 //! * Playback state synchronization across clients
 //! * Session and audio zone updates via `WebSocket` events
 //!
@@ -31,12 +31,12 @@
 #![allow(clippy::module_name_repetitions)]
 
 use moosicbox_app_ws::{
-    CloseError, WebsocketSendError, WebsocketSender as _, WsClient, WsHandle, WsMessage,
+    CloseError, Outbox, OutgoingMessage, WebsocketSendError, WsClient, WsHandle, WsMessage,
 };
 use moosicbox_audio_output::AudioOutputScannerError;
 use moosicbox_player::{DEFAULT_PLAYBACK_RETRY_OPTIONS, PlayerError};
 use moosicbox_session::models::{ApiSession, ApiUpdateSession};
-use moosicbox_ws::models::{EmptyPayload, InboundPayload, OutboundPayload};
+use moosicbox_ws::models::{EmptyPayload, InboundPayload, OutboundPayload, SetSeek};
 use serde::Serialize;
 use switchy_async::{task::JoinError, util::CancellationToken};
 use thiserror::Error;
@@ -164,7 +164,7 @@ impl AppState {
         {
             *self.ws_url.write().await = Some(ws_url.clone());
         }
-        let (client, handle) = WsClient::new(ws_url);
+        let (client, handle) = WsClient::with_outbox(ws_url, self.ws_outbox.read().await.clone());
 
         self.ws_handle.write().await.replace(handle.clone());
 
@@ -177,6 +177,7 @@ impl AppState {
         };
         let client = client
             .with_cancellation_token(token.clone())
+            .with_root_certificates(switchy_http::reqwest::extra_ca_certificates().to_vec())
             .with_authorization(authorization);
         let state = self.clone();
 
@@ -192,6 +193,10 @@ impl AppState {
                     None
                 }
             } {
+                if !state.is_active_connection_generation(generation) {
+                    log::debug!("Ignoring a message of a connection that was replaced");
+                    break;
+                }
                 match m {
                     WsMessage::TextMessage(message) => {
                         match serde_json::from_str::<OutboundPayload>(&message) {
@@ -284,14 +289,10 @@ impl AppState {
                                             InboundPayload::GetConnectionId(EmptyPayload {}),
                                             true,
                                         )
-                                        .await
                                     {
                                         log::error!(
                                             "Failed to send GetConnectionId WS message: {e:?}"
                                         );
-                                    }
-                                    if let Err(e) = state.flush_ws_message_buffer().await {
-                                        log::error!("Failed to flush WS message buffer: {e:?}");
                                     }
                                 }
                             },
@@ -347,15 +348,15 @@ impl AppState {
         Ok(())
     }
 
-    /// Queues a `WebSocket` message for sending or buffers it if not connected.
+    /// Sends a command of the user to the server, now or as soon as there is a
+    /// connection.
     ///
-    /// Sends the message immediately if a connection exists, otherwise adds it to the
-    /// message buffer to be sent when the connection is established.
+    /// While it waits, a later command that sets the same takes its place. When it
+    /// waited too long, it is given up, and the listeners for that are told.
     ///
     /// # Errors
     ///
-    /// * If fails to handle playback update
-    /// * If the websocket message fails to send
+    /// * If the message is too large to send
     ///
     /// # Panics
     ///
@@ -365,36 +366,68 @@ impl AppState {
         message: InboundPayload,
         handle_update: bool,
     ) -> Result<(), AppStateError> {
-        let handle = { self.ws_handle.read().await.clone() };
+        let outbox = self.ws_outbox.read().await.clone();
+        outbox
+            .push(outgoing(&message).command())
+            .map_err(SendWsMessageError::WebsocketSend)?;
+        self.watch_outbox(outbox);
 
-        if let Some(handle) = handle {
-            self.send_ws_message(&handle, message, handle_update)
-                .await?;
-        } else {
-            moosicbox_logging::debug_or_trace!(
-                ("queue_ws_message: pushing message to buffer: {message}"),
-                ("queue_ws_message: pushing message to buffer: {message:?}")
-            );
-            self.ws_message_buffer.write().await.push(message);
+        if handle_update {
+            self.apply_own_update(message);
         }
 
         Ok(())
     }
 
-    /// Sends a `WebSocket` message to the server.
+    /// Drops what gets too old in `outbox`, until nothing waits in it, and tells the
+    /// listeners when commands were among that.
+    fn watch_outbox(&self, outbox: Outbox) {
+        if !outbox.start_watching() {
+            return;
+        }
+        let state = self.clone();
+        switchy_async::runtime::Handle::current().spawn_with_name(
+            "moosicbox_app_state: watch unsent messages",
+            async move {
+                loop {
+                    switchy_async::time::sleep(std::time::Duration::from_secs(1)).await;
+                    let (dropped, waiting) = outbox.drop_old();
+                    if dropped > 0 {
+                        log::warn!("{dropped} commands could not be sent");
+                        for listener in &state.on_commands_not_sent_listeners {
+                            listener().await;
+                        }
+                    }
+                    if !waiting {
+                        break;
+                    }
+                }
+            },
+        );
+    }
+
+    /// Leaves behind what is meant for the server so far, and what it told: that means
+    /// nothing, or something else, with another server.
+    pub(crate) async fn forget_messages(&self) {
+        self.ws_messages.clear();
+        self.ws_updates.clear();
+        std::mem::take(&mut *self.ws_outbox.write().await).clear();
+    }
+
+    /// Sends a `WebSocket` message to the server that no user is waiting for.
     ///
-    /// Serializes and sends the message over the `WebSocket` connection. If `handle_update`
-    /// is true, also applies the update to local players asynchronously.
+    /// Queues the message for the `WebSocket` connection of `handle`, or the next one to
+    /// the same server. If `handle_update` is true, also applies the update to local
+    /// players asynchronously.
     ///
     /// # Errors
     ///
-    /// * If fails to handle playback update
-    /// * If the websocket message fails to send
+    /// * If the message is too large to send
     ///
     /// # Panics
     ///
     /// * If the websocket message serialization fails
-    pub async fn send_ws_message(
+    pub fn send_ws_message(
         &self,
         handle: &WsHandle,
         message: InboundPayload,
@@ -402,66 +435,39 @@ impl AppState {
     ) -> Result<(), AppStateError> {
         log::debug!("send_ws_message: handle_update={handle_update} message={message:?}");
 
-        if handle_update {
-            let message = message.clone();
-            let state = self.clone();
-            switchy_async::runtime::Handle::current().spawn_with_name(
-                "send_ws_message: handle_update",
-                async move {
-                    match &message {
-                        InboundPayload::UpdateSession(payload) => {
-                            state
-                                .handle_playback_update(&payload.payload.clone().into(), true)
-                                .await?;
-                        }
-                        InboundPayload::SetSeek(payload) => {
-                            #[allow(clippy::cast_precision_loss)]
-                            state
-                                .handle_playback_update(
-                                    &ApiUpdateSession {
-                                        session_id: payload.payload.session_id,
-                                        profile: payload.payload.profile.clone(),
-                                        playback_target: payload.payload.playback_target.clone(),
-                                        play: None,
-                                        stop: None,
-                                        name: None,
-                                        active: None,
-                                        playing: None,
-                                        position: None,
-                                        seek: Some(payload.payload.seek as f64),
-                                        volume: None,
-                                        playlist: None,
-                                        quality: None,
-                                        media_quality: None,
-                                        repeat: None,
-                                        shuffle: None,
-                                        buffering: None,
-                                    },
-                                    true,
-                                )
-                                .await?;
-                        }
-                        _ => {}
-                    }
-
-                    Ok::<_, AppStateError>(())
-                },
-            );
-        }
-
         handle
-            .send(&serde_json::to_string(&message).unwrap())
-            .await
+            .queue(outgoing(&message))
             .map_err(SendWsMessageError::WebsocketSend)?;
 
+        if handle_update {
+            self.apply_own_update(message);
+        }
+
         Ok(())
+    }
+
+    /// Applies an update that was sent to the server to local players as well, after
+    /// those before it.
+    fn apply_own_update(&self, message: InboundPayload) {
+        let update = match message {
+            InboundPayload::UpdateSession(payload) => payload.payload.into(),
+            InboundPayload::SetSeek(payload) => seek_update(payload.payload),
+            _ => return,
+        };
+        let state = self.clone();
+        self.ws_updates
+            .spawn("moosicbox_app_state: apply own update", async move {
+                if let Err(e) = state.handle_playback_update(&update, true).await {
+                    log::error!("Failed to apply own update: {e:?}");
+                }
+            });
     }
 
     /// Processes an incoming `WebSocket` message from the server.
     ///
     /// Handles various message types including session updates, connection info, audio
     /// zones, and playback commands. Triggers appropriate state updates and notifies
-    /// registered listeners.
+    /// registered listeners. This is done in the background, after the messages before.
     ///
     /// # Errors
     ///
@@ -483,6 +489,7 @@ impl AppState {
     #[allow(clippy::too_many_lines)]
     pub async fn handle_ws_message(&self, message: OutboundPayload) -> Result<(), AppStateError> {
         log::debug!("handle_ws_message: {message:?}");
+        let generation = self.connection_generation();
 
         for listener in &self.on_before_handle_ws_message_listeners {
             listener(&message).await;
@@ -490,38 +497,19 @@ impl AppState {
 
         let state = self.clone();
 
-        switchy_async::runtime::Handle::current().spawn_with_name("handle_ws_message", {
-            let message = message.clone();
-            async move {
+        self.ws_messages.spawn("handle_ws_message", async move {
+            if !state.is_active_connection_generation(generation) {
+                log::debug!("Ignoring {message} of a connection that was replaced");
+                return;
+            }
+            let handled = async {
                 match &message {
                     OutboundPayload::SessionUpdated(payload) => {
                         state.handle_playback_update(&payload.payload, true).await?;
                     }
                     OutboundPayload::SetSeek(payload) => {
-                        #[allow(clippy::cast_precision_loss)]
                         state
-                            .handle_playback_update(
-                                &ApiUpdateSession {
-                                    session_id: payload.payload.session_id,
-                                    profile: payload.payload.profile.clone(),
-                                    playback_target: payload.payload.playback_target.clone(),
-                                    play: None,
-                                    stop: None,
-                                    name: None,
-                                    active: None,
-                                    playing: None,
-                                    position: None,
-                                    seek: Some(payload.payload.seek as f64),
-                                    volume: None,
-                                    playlist: None,
-                                    quality: None,
-                                    media_quality: None,
-                                    repeat: None,
-                                    shuffle: None,
-                                    buffering: None,
-                                },
-                                true,
-                            )
+                            .handle_playback_update(&seek_update(payload.payload.clone()), true)
                             .await?;
                     }
                     OutboundPayload::ConnectionId(payload) => {
@@ -638,6 +626,9 @@ impl AppState {
                 }
 
                 Ok::<_, AppStateError>(())
+            };
+            if let Err(e) = handled.await {
+                log::error!("Failed to handle {message}: {e:?}");
             }
         });
 
@@ -760,37 +751,6 @@ impl AppState {
         }
     }
 
-    /// Sends all buffered `WebSocket` messages to the server.
-    ///
-    /// Processes all messages that were queued while the `WebSocket` connection was
-    /// not available. Called automatically when a connection is established.
-    ///
-    /// # Errors
-    ///
-    /// * If any websocket messages fail to send
-    pub async fn flush_ws_message_buffer(&self) -> Result<(), AppStateError> {
-        let handle = self.ws_handle.read().await.clone();
-
-        if let Some(handle) = handle {
-            let mut binding = self.ws_message_buffer.write().await;
-            log::debug!(
-                "flush_ws_message_buffer: Flushing {} ws messages from buffer",
-                binding.len()
-            );
-
-            let messages = binding.drain(..);
-
-            for message in messages {
-                self.send_ws_message(&handle, message, true).await?;
-            }
-            drop(binding);
-        } else {
-            log::debug!("flush_ws_message_buffer: No WS_HANDLE");
-        }
-
-        Ok(())
-    }
-
     /// Applies a playback update to local players and session state.
     ///
     /// Updates the local session state and applies the changes to all matching players.
@@ -890,6 +850,68 @@ impl AppState {
     }
 }
 
+/// `message` as it is sent, with what the queue may do to it.
+fn outgoing(message: &InboundPayload) -> OutgoingMessage {
+    let json = serde_json::to_value(message).unwrap();
+    let outgoing = OutgoingMessage::new(json.to_string());
+    match message {
+        // Everything it has is what it sets, but for where it does
+        InboundPayload::UpdateSession(update) => {
+            let update = &update.payload;
+            let fields = json["payload"].as_object().map(|payload| {
+                payload
+                    .iter()
+                    .filter(|(name, value)| {
+                        !value.is_null()
+                            && !["sessionId", "profile", "playbackTarget"].contains(&name.as_str())
+                    })
+                    .map(|(name, _)| name.clone())
+                    .collect::<Vec<_>>()
+            });
+            outgoing.setting(
+                format!(
+                    "{message} {} {} {:?}",
+                    update.session_id, update.profile, update.playback_target
+                ),
+                fields.unwrap_or_default(),
+            )
+        }
+        InboundPayload::SetSeek(seek) => {
+            let seek = &seek.payload;
+            outgoing.setting(
+                format!(
+                    "{message} {} {} {:?}",
+                    seek.session_id, seek.profile, seek.playback_target
+                ),
+                [],
+            )
+        }
+        // Asking once is enough, and a new connection asks by itself
+        InboundPayload::Ping(_)
+        | InboundPayload::GetConnectionId(_)
+        | InboundPayload::GetSessions(_) => outgoing.setting(message.to_string(), []).once(),
+        // Someone who asks again while it waits is impatient, and wants no second one
+        InboundPayload::CreateSession(_) | InboundPayload::CreateAudioZone(_) => {
+            outgoing.setting(json.to_string(), []).once()
+        }
+        InboundPayload::DeleteSession(_)
+        | InboundPayload::RegisterConnection(_)
+        | InboundPayload::RegisterPlayers(_) => outgoing,
+    }
+}
+
+/// The session update that `seek` is.
+fn seek_update(seek: SetSeek) -> ApiUpdateSession {
+    ApiUpdateSession {
+        session_id: seek.session_id,
+        profile: seek.profile,
+        playback_target: seek.playback_target,
+        #[allow(clippy::cast_precision_loss)]
+        seek: Some(seek.seek as f64),
+        ..ApiUpdateSession::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{
@@ -898,9 +920,10 @@ mod tests {
     };
 
     use moosicbox_session::models::{
-        ApiPlaybackTarget, ApiSessionPlaylist, ApiUpdateSessionPlaylist,
+        ApiPlaybackTarget, ApiSessionPlaylist, ApiUpdateSessionPlaylist, CreateSession,
+        CreateSessionPlaylist, UpdateSession,
     };
-    use moosicbox_ws::models::EmptyPayload;
+    use moosicbox_ws::models::{CreateSessionPayload, UpdateSessionPayload};
 
     use super::*;
 
@@ -950,57 +973,95 @@ mod tests {
 
     // Tests for queue_ws_message
 
-    #[test_log::test(switchy_async::test)]
-    async fn test_queue_ws_message_buffers_when_no_handle() {
-        let state = crate::AppState::new();
-
-        // Ensure no ws_handle is set (default state)
-        assert!(state.ws_handle.read().await.is_none());
-
-        // Queue a message
-        let message = InboundPayload::Ping(EmptyPayload {});
-        state
-            .queue_ws_message(message, false)
-            .await
-            .expect("queue_ws_message should succeed");
-
-        // Verify message was buffered
-        let buffer = state.ws_message_buffer.read().await;
-        assert_eq!(buffer.len(), 1);
-        // Verify it's the right type of message
-        assert!(matches!(buffer[0], InboundPayload::Ping(_)));
-        drop(buffer);
+    fn update(set: impl FnOnce(&mut UpdateSession)) -> InboundPayload {
+        let mut payload = UpdateSession {
+            session_id: 1,
+            profile: "test".to_string(),
+            ..UpdateSession::default()
+        };
+        set(&mut payload);
+        InboundPayload::UpdateSession(UpdateSessionPayload { payload })
     }
 
     #[test_log::test(switchy_async::test)]
-    async fn test_queue_ws_message_multiple_messages_buffer() {
+    async fn test_a_command_that_waited_too_long_is_given_up_and_the_user_told() {
+        let told = Arc::new(AtomicU32::new(0));
+        let state = crate::AppState::new().with_on_commands_not_sent_listener({
+            let told = told.clone();
+            move || {
+                let told = told.clone();
+                async move {
+                    told.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        });
+        *state.ws_outbox.write().await = Outbox::with_max_age(std::time::Duration::ZERO);
+
+        state
+            .queue_ws_message(update(|x| x.seek = Some(1.0)), false)
+            .await
+            .unwrap();
+        assert!(!state.ws_outbox.read().await.is_empty());
+
+        switchy_async::time::sleep(std::time::Duration::from_millis(1500)).await;
+        assert_eq!(told.load(Ordering::SeqCst), 1);
+        assert!(state.ws_outbox.read().await.is_empty());
+    }
+
+    #[test_log::test]
+    fn test_only_one_of_the_same_new_sessions_waits() {
+        let create = |name: &str| {
+            InboundPayload::CreateSession(CreateSessionPayload {
+                payload: CreateSession {
+                    name: name.to_string(),
+                    audio_zone_id: None,
+                    playlist: CreateSessionPlaylist::default(),
+                    ..CreateSession::default()
+                },
+            })
+        };
+        let outbox = Outbox::with_max_age(std::time::Duration::ZERO);
+        for name in ["New Session", "New Session", "Other", "New Session"] {
+            outbox.push(outgoing(&create(name)).command()).unwrap();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+
+        assert_eq!(outbox.drop_old(), (2, false));
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_commands_for_another_home_behind_the_same_tunnel_are_forgotten() {
         let state = crate::AppState::new();
-
-        // Queue multiple messages
-        let message1 = InboundPayload::Ping(EmptyPayload {});
-        let message2 = InboundPayload::GetConnectionId(EmptyPayload {});
-        let message3 = InboundPayload::GetSessions(EmptyPayload {});
-
+        let home = |client_id: &str| {
+            crate::ConnectionConfig::new("https://tunnel.example", "master", "device")
+                .unwrap()
+                .with_credentials(Some(client_id.to_string()), None, None)
+        };
+        state.enter_connection_scope(&home("a")).await;
         state
-            .queue_ws_message(message1, false)
+            .queue_ws_message(update(|x| x.playing = Some(false)), false)
             .await
-            .expect("queue_ws_message should succeed");
-        state
-            .queue_ws_message(message2, false)
-            .await
-            .expect("queue_ws_message should succeed");
-        state
-            .queue_ws_message(message3, false)
-            .await
-            .expect("queue_ws_message should succeed");
+            .unwrap();
+        state.enter_connection_scope(&home("a")).await;
+        assert!(!state.ws_outbox.read().await.is_empty());
 
-        // Verify all messages were buffered in order
-        let buffer = state.ws_message_buffer.read().await;
-        assert_eq!(buffer.len(), 3);
-        assert!(matches!(buffer[0], InboundPayload::Ping(_)));
-        assert!(matches!(buffer[1], InboundPayload::GetConnectionId(_)));
-        assert!(matches!(buffer[2], InboundPayload::GetSessions(_)));
-        drop(buffer);
+        state.enter_connection_scope(&home("b")).await;
+        assert!(state.ws_outbox.read().await.is_empty());
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_commands_for_a_server_the_app_left_are_forgotten() {
+        let state = crate::AppState::new();
+        state
+            .queue_ws_message(update(|x| x.playing = Some(false)), false)
+            .await
+            .unwrap();
+        let outbox = state.ws_outbox.read().await.clone();
+
+        state.disconnect().await.unwrap();
+
+        assert!(outbox.is_empty());
+        assert_eq!(outbox.drop_old(), (0, false));
     }
 
     // Tests for update_playlist

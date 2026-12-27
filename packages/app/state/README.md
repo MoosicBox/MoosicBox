@@ -159,7 +159,7 @@ app_state.close_ws_connection().await?;
 - **Connection**: API URL, profile, tokens, connection info
 - **Players**: Active players, audio zones, UPnP devices
 - **Sessions**: Current sessions, playback targets, quality settings
-- **WebSocket**: Connection handles, message buffers, join handles
+- **WebSocket**: Connection handles, unsent messages, join handles
 - **Persistence**: SQLite persistence layer
 
 ### Audio Management
