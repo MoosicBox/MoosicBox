@@ -3,12 +3,17 @@
 //! This module provides the main WebSocket message handling loop including heartbeat monitoring,
 //! message processing, and graceful connection cleanup.
 
-use std::time::Duration;
+use std::{cell::Cell, future::poll_fn, task::Poll, time::Duration};
 
+use actix_web::{
+    HttpRequest, HttpResponse,
+    http::header::{HeaderName, HeaderValue},
+    web,
+};
 use actix_ws::AggregatedMessage;
 use futures_util::{
     StreamExt as _,
-    future::{Either, select},
+    future::{Either, join, select},
 };
 use switchy_async::{pin, sync::mpsc, time::interval};
 
@@ -30,6 +35,30 @@ const CLIENT_TIMEOUT: Duration = Duration::from_secs(10);
 /// 130 tracks. The tunnel server allows the same.
 const MAX_MESSAGE_SIZE: usize = 8 * 1024 * 1024;
 
+/// How many bytes of a client's messages may wait for those before them. More are only read
+/// when some of that is done.
+const MAX_WAITING: usize = 2 * MAX_MESSAGE_SIZE;
+
+/// Tells the app that this server answers pings while it's busy with a command, so that
+/// silence means a dead connection (`moosicbox_app_ws` looks for it).
+const PROMPT_HEADER: HeaderName = HeaderName::from_static("moosicbox-prompt-pongs");
+
+/// Turns `request` into a WebSocket for [`handle_ws`].
+///
+/// # Errors
+///
+/// * If `request` isn't for a WebSocket
+pub fn upgrade(
+    request: &HttpRequest,
+    body: web::Payload,
+) -> Result<(HttpResponse, actix_ws::Session, actix_ws::MessageStream), actix_web::Error> {
+    let (mut response, session, messages) = actix_ws::handle(request, body)?;
+    response
+        .headers_mut()
+        .insert(PROMPT_HEADER, HeaderValue::from_static("1"));
+    Ok((response, session, messages))
+}
+
 /// Handles a WebSocket connection for a single client.
 ///
 /// This function manages the full lifecycle of a WebSocket connection including:
@@ -39,7 +68,11 @@ const MAX_MESSAGE_SIZE: usize = 8 * 1024 * 1024;
 /// * Monitoring connection health via heartbeat mechanism
 /// * Gracefully closing the connection on timeout or client disconnect
 ///
-/// The function runs until the client disconnects or times out, then performs cleanup.
+/// The client's messages are processed in order beside all the rest: one can take as long as
+/// a slow `UPnP` renderer does, and pings are answered meanwhile.
+///
+/// The function runs until the client disconnects or times out, and what it sent is
+/// processed, then performs cleanup.
 #[cfg_attr(feature = "profiling", profiling::function)]
 #[allow(clippy::future_not_send)]
 pub async fn handle_ws(
@@ -55,111 +88,147 @@ pub async fn handle_ws(
         .aggregate_continuations()
         .max_continuation_size(MAX_MESSAGE_SIZE);
 
-    let mut name = None;
     let mut last_heartbeat = switchy_time::instant_now();
     let mut interval = interval(HEARTBEAT_INTERVAL);
 
     let (conn_tx, mut conn_rx) = mpsc::unbounded();
 
-    let conn_id = ws_server.connect(profile, conn_tx).await;
+    let (message_tx, mut message_rx) = mpsc::unbounded::<String>();
+    let waiting = &Cell::new(0);
 
-    let close_reason = loop {
-        #[cfg(feature = "profiling")]
-        profiling::function_scope!("loop");
+    let process = async {
+        // This waits for what other clients have the server do as well
+        let conn_id = ws_server.connect(profile, conn_tx).await;
+        let mut name = None;
+        while let Ok(text) = message_rx.recv_async().await {
+            process_text_msg(&ws_server, &text, conn_id, &mut name).await;
+            waiting.set(waiting.get() - weight(&text));
+        }
+        ws_server.disconnect(conn_id).await;
+    };
+    let accept = move |text: String| {
+        waiting.set(waiting.get() + weight(&text));
+        // What receives it ends only once this is dropped
+        let _ = message_tx.send(text);
+    };
 
-        // most of the futures we process need to be stack-pinned to work with select()
+    let connection = async move {
+        let close_reason = loop {
+            #[cfg(feature = "profiling")]
+            profiling::function_scope!("loop");
 
-        let tick = interval.tick();
-        pin!(tick);
+            // most of the futures we process need to be stack-pinned to work with select()
 
-        let msg_rx = conn_rx.recv_async();
-        pin!(msg_rx);
+            let tick = interval.tick();
+            pin!(tick);
 
-        // TODO: nested select is pretty gross for readability on the match
-        let messages = select(msg_stream.next(), msg_rx);
-        pin!(messages);
+            let msg_rx = conn_rx.recv_async();
+            pin!(msg_rx);
 
-        match select(messages, tick).await {
-            // commands & messages received from client
-            Either::Left((Either::Left((Some(Ok(msg)), _)), _)) => {
-                // Whatever it is, the client is still there
-                last_heartbeat = switchy_time::instant_now();
-
-                match msg {
-                    AggregatedMessage::Ping(bytes) => {
-                        if session.pong(&bytes).await.is_err() {
-                            break None;
-                        }
-                    }
-
-                    AggregatedMessage::Pong(_) => {}
-
-                    AggregatedMessage::Text(text) => {
-                        process_text_msg(&ws_server, &text, conn_id, &mut name).await;
-                    }
-
-                    AggregatedMessage::Binary(bytes) => match std::str::from_utf8(&bytes) {
-                        Ok(text) => {
-                            process_text_msg(&ws_server, text, conn_id, &mut name).await;
-                        }
-                        Err(e) => {
-                            log::warn!("unexpected binary message: {e:?}");
-                        }
-                    },
-
-                    AggregatedMessage::Close(reason) => break reason,
-                }
-            }
-
-            // client WebSocket stream error
-            Either::Left((Either::Left((Some(Err(err)), _)), _)) => {
-                // A client going away without closing, as a startup probe
-                // does, is routine; anything else is a real protocol error
-                if matches!(err, actix_ws::ProtocolError::Io(_)) {
-                    log::debug!("client connection dropped: {err}");
+            let next = poll_fn(|cx| {
+                if waiting.get() > MAX_WAITING {
+                    Poll::Pending
                 } else {
-                    log::error!("{err}");
+                    msg_stream.poll_next_unpin(cx)
                 }
-                break None;
-            }
+            });
+            // TODO: nested select is pretty gross for readability on the match
+            let messages = select(next, msg_rx);
+            pin!(messages);
 
-            // client WebSocket stream ended
-            Either::Left((Either::Left((None, _)), _)) => break None,
+            match select(messages, tick).await {
+                // commands & messages received from client
+                Either::Left((Either::Left((Some(Ok(msg)), _)), _)) => {
+                    // Whatever it is, the client is still there
+                    last_heartbeat = switchy_time::instant_now();
 
-            // ws messages received from other room participants
-            Either::Left((Either::Right((Ok(ws_msg), _)), _)) => {
-                if let Err(err) = session.text(ws_msg).await {
-                    log::error!("Failed to send text message: {err:?}");
+                    match msg {
+                        AggregatedMessage::Ping(bytes) => {
+                            if session.pong(&bytes).await.is_err() {
+                                break None;
+                            }
+                        }
+
+                        AggregatedMessage::Pong(_) => {}
+
+                        AggregatedMessage::Text(text) => {
+                            accept(text.to_string());
+                        }
+
+                        AggregatedMessage::Binary(bytes) => match std::str::from_utf8(&bytes) {
+                            Ok(text) => {
+                                accept(text.to_string());
+                            }
+                            Err(e) => {
+                                log::warn!("unexpected binary message: {e:?}");
+                            }
+                        },
+
+                        AggregatedMessage::Close(reason) => break reason,
+                    }
                 }
-            }
 
-            // all connection's message senders were dropped: the ws server
-            // stopped, as when the server shuts down, so close the connection
-            Either::Left((Either::Right((Err(_), _)), _)) => {
-                log::debug!("ws server stopped; closing connection");
-                break None;
-            }
-
-            // heartbeat internal tick
-            Either::Right((_inst, _)) => {
-                // if no heartbeat ping/pong received recently, close the connection
-                if switchy_time::instant_now().duration_since(last_heartbeat) > CLIENT_TIMEOUT {
-                    log::info!(
-                        "client has not sent heartbeat in over {CLIENT_TIMEOUT:?}; disconnecting"
-                    );
+                // client WebSocket stream error
+                Either::Left((Either::Left((Some(Err(err)), _)), _)) => {
+                    // A client going away without closing, as a startup probe
+                    // does, is routine; anything else is a real protocol error
+                    if matches!(err, actix_ws::ProtocolError::Io(_)) {
+                        log::debug!("client connection dropped: {err}");
+                    } else {
+                        log::error!("{err}");
+                    }
                     break None;
                 }
 
-                // send heartbeat ping
-                let _ = session.ping(b"").await;
+                // client WebSocket stream ended
+                Either::Left((Either::Left((None, _)), _)) => break None,
+
+                // ws messages received from other room participants
+                Either::Left((Either::Right((Ok(ws_msg), _)), _)) => {
+                    if let Err(err) = session.text(ws_msg).await {
+                        log::error!("Failed to send text message: {err:?}");
+                    }
+                }
+
+                // all connection's message senders were dropped: the ws server
+                // stopped, as when the server shuts down, so close the connection
+                Either::Left((Either::Right((Err(_), _)), _)) => {
+                    log::debug!("ws server stopped; closing connection");
+                    break None;
+                }
+
+                // heartbeat internal tick
+                Either::Right((_inst, _)) => {
+                    // Nothing is read from it now, so it can't show that it's alive
+                    if waiting.get() > MAX_WAITING {
+                        last_heartbeat = switchy_time::instant_now();
+                    }
+
+                    // if no heartbeat ping/pong received recently, close the connection
+                    if switchy_time::instant_now().duration_since(last_heartbeat) > CLIENT_TIMEOUT {
+                        log::info!(
+                            "client has not sent heartbeat in over {CLIENT_TIMEOUT:?}; disconnecting"
+                        );
+                        break None;
+                    }
+
+                    // send heartbeat ping
+                    let _ = session.ping(b"").await;
+                }
             }
-        }
+        };
+
+        // attempt to close connection gracefully
+        let _ = session.close(close_reason).await;
     };
 
-    ws_server.disconnect(conn_id).await;
+    // In this order the client is read from again as soon as something is done
+    join(process, connection).await;
+}
 
-    // attempt to close connection gracefully
-    let _ = session.close(close_reason).await;
+/// What a message that waits takes, even if it's empty.
+const fn weight(text: &str) -> usize {
+    size_of::<String>() + text.len()
 }
 
 /// Processes a text message received from a WebSocket client.
@@ -181,4 +250,128 @@ async fn process_text_msg(
         .map_or_else(|| msg.to_owned(), |name| format!("{name}: {msg}"));
 
     ws_server.send_message(conn, msg).await;
+}
+
+#[cfg(all(test, feature = "sqlite-sqlx", not(feature = "simulator")))]
+mod tests {
+    use std::{net::SocketAddr, sync::Arc};
+
+    use actix_web::{App, HttpServer};
+    use futures_util::SinkExt as _;
+    use switchy_database::{Database, config::ConfigDatabase};
+    use tokio::net::TcpStream;
+    use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
+
+    use super::*;
+    use crate::ws::server::WsServer;
+
+    type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+    async fn soon<F: Future>(future: F) -> F::Output {
+        tokio::time::timeout(Duration::from_secs(10), future)
+            .await
+            .expect("timed out")
+    }
+
+    async fn ws_server() -> (WsServer, WsServerHandle) {
+        let database = switchy_database_connection::init_sqlite_sqlx(None)
+            .await
+            .unwrap();
+        let database: ConfigDatabase = Arc::new(database as Box<dyn Database>).into();
+        WsServer::new(database)
+    }
+
+    /// Starts an HTTP server that passes everything on to `handle`.
+    fn serve(handle: WsServerHandle) -> SocketAddr {
+        let server = HttpServer::new(move || {
+            let handle = handle.clone();
+            App::new().route(
+                "/ws",
+                web::get().to(move |request: HttpRequest, body: web::Payload| {
+                    let handle = handle.clone();
+                    async move {
+                        let (response, session, messages) = upgrade(&request, body)?;
+                        let profile = "test".to_string();
+                        actix_web::rt::spawn(handle_ws(handle, profile, session, messages));
+                        Ok::<_, actix_web::Error>(response)
+                    }
+                }),
+            )
+        })
+        .workers(1)
+        .bind("127.0.0.1:0")
+        .unwrap();
+        let address = server.addrs()[0];
+        actix_web::rt::spawn(server.run());
+        address
+    }
+
+    /// A client of a server that passes everything on to `handle`.
+    async fn connect(handle: WsServerHandle) -> Client {
+        let address = serve(handle);
+        let (client, response) = tokio_tungstenite::connect_async(format!("ws://{address}/ws"))
+            .await
+            .unwrap();
+        assert!(response.headers().contains_key("moosicbox-prompt-pongs"));
+        client
+    }
+
+    /// Whether the server answers a ping.
+    async fn answers(client: &mut Client) -> bool {
+        client.send(Message::Ping("ping".into())).await.unwrap();
+        soon(async {
+            while let Some(Ok(message)) = client.next().await {
+                if matches!(message, Message::Pong(payload) if payload == "ping") {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+    }
+
+    #[test_log::test(actix_web::test)]
+    async fn a_queue_of_5000_tracks_is_taken() {
+        let (ws_server, handle) = ws_server().await;
+        actix_web::rt::spawn(ws_server.run());
+        let mut client = connect(handle).await;
+
+        // As large as an update with such a queue, but it needs no database
+        let queue = "x".repeat(5000 * 500);
+        let message = format!(r#"{{"type":"PING","queue":"{queue}"}}"#);
+        client.send(Message::text(message)).await.unwrap();
+        assert!(answers(&mut client).await, "the server hung up");
+    }
+
+    #[test_log::test(actix_web::test)]
+    async fn pings_are_answered_while_the_server_is_busy() {
+        let (ws_server, handle) = ws_server().await;
+        let mut client = connect(handle).await;
+        // The server does something only while this is polled
+        let run = ws_server.run();
+        pin!(run);
+
+        // First its connection has to wait, then its message
+        for _ in 0..2 {
+            assert!(answers(&mut client).await);
+            let text = r#"{"type":"GET_CONNECTION_ID"}"#;
+            client.send(Message::text(text)).await.unwrap();
+            assert!(answers(&mut client).await);
+
+            let told = soon(select(run.as_mut(), Box::pin(next_text(&mut client)))).await;
+            let Either::Right((told, _)) = told else {
+                panic!("the server stopped");
+            };
+            assert!(told.contains("CONNECTION_ID"), "{told}");
+        }
+    }
+
+    async fn next_text(client: &mut Client) -> String {
+        while let Some(Ok(message)) = client.next().await {
+            if let Message::Text(text) = message {
+                return text.to_string();
+            }
+        }
+        String::new()
+    }
 }

@@ -150,7 +150,10 @@ tracy-client = { workspace = true, default-features = false, optional = true, fe
 ] }
 
 [dev-dependencies]
-tempfile = { workspace = true }
+futures-util      = { workspace = true, features = ["sink"] }
+tempfile          = { workspace = true }
+test-log          = { workspace = true }
+tokio-tungstenite = { workspace = true }
 
 [features]
 default = [

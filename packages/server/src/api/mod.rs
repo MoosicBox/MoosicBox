@@ -62,7 +62,7 @@ pub async fn websocket(
     profile_name: ProfileName,
 ) -> Result<HttpResponse, actix_web::Error> {
     let profile = profile_name.into();
-    let (response, session, msg_stream) = actix_ws::handle(&req, stream)?;
+    let (response, session, msg_stream) = handler::upgrade(&req, stream)?;
 
     // spawn websocket handler (and don't await it) so that the response is returned immediately
     switchy_async::runtime::Handle::current().spawn_local_with_name(
