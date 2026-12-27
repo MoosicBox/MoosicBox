@@ -97,6 +97,7 @@ use pasetors::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use subtle::ConstantTimeEq as _;
+use switchy_async::sync::watch;
 use switchy_database::{
     DatabaseError, DatabaseValue, config::ConfigDatabase, query::FilterableQuery,
 };
@@ -393,7 +394,7 @@ struct Inner {
     keys: RwLock<SigningKeys>,
     require_sign_in: AtomicBool,
     /// The signed-in devices, and what each may do.
-    active_devices: RwLock<BTreeMap<String, DeviceRights>>,
+    active_devices: watch::Sender<BTreeMap<String, DeviceRights>>,
     /// Held while a device is signed out or its rights change, so that two of
     /// those at once can't leave none with full rights.
     changing_devices: switchy_async::sync::Mutex<()>,
@@ -467,7 +468,7 @@ impl DeviceAuth {
                 static_token: static_token.filter(|token| !token.is_empty()),
                 keys: RwLock::new(keys),
                 require_sign_in: AtomicBool::new(require_sign_in),
-                active_devices: RwLock::new(active_devices),
+                active_devices: watch::Sender::new(active_devices),
                 changing_devices: switchy_async::sync::Mutex::new(()),
                 shared_token_rights: RwLock::new(shared_token_rights),
                 revoked_shared_tokens: RwLock::new(BTreeSet::new()),
@@ -520,18 +521,25 @@ impl DeviceAuth {
     /// Whether any device is signed in.
     #[must_use]
     pub fn has_devices(&self) -> bool {
-        !read(&self.inner.active_devices).is_empty()
+        !self.inner.active_devices.borrow().is_empty()
+    }
+
+    /// The IDs of the signed-in devices and what each may do, now and whenever
+    /// one signs in, is signed out or gets other rights.
+    #[must_use]
+    pub fn signed_in_devices(&self) -> watch::Receiver<BTreeMap<String, DeviceRights>> {
+        self.inner.active_devices.subscribe()
     }
 
     fn is_active(&self, device_id: &str) -> bool {
-        read(&self.inner.active_devices).contains_key(device_id)
+        self.inner.active_devices.borrow().contains_key(device_id)
     }
 
     /// What `principal` may do by its own rights, or `None` if it isn't let in
     /// anymore.
     fn own_rights(&self, principal: &Principal) -> Option<DeviceRights> {
         match principal {
-            Principal::Device(id) => read(&self.inner.active_devices).get(id).copied(),
+            Principal::Device(id) => self.inner.active_devices.borrow().get(id).copied(),
             Principal::SharedToken(id) => (!read(&self.inner.revoked_shared_tokens).contains(id))
                 .then(|| self.rights_of_shared_token(id)),
             Principal::StaticToken | Principal::Internal => Some(DeviceRights::Full),
@@ -1044,7 +1052,9 @@ impl DeviceAuth {
             .value("last_used", now)
             .execute(&**db)
             .await?;
-        write(&self.inner.active_devices).insert(id.clone(), rights);
+        self.inner.active_devices.send_modify(|devices| {
+            devices.insert(id.clone(), rights);
+        });
         Ok(id)
     }
 
@@ -1330,7 +1340,7 @@ impl DeviceAuth {
     /// stay. While the server doesn't require sign-in, that's only for the sake
     /// of other devices.
     fn is_last_full_device(&self, device_id: &str) -> bool {
-        let devices = read(&self.inner.active_devices);
+        let devices = self.inner.active_devices.borrow();
         devices.get(device_id) == Some(&DeviceRights::Full)
             && !devices
                 .iter()
@@ -1380,9 +1390,13 @@ impl DeviceAuth {
                 .await
                 .map_err(DeviceAuthError::from)?;
             // A refresh token used twice may have signed it out meanwhile
-            let before = write(&self.inner.active_devices)
-                .get_mut(device_id)
-                .map(|current| std::mem::replace(current, rights));
+            let mut before = None;
+            self.inner.active_devices.send_if_modified(|devices| {
+                before = devices
+                    .get_mut(device_id)
+                    .map(|current| std::mem::replace(current, rights));
+                before.is_some_and(|before| before != rights)
+            });
             if let Some(before) = before {
                 self.lost_rights(before, rights).await?;
             }
@@ -1441,7 +1455,11 @@ impl DeviceAuth {
             .where_eq("device_id", device_id)
             .execute(&**db)
             .await?;
-        let before = write(&self.inner.active_devices).remove(device_id);
+        let mut before = None;
+        self.inner.active_devices.send_if_modified(|devices| {
+            before = devices.remove(device_id);
+            before.is_some()
+        });
         let was_active = before.is_some();
 
         if let Some(before) = before {
@@ -2261,7 +2279,7 @@ mod tests {
         // A server that everyone may use only keeps it for other devices
         auth.set_require_sign_in(false).await.unwrap();
         let (full, limited) = {
-            let devices = read(&auth.inner.active_devices);
+            let devices = auth.inner.active_devices.borrow();
             if devices[&first] == DeviceRights::Full {
                 (first, second)
             } else {
@@ -2325,7 +2343,16 @@ mod tests {
         let owner = owner(&auth).await;
         let tokens = paired(&auth, "Phone").await;
 
+        let mut signed_in = auth.signed_in_devices();
+        assert!(
+            signed_in
+                .borrow_and_update()
+                .contains_key(&tokens.device_id)
+        );
+
         assert!(auth.revoke_device(&tokens.device_id).await.unwrap());
+        assert!(signed_in.has_changed().unwrap());
+        assert!(!signed_in.borrow().contains_key(&tokens.device_id));
         assert!(!auth.revoke_device(&tokens.device_id).await.unwrap());
 
         assert_eq!(auth.verify_access_token(&tokens.access_token), None);
