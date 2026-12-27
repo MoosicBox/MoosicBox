@@ -74,6 +74,7 @@ pub struct Builder {
     group: Option<u64>,
     daemon: bool,
     fault_free: bool,
+    pooled: bool,
 }
 
 impl Builder {
@@ -86,7 +87,18 @@ impl Builder {
             group: None,
             daemon: false,
             fault_free: false,
+            pooled: false,
         }
+    }
+
+    /// Run the thread on an OS thread that an earlier pooled one of the same name and stack
+    /// size finished on, if there is one: for a simulated thread pool, whose real counterpart
+    /// reuses its threads. As there, the thread may find what an earlier one left in its
+    /// thread-locals. The scheduler sees a new thread either way, so schedules do not change.
+    #[must_use]
+    pub const fn pooled(mut self, pooled: bool) -> Self {
+        self.pooled = pooled;
+        self
     }
 
     /// Exempt the spawn from the run's spawn failure fault (see [`super::set_spawn_failures`]):
@@ -172,7 +184,8 @@ impl Builder {
         let result = Arc::new(Mutex::new(None));
         let child_scheduler = Arc::clone(&scheduler);
         let child_result = Arc::clone(&result);
-        let body = move || {
+        let pooled = self.pooled;
+        let job: Job = Box::new(move |seat| {
             switchy_simulation::set_current(Some(context));
             IDENTITY.set(Some((context_id, index)));
             child_scheduler.wait_turn(index);
@@ -186,17 +199,46 @@ impl Builder {
             let panicked = outcome
                 .as_ref()
                 .is_err_and(|payload| !payload.is::<Killed>());
+            // Offered while it still has the baton, so that which thread is reused never
+            // depends on the machine's speed.
+            let reusable = pooled && outcome.is_ok() && child_scheduler.offer(index, seat);
             *child_result.lock().unwrap_or_else(PoisonError::into_inner) = Some(outcome);
+            if reusable {
+                // Nobody may hold the handle any more, and dropping the result runs code: now,
+                // while the thread may run any.
+                drop(child_result);
+                child_scheduler.exit(index, panicked);
+                return child_scheduler.next_job(seat);
+            }
             child_scheduler.exit(index, panicked);
             // Stay alive (parked) until the run ends, so this thread's thread-local
             // destructors cannot run concurrently with the run's other threads.
             child_scheduler.wait_turn(index);
+            None
+        });
+        let job = if pooled {
+            match scheduler.reuse(index, &name, self.stack_size, job) {
+                Ok(thread) => {
+                    scheduler.switch_point(Op::Spawn);
+                    return Ok(JoinHandle {
+                        scheduler,
+                        index,
+                        result,
+                        thread,
+                    });
+                }
+                Err(job) => job,
+            }
+        } else {
+            job
         };
-        let handle = match start_os_thread(&name, self.stack_size, body) {
+        let handle = match start_os_thread(&name, self.stack_size, job) {
             Ok(handle) => handle,
-            Err(error) => {
-                // No OS thread: the scheduler must never hand this one a turn.
+            Err((error, job)) => {
+                // No OS thread: the scheduler must never hand this one a turn. Before the job
+                // is dropped, as dropping what it holds may be a switch point.
                 scheduler.forget(index);
+                drop(job);
                 panic!(
                     "the operating system cannot start simulated thread '{name}' ({error}): \
                      the run needs more threads than the system allows (simulated threads keep \
@@ -217,18 +259,29 @@ impl Builder {
 }
 
 /// How long a simulated spawn waits for the operating system to have a thread to spare.
-const OS_THREAD_PATIENCE: Duration = Duration::from_secs(120);
+const OS_THREAD_PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 120 });
 
 /// Start the OS thread of a simulated thread. When the operating system refuses (too many
 /// threads: the runs at once, each keeping its finished threads until it ends), wait in real
 /// time for other runs to free some and try again, up to [`OS_THREAD_PATIENCE`]: whether the OS
 /// has a thread to spare is not the run's to decide, so it must never change what the run does.
+///
+/// The OS thread runs `job`, and then every job it is given while it waits for one (see
+/// [`Builder::pooled`]).
+///
+/// # Errors
+///
+/// * The operating system's refusal, with the job that was not run
 fn start_os_thread(
     name: &str,
     stack_size: Option<usize>,
-    body: impl FnOnce() + Send + 'static,
-) -> io::Result<std::thread::JoinHandle<()>> {
-    let body = Arc::new(Mutex::new(Some(body)));
+    job: Job,
+) -> Result<std::thread::JoinHandle<()>, (io::Error, Option<Job>)> {
+    let seat = Arc::new(Seat {
+        name: name.to_string(),
+        stack_size,
+        next: Mutex::new(Some(job)),
+    });
     let started = std::time::Instant::now();
     let mut pause = Duration::from_millis(1);
     loop {
@@ -236,21 +289,47 @@ fn start_os_thread(
         if let Some(size) = stack_size {
             builder = builder.stack_size(size);
         }
-        let slot = Arc::clone(&body);
+        let own = Arc::clone(&seat);
         let attempt = builder.spawn(move || {
-            let body = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
-            if let Some(body) = body {
-                body();
+            let mut next = own.take();
+            while let Some(job) = next {
+                next = job(&own).map(|NextJob(job)| job);
             }
         });
         match attempt {
             Ok(handle) => return Ok(handle),
-            Err(error) if started.elapsed() >= OS_THREAD_PATIENCE => return Err(error),
+            Err(error) if started.elapsed() >= OS_THREAD_PATIENCE => {
+                return Err((error, seat.take()));
+            }
             Err(_) => {
                 std::thread::sleep(pause);
                 pause = (pause * 2).min(Duration::from_millis(500));
             }
         }
+    }
+}
+
+/// What an OS thread runs: one simulated thread, then the next one's job, if it gets any.
+pub(super) type Job = Box<dyn FnOnce(&Arc<Seat>) -> Option<NextJob> + Send>;
+
+/// A [`Job`] a finished simulated thread's OS thread goes on with.
+pub(super) struct NextJob(pub(super) Job);
+
+/// An OS thread that simulated threads run on, one after another if they are pooled.
+pub(super) struct Seat {
+    pub(super) name: String,
+    pub(super) stack_size: Option<usize>,
+    /// The job it is to run next.
+    pub(super) next: Mutex<Option<Job>>,
+}
+
+impl Seat {
+    /// Take the job it is to run next, if it has been given one.
+    pub(super) fn take(&self) -> Option<Job> {
+        self.next
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
     }
 }
 
@@ -515,4 +594,40 @@ pub fn sleep(duration: Duration) {
     }
     let deadline = deadline_after(duration);
     while !scheduler.wait(Op::Sleep, WaitKey::Sleep, deadline) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Builder, spawn};
+    use crate::simulator::{self, sync::Mutex};
+
+    /// A thread the operating system does not start is never given a turn, not even by a
+    /// switch point in the drop of what its closure holds.
+    #[test]
+    fn a_thread_the_system_refuses_fails_the_run_and_does_not_hang_it() {
+        struct Locks(Mutex<u32>);
+        impl Drop for Locks {
+            fn drop(&mut self) {
+                for _ in 0..20 {
+                    *self.0.lock().unwrap() += 1;
+                }
+            }
+        }
+        for seed in 0..10 {
+            let outcome = simulator::run(seed, || {
+                let other = spawn(|| ());
+                let held = Locks(Mutex::new(0));
+                // More than there are addresses.
+                let refused = Builder::new().stack_size(1 << 47).spawn(move || drop(held));
+                drop(refused);
+                other.join().unwrap();
+            });
+            let error = outcome.result.unwrap_err();
+            let message = error.downcast_ref::<String>().cloned().unwrap_or_default();
+            assert!(
+                message.contains("cannot start simulated thread"),
+                "seed {seed}: {message}"
+            );
+        }
+    }
 }

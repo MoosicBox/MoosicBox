@@ -1028,3 +1028,65 @@ fn threads_have_what_their_starter_had() {
         assert_eq!(scoped, Some(8));
     }));
 }
+
+/// Threads started a few at a time, all named alike: how many OS threads they ran on, and the
+/// run's trace.
+fn threads_used(seed: u64, pooled: bool) -> (usize, u64) {
+    let (ids, hash) = outcome(simulator::run(seed, move || {
+        let ids = Arc::new(Mutex::new(std::collections::HashSet::new()));
+        for _ in 0..20 {
+            let handles: Vec<_> = (0..3)
+                .map(|_| {
+                    let ids = Arc::clone(&ids);
+                    simulator::thread::Builder::new()
+                        .name("pooled".to_owned())
+                        .pooled(pooled)
+                        .spawn(move || {
+                            ids.lock().unwrap().insert(std::thread::current().id());
+                        })
+                        .unwrap()
+                })
+                .collect();
+            for handle in handles {
+                handle.join().unwrap();
+            }
+        }
+        Arc::try_unwrap(ids).unwrap().into_inner().unwrap().len()
+    }));
+    (ids, hash)
+}
+
+#[test]
+fn pooled_threads_reuse_the_threads_of_finished_ones_and_change_no_schedule() {
+    for seed in 0..20 {
+        let (fresh, expected) = threads_used(seed, false);
+        let (reused, hash) = threads_used(seed, true);
+        assert_eq!(fresh, 60, "seed {seed}");
+        assert!(reused <= 3, "seed {seed}: {reused} OS threads");
+        assert_eq!(hash, expected, "seed {seed}: the schedule changed");
+    }
+}
+
+#[test]
+fn a_run_ends_with_a_pooled_thread_stuck_on_a_reused_thread() {
+    let outcome = simulator::run(1, || {
+        let pooled = || {
+            simulator::thread::Builder::new()
+                .name("pooled".to_owned())
+                .pooled(true)
+        };
+        pooled().spawn(|| ()).unwrap().join().unwrap();
+        let (sender, receiver) = mpsc::channel::<()>();
+        drop(
+            pooled()
+                .spawn(move || {
+                    let _ = receiver.recv();
+                })
+                .unwrap(),
+        );
+        thread::sleep(Duration::from_millis(1));
+        std::mem::forget(sender);
+    });
+    assert!(outcome.result.is_ok());
+    assert_eq!(outcome.report.leaked, vec!["pooled".to_owned()]);
+}

@@ -612,6 +612,8 @@ struct Inner {
     failure: Option<String>,
     shutting_down: bool,
     os_handles: Vec<std::thread::JoinHandle<()>>,
+    /// The OS threads of finished pooled threads, each with the thread it last ran.
+    idle: Vec<(Arc<thread::Seat>, ThreadIndex)>,
     memory: memory::Memory,
     /// The thread waiting in [`Scheduler::kill_group`] for a killed thread to unwind.
     killer: Option<ThreadIndex>,
@@ -797,6 +799,7 @@ impl Scheduler {
                 failure: None,
                 shutting_down: false,
                 os_handles: Vec::new(),
+                idle: Vec::new(),
                 memory: memory::Memory::default(),
                 killer: None,
                 trace: tracing.then(|| Trace {
@@ -1052,6 +1055,65 @@ impl Scheduler {
         let mut inner = lock(&self.inner);
         inner.threads[index].os = Some(handle.thread().clone());
         inner.os_handles.push(handle);
+    }
+
+    /// Offer the OS thread `seat` of the finishing thread `me` to the next pooled thread.
+    /// Whether it was: a killed thread's is not.
+    fn offer(&self, me: ThreadIndex, seat: &Arc<thread::Seat>) -> bool {
+        let mut inner = lock(&self.inner);
+        let alive = inner.threads[me].fate == Fate::Alive;
+        if alive {
+            inner.idle.push((Arc::clone(seat), me));
+        }
+        alive
+    }
+
+    /// Run `job` as thread `index` on an OS thread offered before, the last one first: `job`
+    /// itself if there is none.
+    fn reuse(
+        &self,
+        index: ThreadIndex,
+        name: &str,
+        stack_size: Option<usize>,
+        job: thread::Job,
+    ) -> Result<std::thread::Thread, thread::Job> {
+        let mut inner = lock(&self.inner);
+        let Some(at) = inner
+            .idle
+            .iter()
+            .rposition(|(seat, _)| seat.name == name && seat.stack_size == stack_size)
+        else {
+            return Err(job);
+        };
+        let (seat, last) = inner.idle.remove(at);
+        // Its last thread no longer has it: what the run's end does with a finished thread's
+        // OS thread is not for one that may still run.
+        let os = inner.threads[last]
+            .os
+            .take()
+            .expect("a pooled thread has an OS thread");
+        *seat.next.lock().unwrap_or_else(PoisonError::into_inner) = Some(job);
+        os.unpark();
+        inner.threads[index].os = Some(os.clone());
+        drop(inner);
+        Ok(os)
+    }
+
+    /// Wait for the job this OS thread, which was offered, is to run next: none once the run
+    /// ends.
+    fn next_job(&self, seat: &thread::Seat) -> Option<thread::NextJob> {
+        loop {
+            {
+                let inner = lock(&self.inner);
+                if let Some(job) = seat.take() {
+                    return Some(thread::NextJob(job));
+                }
+                if inner.shutting_down {
+                    return None;
+                }
+            }
+            std::thread::park();
+        }
     }
 
     /// A switch point: the calling thread stays runnable, but another may run first.
@@ -1677,6 +1739,7 @@ impl Scheduler {
         let (handles, report) = {
             let mut inner = lock(&self.inner);
             inner.shutting_down = true;
+            inner.idle.clear();
             let report = ShutdownReport {
                 leaked: inner
                     .threads

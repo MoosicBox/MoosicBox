@@ -1617,6 +1617,8 @@ fn start_blocking_thread<F, R>(
         // tokio's blocking pool does not fail to start a thread: the fault is for the code
         // under test's own spawns.
         .fault_free(true)
+        // It reuses its threads, too.
+        .pooled(true)
         .spawn(move || {
             // Its work can spawn and block on that runtime, as on tokio's blocking pool.
             let entered = Handle {
