@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 use std::{collections::BTreeMap, sync::Arc};
 
 use moosicbox_player::PlayerError;
-use moosicbox_session::update_session_audio_output_ids;
+use moosicbox_session::{models::UpdateSession, update_session_audio_output_ids};
 use moosicbox_upnp::player::UpnpPlayer;
 use switchy_database::profiles::PROFILES;
 use switchy_upnp::UpnpDeviceScannerError;
@@ -205,6 +205,49 @@ pub async fn tell_volumes() {
     }
 }
 
+/// Whether `update` is to stop a session that doesn't play on its renderer, which has the
+/// `audio_output_ids`. The sessions share its player, so that would stop another one, or look
+/// for a renderer that nobody needs.
+///
+/// `existing` is the player that the session has there, if it has one.
+async fn has_nothing_to_stop(
+    update: &UpdateSession,
+    audio_output_ids: &[String],
+    existing: Option<&KnownPlayer>,
+) -> bool {
+    if update.stop != Some(true) {
+        return false;
+    }
+    let known = match existing {
+        Some(player) => Some(player.clone()),
+        None => find_player(audio_output_ids).await,
+    };
+    let playback = known.as_ref().and_then(|(_, player, _)| {
+        let playback = player.playback.read().unwrap();
+        playback.as_ref().map(|playback| {
+            let is_own =
+                playback.session_id == update.session_id && playback.profile == update.profile;
+            (is_own, playback.playing)
+        })
+    });
+    match playback {
+        Some((true, _)) => return false,
+        Some((false, true)) => return true,
+        Some((false, false)) | None => {}
+    }
+
+    // It may still play from before the server was started, if the session was playing
+    let Some(db) = PROFILES.get(&update.profile) else {
+        return false;
+    };
+    let Ok(Some(session)) = moosicbox_session::get_session(&db, update.session_id).await else {
+        return false;
+    };
+    let has_left = session.playback_target.as_ref() != Some(&update.playback_target);
+
+    has_left && (!session.playing || known.is_none())
+}
+
 /// Handles playback update requests from WebSocket clients for `UPnP` players.
 ///
 /// This function processes session update messages (play, pause, seek, volume, etc.) and applies
@@ -212,7 +255,7 @@ pub async fn tell_volumes() {
 /// audio zone configuration.
 #[cfg_attr(feature = "profiling", profiling::function)]
 #[allow(clippy::too_many_lines)]
-fn handle_upnp_playback_update(
+pub(super) fn handle_upnp_playback_update(
     update: &moosicbox_session::models::UpdateSession,
 ) -> std::pin::Pin<Box<dyn futures_util::Future<Output = ()> + Send>> {
     use moosicbox_player::DEFAULT_PLAYBACK_RETRY_OPTIONS;
@@ -247,6 +290,14 @@ fn handle_upnp_playback_update(
                     };
                 let existing = existing
                     .filter(|(output, _, _)| !audio_output_ids.iter().any(|p| p != &output.id));
+
+                if has_nothing_to_stop(&update, &audio_output_ids, existing.as_ref()).await {
+                    log::debug!(
+                        "handle_upnp_playback_update: Session {} doesn't play there",
+                        update.session_id
+                    );
+                    return;
+                }
 
                 if let Some((_, upnp_player, player)) = existing {
                     log::debug!(
@@ -363,7 +414,7 @@ pub async fn register_upnp_player(
     audio_output: moosicbox_audio_output::AudioOutputInfo,
 ) -> Result<(), moosicbox_ws::WebsocketSendError> {
     log::debug!("register_upnp_player: Registering audio_output={audio_output:?}");
-    let connection_id = "self";
+    let connection_id = moosicbox_ws::SERVER_CONNECTION_ID;
 
     let context = moosicbox_ws::WebsocketContext {
         connection_id: connection_id.to_string(),

@@ -4,9 +4,15 @@
 //! registers them with the server, and manages playback updates from WebSocket clients.
 
 use std::collections::BTreeMap;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, RwLock};
 
-use moosicbox_audio_output::AudioOutputScannerError;
+use moosicbox_audio_output::{AudioOutputInfo, AudioOutputScannerError};
+use moosicbox_audio_zone::models::AudioZone;
+use moosicbox_player::{
+    PlaybackHandler, PlayerError,
+    local::{LocalPlayer, OutputDevices},
+};
+use moosicbox_session::models::{PlaybackTarget, Session, UpdateSession};
 use moosicbox_ws::WebsocketSendError;
 use switchy_database::config::ConfigDatabase;
 use switchy_database::profiles::PROFILES;
@@ -14,21 +20,20 @@ use thiserror::Error;
 
 use crate::{WS_SERVER_HANDLE, events::playback_event::report_error};
 
+type ServerPlayer = (LocalPlayer, PlaybackHandler);
+
 /// Global registry of local players managed by the server.
 ///
 /// The map key is the session ID. Each value stores the local player instance and its
 /// associated playback handler.
-pub static SERVER_PLAYERS: LazyLock<
-    switchy_async::sync::RwLock<
-        BTreeMap<
-            u64,
-            (
-                moosicbox_player::local::LocalPlayer,
-                moosicbox_player::PlaybackHandler,
-            ),
-        >,
-    >,
-> = LazyLock::new(|| switchy_async::sync::RwLock::new(BTreeMap::new()));
+pub static SERVER_PLAYERS: LazyLock<switchy_async::sync::RwLock<BTreeMap<u64, ServerPlayer>>> =
+    LazyLock::new(|| switchy_async::sync::RwLock::new(BTreeMap::new()));
+
+/// The devices that the zones play to, if not those of this machine (for tests).
+static DEVICES: RwLock<Option<Arc<dyn OutputDevices>>> = RwLock::new(None);
+
+#[cfg(all(test, feature = "sqlite-sqlx", not(feature = "simulator")))]
+mod tests;
 
 /// Errors that can occur during local player initialization.
 #[derive(Debug, Error)]
@@ -89,165 +94,253 @@ pub async fn init(
 ///
 /// This function processes session update messages (play, pause, seek, volume, etc.) and applies
 /// them to the appropriate local audio player. It creates new players as needed based on the
-/// audio zone configuration.
+/// audio zone configuration. What goes wrong is told to the clients.
 #[cfg_attr(feature = "profiling", profiling::function)]
-#[allow(clippy::too_many_lines)]
 fn handle_server_playback_update(
     update: &moosicbox_session::models::UpdateSession,
 ) -> std::pin::Pin<Box<dyn futures_util::Future<Output = ()> + Send>> {
-    use moosicbox_player::PlaybackHandler;
-    use moosicbox_session::get_session;
-
     let update = update.clone();
-    let Some(db) = PROFILES.get(&update.profile) else {
-        return Box::pin(async move {});
-    };
 
     Box::pin(async move {
         log::debug!("Handling server playback update");
 
-        let mut update = update;
-        let items = update
-            .playlist
-            .take()
-            .map(|playlist| playlist.items.into_iter().map(Into::into).collect());
+        let session_id = update.session_id;
         let profile = update.profile.clone();
 
-        let updated = {
-            {
-                let Some(config_db) = crate::CONFIG_DB.read().unwrap().clone() else {
-                    log::error!("Can't update the server's playback: no config database");
-                    return;
-                };
-
-                let audio_zone = match moosicbox_session::get_session_audio_zone(
-                    &db,
-                    &config_db,
-                    update.session_id,
-                )
-                .await
-                {
-                    Ok(players) => players,
-                    Err(e) => moosicbox_assert::die_or_panic!(
-                        "Failed to get session active players: {e:?}"
-                    ),
-                };
-
-                let Some(audio_zone) = audio_zone else {
-                    return;
-                };
-
-                let existing = { SERVER_PLAYERS.read().await.get(&update.session_id).cloned() };
-                let existing = existing.filter(|(player, _)| {
-                    player.output.as_ref().is_some_and(|output| {
-                        !audio_zone
-                            .players
-                            .iter()
-                            .any(|p| p.audio_output_id != output.lock().unwrap().id)
-                    })
-                });
-
-                if let Some((_, player)) = existing {
-                    player
-                } else {
-                    let outputs = moosicbox_audio_output::outputs().await;
-
-                    // Every output of the zone plays at once; the first is the primary.
-                    let zone_outputs: Vec<_> = audio_zone
-                        .players
-                        .into_iter()
-                        .filter_map(|x| {
-                            outputs
-                                .iter()
-                                .find(|output| output.id == x.audio_output_id)
-                                .cloned()
-                        })
-                        .collect();
-
-                    if zone_outputs.is_empty() {
-                        moosicbox_assert::die_or_panic!("No output available");
-                    }
-
-                    let mut players = SERVER_PLAYERS.write().await;
-
-                    let local_player = match moosicbox_player::local::LocalPlayer::new(
-                        moosicbox_player::PlayerSource::Local,
-                        None,
-                    )
-                    .await
-                    {
-                        Ok(player) => player,
-                        Err(e) => {
-                            moosicbox_assert::die_or_panic!("Failed to create new player: {e:?}")
-                        }
-                    }
-                    .with_outputs(zone_outputs)
-                    .with_profile_config(moosicbox_config::AppType::Server)
-                    // Listed by session, so clients can find the pipeline
-                    // playing their session to monitor it
-                    .with_pipeline_label(
-                        moosicbox_player::local::session_pipeline_label(update.session_id),
-                    );
-
-                    let playback = local_player.playback.clone();
-                    let output = local_player.output.clone();
-
-                    let mut player = PlaybackHandler::new(local_player.clone())
-                        .with_playback(playback)
-                        .with_output(output);
-
-                    local_player
-                        .playback_handler
-                        .write()
-                        .unwrap()
-                        .replace(player.clone());
-
-                    if let Ok(Some(session)) = get_session(&db, update.session_id).await
-                        && let Err(e) = player
-                            .init_from_session(update.profile.clone(), session, &update)
-                            .await
-                    {
-                        moosicbox_assert::die_or_error!(
-                            "Failed to create new player from session: {e:?}"
-                        );
-                    }
-
-                    players.insert(update.session_id, (local_player, player.clone()));
-
-                    player
-                }
-            }
-            .with_repeat(update.repeat)
-            .update_playback(
-                true,
-                update.play,
-                update.stop,
-                update.playing,
-                update.position,
-                update.seek,
-                update.volume,
-                items,
-                None,
-                update.media_quality,
-                Some(update.session_id),
-                Some(update.profile),
-                Some(update.playback_target),
-                false,
-                Some(moosicbox_player::DEFAULT_PLAYBACK_RETRY_OPTIONS),
-            )
-            .await
-        };
-
-        match updated {
-            Ok(status) => {
-                log::debug!("Updated server player playback: {status:?}");
+        match update_server_playback(update).await {
+            Ok(()) => {
+                log::debug!("Updated server player playback");
             }
             Err(err) => {
                 log::error!("Failed to update server player playback: {err:?}");
-                report_error(update.session_id, profile, &err);
+                report_error(session_id, profile, &err);
             }
         }
     })
+}
+
+/// Applies `update` to the player of its session: one playing in the zone the session is in.
+async fn update_server_playback(update: UpdateSession) -> Result<(), PlayerError> {
+    let Some(db) = PROFILES.get(&update.profile) else {
+        return Ok(());
+    };
+    let Some(config_db) = crate::CONFIG_DB.read().unwrap().clone() else {
+        log::error!("Can't update the server's playback: no config database");
+        return Ok(());
+    };
+    let Some(session) = moosicbox_session::get_session(&db, update.session_id).await? else {
+        return Ok(());
+    };
+    if session.playback_target.as_ref() != Some(&update.playback_target) {
+        return leave(update.session_id, &update.playback_target).await;
+    }
+    if update.stop == Some(true) && !SERVER_PLAYERS.read().await.contains_key(&session.id) {
+        return Ok(());
+    }
+    let audio_zone = moosicbox_session::get_session_audio_zone(&db, &config_db, update.session_id)
+        .await?
+        .ok_or_else(|| PlayerError::Output("The audio zone is not there".to_string()))?;
+
+    let handler = session_player(audio_zone, session, &update).await?;
+    apply(handler, update).await
+}
+
+/// Applies `update` to the player with this `handler`, unless it is retired meanwhile.
+async fn apply(handler: PlaybackHandler, mut update: UpdateSession) -> Result<(), PlayerError> {
+    let session_id = update.session_id;
+    let items = update
+        .playlist
+        .take()
+        .map(|playlist| playlist.items.into_iter().map(Into::into).collect());
+
+    let mut handler = handler.with_repeat(update.repeat);
+    let updated = handler
+        .update_playback(
+            true,
+            update.play,
+            update.stop,
+            update.playing,
+            update.position,
+            update.seek,
+            update.volume,
+            items,
+            None,
+            update.media_quality,
+            Some(update.session_id),
+            Some(update.profile),
+            Some(update.playback_target),
+            false,
+            Some(moosicbox_player::DEFAULT_PLAYBACK_RETRY_OPTIONS),
+        )
+        .await;
+
+    // Nobody could stop it any more if it was started again
+    let is_retired = SERVER_PLAYERS
+        .read()
+        .await
+        .get(&session_id)
+        .is_none_or(|(_, current)| current.id != handler.id);
+    if is_retired {
+        log::debug!("Session {session_id} has left the player {}", handler.id);
+        return stop(&mut handler).await;
+    }
+
+    updated
+}
+
+/// Stops the player of the session if it is the one that plays on `target`, which the session
+/// has left.
+async fn leave(session_id: u64, target: &PlaybackTarget) -> Result<(), PlayerError> {
+    let player = {
+        let mut players = SERVER_PLAYERS.write().await;
+        let is_there = players.get(&session_id).is_some_and(|(player, _)| {
+            let playback = player.playback.read().unwrap();
+            playback.as_ref().and_then(|x| x.playback_target.as_ref()) == Some(target)
+        });
+        if is_there {
+            players.remove(&session_id)
+        } else {
+            None
+        }
+    };
+
+    match player {
+        Some(player) => retire(player).await,
+        None => Ok(()),
+    }
+}
+
+/// Stops a player that isn't used any more, and lets go of its outputs.
+async fn retire((player, mut handler): ServerPlayer) -> Result<(), PlayerError> {
+    let stopped = stop(&mut handler).await;
+    // They hold each other
+    player.playback_handler.write().unwrap().take();
+    stopped
+}
+
+async fn stop(handler: &mut PlaybackHandler) -> Result<(), PlayerError> {
+    handler
+        .update_playback(
+            true,
+            None,
+            Some(true),
+            Some(false),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+            Some(moosicbox_player::DEFAULT_PLAYBACK_RETRY_OPTIONS),
+        )
+        .await
+}
+
+/// The player of the session in its `audio_zone`: the one it has, or a new one that `update`
+/// is about to be applied to.
+async fn session_player(
+    audio_zone: AudioZone,
+    session: Session,
+    update: &UpdateSession,
+) -> Result<PlaybackHandler, PlayerError> {
+    let session_id = session.id;
+    // Until the new player is there: another update would make one more
+    let mut players = SERVER_PLAYERS.write().await;
+
+    let output_id = players
+        .get(&session_id)
+        .and_then(|(player, _)| player.output.as_ref())
+        .map(|output| output.lock().unwrap().id.clone());
+    if let Some(output_id) = &output_id
+        && !audio_zone
+            .players
+            .iter()
+            .any(|p| p.audio_output_id != *output_id)
+        && let Some((_, handler)) = players.get(&session_id)
+    {
+        return Ok(handler.clone());
+    }
+
+    let outputs = outputs().await;
+
+    // Every output of the zone plays at once; the first is the primary.
+    let zone_outputs: Vec<_> = audio_zone
+        .players
+        .iter()
+        .filter_map(|x| {
+            outputs
+                .iter()
+                .find(|output| output.id == x.audio_output_id)
+                .cloned()
+        })
+        .collect();
+
+    if zone_outputs.is_empty() {
+        return Err(PlayerError::Output(format!(
+            "No output of the audio zone \"{}\" is connected",
+            audio_zone.name
+        )));
+    }
+
+    let local_player = LocalPlayer::new(moosicbox_player::PlayerSource::Local, None)
+        .await?
+        .with_outputs(zone_outputs)
+        .with_profile_config(moosicbox_config::AppType::Server)
+        // Listed by session, so clients can find the pipeline
+        // playing their session to monitor it
+        .with_pipeline_label(moosicbox_player::local::session_pipeline_label(session_id));
+    let devices = DEVICES.read().unwrap().clone();
+    let local_player = match devices {
+        Some(devices) => local_player.with_devices(devices),
+        None => local_player,
+    };
+
+    let mut handler = PlaybackHandler::new(local_player.clone())
+        .with_playback(local_player.playback.clone())
+        .with_output(local_player.output.clone());
+
+    local_player
+        .playback_handler
+        .write()
+        .unwrap()
+        .replace(handler.clone());
+
+    handler
+        .init_from_session(update.profile.clone(), session, update)
+        .await?;
+
+    let previous = players.insert(session_id, (local_player, handler.clone()));
+    drop(players);
+
+    // The zone has other outputs now
+    if let Some(previous) = previous
+        && !audio_zone
+            .players
+            .iter()
+            .any(|p| Some(&p.audio_output_id) == output_id.as_ref())
+        && let Err(e) = retire(previous).await
+    {
+        log::error!("Failed to stop the player on the previous output: {e:?}");
+    }
+
+    Ok(handler)
+}
+
+/// The outputs there are.
+async fn outputs() -> Vec<AudioOutputInfo> {
+    let devices = DEVICES.read().unwrap().clone();
+    if let Some(devices) = devices {
+        return devices
+            .devices()
+            .iter()
+            .map(|device| AudioOutputInfo::from(&device.info))
+            .collect();
+    }
+    moosicbox_audio_output::outputs().await
 }
 
 /// Registers a local audio player with the server.
@@ -270,7 +363,7 @@ pub async fn register_server_player(
 ) -> Result<(), moosicbox_ws::WebsocketSendError> {
     use crate::WS_SERVER_HANDLE;
 
-    let connection_id = "self";
+    let connection_id = moosicbox_ws::SERVER_CONNECTION_ID;
 
     let context = moosicbox_ws::WebsocketContext {
         connection_id: connection_id.to_string(),

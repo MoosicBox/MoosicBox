@@ -6,6 +6,7 @@
 
 use core::fmt;
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     future::Future,
     num::ParseIntError,
@@ -20,7 +21,7 @@ use moosicbox_session::{
     get_session_playlist,
     models::{
         ApiConnection, ApiSessionPlaylist, ApiUpdateSession, ApiUpdateSessionPlaylist, Connection,
-        CreateSession, DeleteSession, PlaybackTarget, RegisterConnection, RegisterPlayer,
+        CreateSession, DeleteSession, PlaybackTarget, RegisterConnection, RegisterPlayer, Session,
         UpdateSession,
     },
 };
@@ -37,6 +38,9 @@ use crate::models::{
     InboundPayload, OutboundPayload, PlaybackError, PlaybackErrorPayload, ScanEventPayload,
     SessionUpdatedPayload, SessionsPayload, YoutubeAuthHealthPayload,
 };
+
+/// The ID of the connection the server's own outputs are registered with.
+pub const SERVER_CONNECTION_ID: &str = "self";
 
 /// Response for websocket operations.
 #[derive(Debug, Serialize, Deserialize)]
@@ -722,6 +726,9 @@ pub enum UpdateSessionError {
 
 /// Updates a session and broadcasts the changes to websocket clients.
 ///
+/// Without a `context`, `payload` is what a player of this server tells of itself. That, and
+/// what looks like it from a client, is ignored if the session has left that player since.
+///
 /// # Errors
 ///
 /// * If updating the session in the library database fails
@@ -752,25 +759,46 @@ pub async fn update_session(
     context: Option<&WebsocketContext>,
     payload: &UpdateSession,
 ) -> Result<(), UpdateSessionError> {
-    match context {
-        Some(context) => {
-            update_session_with_actions(
-                config_db,
-                db,
-                sender,
-                Some(&context.player_actions),
-                Some(&context.connection_id),
-                payload,
-            )
-            .await
-        }
-        None => update_session_with_actions(config_db, db, sender, None, None, payload).await,
+    let actions = context.map(|context| context.player_actions.as_slice());
+    let connection_id = context.map(|context| context.connection_id.as_str());
+
+    if context.is_some() && !is_report(payload) {
+        return update_session_with_actions(config_db, db, sender, actions, connection_id, payload)
+            .await;
     }
+    if !moosicbox_session::update_session_from_player(db, payload).await? {
+        log::debug!(
+            "Ignoring a player that session {} has left",
+            payload.session_id
+        );
+        return Ok(());
+    }
+    if context.is_none() {
+        return broadcast_session_update(db, sender, None, payload).await;
+    }
+    act_on_session_update(config_db, db, sender, actions, connection_id, payload, None).await
+}
+
+/// Whether a client's `update` may be what its player tells of itself: where it is in the
+/// queue, or that it waits or stopped. Such an update may be late, and doesn't move a session.
+///
+/// Whoever moves one names the target only, or says to play there.
+fn is_report(update: &UpdateSession) -> bool {
+    update.play != Some(true)
+        && (update.seek.is_some()
+            || update.position.is_some()
+            || update.buffering.is_some()
+            || update.playing == Some(false)
+            || update.stop == Some(true))
 }
 
 /// Updates a session, runs the `player_actions` of the session's audio zone
 /// players, and broadcasts the changes to every websocket client but
 /// `except_connection_id`.
+///
+/// If it moves the session to another target, what plays on the old one is stopped, and a
+/// session that is playing goes on where it is on the new one. If it is to play in a zone
+/// that has none of its outputs, the clients are told (`PLAYBACK_ERROR`).
 ///
 /// Use this to update a session for no client, such as when its sleep timer
 /// stops it.
@@ -797,54 +825,150 @@ pub async fn update_session_with_actions(
             payload.session_id
         )
     );
-    moosicbox_session::update_session(db, payload).await?;
+    let left = moosicbox_session::update_session(db, payload).await?;
+    act_on_session_update(
+        config_db,
+        db,
+        sender,
+        player_actions,
+        except_connection_id,
+        payload,
+        left,
+    )
+    .await
+}
 
-    if let Some(actions) = player_actions
-        && payload.playback_updated()
+/// Has the players and the clients follow `payload`, which was made, and with which the
+/// session `left` a target.
+async fn act_on_session_update(
+    config_db: &ConfigDatabase,
+    db: &LibraryDatabase,
+    sender: &impl WebsocketSender,
+    player_actions: Option<&[(u64, PlayerAction)]>,
+    except_connection_id: Option<&str>,
+    payload: &UpdateSession,
+    left: Option<PlaybackTarget>,
+) -> Result<(), UpdateSessionError> {
+    let mut payload = Cow::Borrowed(payload);
+
+    if (left.is_some() || payload.playback_updated())
         && let Some(session) = moosicbox_session::get_session(db, payload.session_id).await?
     {
-        let funcs = if let Some(PlaybackTarget::AudioZone { audio_zone_id }) =
-            session.playback_target
-        {
-            let players = moosicbox_audio_zone::db::get_players(config_db, audio_zone_id).await?;
-
-            players
-                .iter()
-                .filter_map(|p| {
-                    actions.iter().find_map(|(player_id, action)| {
-                        if *player_id == p.id {
-                            Some(action)
-                        } else {
-                            None
-                        }
-                    })
-                })
-                .collect::<Vec<_>>()
-        } else {
-            vec![]
-        };
-
-        if log::log_enabled!(log::Level::Trace) {
-            log::trace!(
-                "Running player actions on existing session id={} count_of_funcs={} payload={payload:?} session={session:?} playback_target={:?} action_player_ids={:?}",
-                session.id,
-                funcs.len(),
-                session.playback_target,
-                actions.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
-            );
-        } else {
-            log::debug!(
-                "Running player actions on existing id={} count_of_funcs={}",
-                session.id,
-                funcs.len(),
-            );
+        if let Some(left) = left {
+            let stop = UpdateSession {
+                session_id: payload.session_id,
+                profile: payload.profile.clone(),
+                playback_target: left,
+                stop: Some(true),
+                playing: Some(false),
+                ..UpdateSession::default()
+            };
+            run_player_actions(config_db, player_actions, &stop).await?;
+            if session.playing {
+                broadcast_session_update(db, sender, except_connection_id, &stop).await?;
+                payload = Cow::Owned(continued(&payload, &session));
+            }
         }
 
-        for func in funcs {
-            func(payload).await;
+        if payload.playback_updated()
+            && player_actions.is_some()
+            && !run_player_actions(config_db, player_actions, &payload).await?
+            && (payload.play == Some(true) || payload.playing == Some(true))
+            && let Some(message) = why_silent(config_db, &payload.playback_target).await?
+        {
+            log::error!("Session {} can't play: {message}", payload.session_id);
+            let error = PlaybackError {
+                session_id: payload.session_id,
+                profile: payload.profile.clone(),
+                message,
+            };
+            send_playback_error_event(sender, error).await?;
         }
     }
 
+    broadcast_session_update(db, sender, except_connection_id, &payload).await
+}
+
+/// `update`, which moves the playing `session`, with all that its new players need to go on
+/// where it is.
+fn continued(update: &UpdateSession, session: &Session) -> UpdateSession {
+    let mut update = update.clone();
+    // Another item starts at its own start
+    if update.position.is_none() && update.playlist.is_none() {
+        update.seek = update.seek.or(session.seek);
+    }
+    update.position = update.position.or(session.position);
+    update.play = Some(true);
+    update.playing = Some(true);
+    update
+}
+
+/// Runs those of `actions` that are for players of the audio zone `update` is for. Returns
+/// whether there were any.
+async fn run_player_actions(
+    config_db: &ConfigDatabase,
+    actions: Option<&[(u64, PlayerAction)]>,
+    update: &UpdateSession,
+) -> Result<bool, DatabaseFetchError> {
+    let (Some(actions), PlaybackTarget::AudioZone { audio_zone_id }) =
+        (actions, &update.playback_target)
+    else {
+        return Ok(false);
+    };
+    let players = moosicbox_audio_zone::db::get_players(config_db, *audio_zone_id).await?;
+    let actions = players
+        .iter()
+        .filter_map(|player| actions.iter().find(|(id, _)| *id == player.id))
+        .collect::<Vec<_>>();
+
+    log::debug!(
+        "Running {} player actions of zone {audio_zone_id} for session {}",
+        actions.len(),
+        update.session_id,
+    );
+    for (_, action) in &actions {
+        action(update).await;
+    }
+
+    Ok(!actions.is_empty())
+}
+
+/// Why nothing plays on `target`, for which the server has no player, if the server should
+/// play there: outputs of other connections are played to by those.
+async fn why_silent(
+    config_db: &ConfigDatabase,
+    target: &PlaybackTarget,
+) -> Result<Option<String>, DatabaseFetchError> {
+    let PlaybackTarget::AudioZone { audio_zone_id } = target else {
+        return Ok(None);
+    };
+    let players = moosicbox_audio_zone::db::get_players(config_db, *audio_zone_id).await?;
+    if players.is_empty() {
+        return Ok(Some("The audio zone has no outputs".to_string()));
+    }
+    let own = moosicbox_session::get_players(config_db, SERVER_CONNECTION_ID).await?;
+    if !players
+        .iter()
+        .all(|player| own.iter().any(|own| own.id == player.id))
+    {
+        return Ok(None);
+    }
+    let names = players
+        .iter()
+        .map(|player| format!("\"{}\"", player.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    Ok(Some(format!("Not connected to the server: {names}")))
+}
+
+/// Tells every websocket client but `except_connection_id` that `payload` was made.
+async fn broadcast_session_update(
+    db: &LibraryDatabase,
+    sender: &impl WebsocketSender,
+    except_connection_id: Option<&str>,
+    payload: &UpdateSession,
+) -> Result<(), UpdateSessionError> {
     let playlist = if payload.playlist.is_some() {
         get_session_playlist(db, payload.session_id)
             .await?
