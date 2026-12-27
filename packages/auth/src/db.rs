@@ -119,95 +119,48 @@ pub async fn adopt_client_access_tokens(
     Ok(())
 }
 
-/// Deletes a magic token from the database.
+/// Uses up a magic token, so it only works once, even for two requests at the
+/// same time.
 ///
-/// Removes the magic token record after it has been consumed or expired.
+/// Returns whether it was there and hadn't expired.
 ///
 /// # Errors
 ///
 /// * Database delete operation fails
 #[cfg(feature = "api")]
-pub async fn delete_magic_token(
+pub async fn take_magic_token(
     db: &ConfigDatabase,
     magic_token: &str,
-) -> Result<(), DatabaseFetchError> {
-    db.delete("magic_tokens")
-        .where_eq("magic_token", magic_token)
-        .execute(&**db)
-        .await?;
-
-    Ok(())
-}
-
-/// Retrieves and consumes credentials from a magic token.
-///
-/// Looks up the client ID and access token associated with a valid (non-expired)
-/// magic token. If found, the magic token is deleted from the database and the
-/// credentials are returned.
-///
-/// # Errors
-///
-/// * Database query fails
-/// * Token deletion fails
-/// * Credential data cannot be parsed to the expected type
-#[cfg(feature = "api")]
-pub async fn get_credentials_from_magic_token(
-    db: &ConfigDatabase,
-    magic_token: &str,
-) -> Result<Option<(String, String)>, DatabaseFetchError> {
-    if let Some((client_id, access_token)) = db
-        .select("magic_tokens")
+) -> Result<bool, DatabaseFetchError> {
+    let taken = db
+        .delete("magic_tokens")
         .where_or(boxed![
             where_eq("expires", DatabaseValue::Null),
             where_gt("expires", DatabaseValue::Now),
         ])
         .where_eq("magic_token", magic_token)
-        .execute_first(&**db)
-        .await?
-        .and_then(|row| {
-            if let (Some(a), Some(b)) = (row.get("client_id"), row.get("access_token")) {
-                Some((a, b))
-            } else {
-                None
-            }
-        })
-        .map(|(client_id, token)| {
-            Ok::<_, ParseError>((client_id.to_value_type()?, token.to_value_type()?))
-        })
-        .transpose()?
-    {
-        delete_magic_token(db, magic_token).await?;
+        .execute(&**db)
+        .await?;
 
-        Ok(Some((client_id, access_token)))
-    } else {
-        Ok(None)
-    }
+    Ok(!taken.is_empty())
 }
 
-/// Saves a magic token to the database with associated credentials.
+/// Saves a magic token to the database.
 ///
-/// Creates or updates a magic token record with the provided client ID and access token.
 /// The token is set to expire in 24 hours from creation.
 ///
 /// # Errors
 ///
-/// * Database upsert operation fails
+/// * Database insert operation fails
 #[cfg(feature = "api")]
 pub async fn save_magic_token(
     db: &ConfigDatabase,
     magic_token: &str,
-    client_id: &str,
-    access_token: &str,
 ) -> Result<(), DatabaseFetchError> {
-    db.upsert("magic_tokens")
-        .where_eq("magic_token", magic_token)
-        .where_eq("access_token", access_token)
-        .where_eq("client_id", client_id)
+    db.insert("magic_tokens")
         .value("magic_token", magic_token)
-        .value("access_token", access_token)
-        .value("client_id", client_id)
         .value("expires", DatabaseValue::now().plus_days(1))
-        .execute_first(&**db)
+        .execute(&**db)
         .await?;
 
     Ok(())

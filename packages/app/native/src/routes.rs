@@ -2555,7 +2555,7 @@ pub async fn settings_connection_profiles_route(req: RouteRequest) -> Result<Con
 /// * `GET` shows whether it's signed in, or needs to be, checking on a
 ///   pairing in progress.
 /// * `POST` signs in with the `token` form field: an access token, or a magic
-///   link from the server, which is exchanged for one.
+///   link from the server, which signs this app in like pairing does.
 /// * `DELETE` signs out, signing this device out on the server too when it
 ///   paired.
 ///
@@ -2594,8 +2594,19 @@ pub async fn settings_connection_sign_in_route(req: RouteRequest) -> Result<Cont
         }
         Method::Post => {
             let SignInRequest { token } = req.parse_form()?;
-            connection.token = Some(sign_in_token(&connection, token.trim()).await?);
-            save_connection_credentials(name, &connection).await?;
+            let token = sign_in_token(&connection, token.trim()).await?;
+            match token {
+                SignInToken::Access(token) => {
+                    connection.token = Some(token);
+                    save_connection_credentials(name, &connection).await?;
+                }
+                SignInToken::Device(credentials) => {
+                    if connection.token.take().is_some() {
+                        STATE.update_connection(name, connection.clone()).await?;
+                    }
+                    crate::devices::signed_in(&connection.api_url, Some(&credentials)).await?;
+                }
+            }
         }
         Method::Delete => {
             crate::devices::sign_out(&connection).await?;
@@ -2630,13 +2641,27 @@ pub async fn settings_connection_sign_in_route(req: RouteRequest) -> Result<Cont
         .build())
 }
 
-/// The access token to sign in with: the token itself, or the one a magic
-/// link from the server is exchanged for.
-async fn sign_in_token(connection: &Connection, value: &str) -> Result<String, RouteError> {
+/// What to sign in to a server with.
+#[derive(Debug, PartialEq, Eq)]
+enum SignInToken {
+    /// An access token that's the connection's own.
+    Access(String),
+    /// This app's own tokens, which it refreshes.
+    Device(moosicbox_app_state::DeviceCredentials),
+}
+
+/// What to sign in with: the token itself, or what a magic link from the
+/// server is exchanged for.
+async fn sign_in_token(connection: &Connection, value: &str) -> Result<SignInToken, RouteError> {
     #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct MagicTokenCredentials {
-        access_token: String,
+    #[serde(untagged)]
+    enum MagicTokenCredentials {
+        Device(moosicbox_auth_models::TokenResponse),
+        /// From an older server, or through the tunnel
+        #[serde(rename_all = "camelCase")]
+        Access {
+            access_token: String,
+        },
     }
 
     // A magic link looks like `…/auth?magicToken=…`
@@ -2645,12 +2670,13 @@ async fn sign_in_token(connection: &Connection, value: &str) -> Result<String, R
         .and_then(|(_, rest)| rest.split('&').next())
         .filter(|token| !token.is_empty());
     let Some(magic_token) = magic_token else {
-        return Ok(value.to_string());
+        return Ok(SignInToken::Access(value.to_string()));
     };
 
     let response = CLIENT
         .get(&format!("{}/auth/magic-token", connection.api_url))
         .query_param("magicToken", magic_token)
+        .query_param("name", &crate::devices::device_name())
         .send()
         .await?;
 
@@ -2659,9 +2685,10 @@ async fn sign_in_token(connection: &Connection, value: &str) -> Result<String, R
         return Err(RouteError::RouteFailed(message.into()));
     }
 
-    let credentials: MagicTokenCredentials = response.json().await?;
-
-    Ok(credentials.access_token)
+    Ok(match response.json().await? {
+        MagicTokenCredentials::Device(tokens) => SignInToken::Device(tokens.into()),
+        MagicTokenCredentials::Access { access_token } => SignInToken::Access(access_token),
+    })
 }
 
 /// Saves a connection's new credentials, reconnecting if it's the active one.
@@ -3040,6 +3067,71 @@ pub async fn music_api_scan_route(req: RouteRequest) -> Result<Content, RouteErr
 mod tests {
     use super::*;
     use moosicbox_app_models::ConnectionStatus;
+
+    /// Exchanges a magic link with a server that answers with `body`, giving
+    /// the request it got too.
+    fn exchange_magic_link(body: &str) -> (SignInToken, String) {
+        use std::io::{Read as _, Write as _};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let connection = Connection {
+            name: "Server".to_string(),
+            api_url: format!("http://{}", listener.local_addr().unwrap()),
+            profile: None,
+            token: None,
+        };
+        let response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = vec![];
+            let mut buffer = [0; 1024];
+            while !request.ends_with(b"\r\n\r\n") {
+                let count = socket.read(&mut buffer).unwrap();
+                assert!(count > 0);
+                request.extend_from_slice(&buffer[..count]);
+            }
+            socket.write_all(response.as_bytes()).unwrap();
+            String::from_utf8(request).unwrap()
+        });
+
+        let token = switchy::unsync::runtime::Builder::new()
+            .build()
+            .unwrap()
+            .block_on(sign_in_token(
+                &connection,
+                "https://app.example.com/auth?magicToken=magic&apiUrl=x",
+            ))
+            .unwrap();
+        (token, server.join().unwrap())
+    }
+
+    #[test]
+    fn a_magic_link_signs_this_app_in_as_a_device() {
+        let (token, request) = exchange_magic_link(
+            r#"{"access_token":"a","token_type":"Bearer","expires_in":3600,"refresh_token":"r","device_id":"d"}"#,
+        );
+
+        assert_eq!(
+            token,
+            SignInToken::Device(moosicbox_app_state::DeviceCredentials {
+                device_id: "d".to_string(),
+                access_token: "a".to_string(),
+                refresh_token: "r".to_string(),
+            })
+        );
+        assert!(request.contains("magicToken=magic"), "{request}");
+        assert!(request.contains("name=MoosicBox"), "{request}");
+    }
+
+    #[test]
+    fn a_magic_link_of_an_older_server_or_the_tunnel_gives_an_access_token() {
+        let (token, _) = exchange_magic_link(r#"{"clientId":"c","accessToken":"a"}"#);
+
+        assert_eq!(token, SignInToken::Access("a".to_string()));
+    }
 
     async fn unavailable(_: RouteRequest) -> Result<Content, RouteError> {
         Err(RouteError::BackendUnavailable(ConnectionStatus::Connecting))

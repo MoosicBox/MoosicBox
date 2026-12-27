@@ -6,7 +6,7 @@
 //! * `Authorization: Bearer <token>` (or the token alone), or an
 //!   `authorization` query parameter for requests that can't set headers,
 //!   such as images and `WebSocket`s. The token can be a device's access token,
-//!   the server's static token, or the access token magic links hand out.
+//!   the server's static token, or its access token for the tunnel.
 //! * The [`crate::INTERNAL_AUTH_HEADER`] header, for the server's requests to
 //!   itself.
 //!
