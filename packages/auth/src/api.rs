@@ -638,9 +638,11 @@ mod tests {
     use crate::DeviceAuthMiddleware;
 
     async fn device_auth() -> DeviceAuth {
-        DeviceAuth::init(config_db().await, None, false)
+        let auth = DeviceAuth::init(config_db().await, None, false)
             .await
-            .unwrap()
+            .unwrap();
+        auth.set_require_sign_in(false).await.unwrap();
+        auth
     }
 
     async fn config_db() -> ConfigDatabase {
@@ -1044,11 +1046,33 @@ mod tests {
     }
 
     #[test_log::test(actix_web::test)]
+    async fn only_reading_below_a_public_prefix_needs_no_sign_in() {
+        let auth = device_auth().await;
+        auth.set_require_sign_in(true).await.unwrap();
+        let app = test::init_service(
+            App::new()
+                .default_service(web::route().to(HttpResponse::Ok))
+                .wrap(DeviceAuthMiddleware::new(auth).with_public_prefix("/openapi/")),
+        )
+        .await;
+
+        for (request, is_public) in [
+            (TestRequest::get().uri("/openapi/swagger-ui/"), true),
+            (TestRequest::post().uri("/openapi/swagger-ui/"), false),
+            (TestRequest::get().uri("/openapi-other"), false),
+            (TestRequest::get().uri("/library"), false),
+        ] {
+            let result = test::try_call_service(&app, request.to_request()).await;
+            assert_eq!(result.is_ok(), is_public);
+        }
+    }
+
+    #[test_log::test(actix_web::test)]
     async fn requiring_sign_in_turns_away_requests_without_a_token() {
         let auth = device_auth().await;
         let app = server!(auth);
 
-        // Open until it's turned on, so existing installs keep working
+        // Open while it's off
         let request = TestRequest::get().uri("/library").to_request();
         assert_eq!(
             test::call_service(&app, request).await.status(),

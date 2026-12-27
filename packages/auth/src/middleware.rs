@@ -43,11 +43,13 @@ use crate::device::{DeviceAuth, Principal};
 /// `/health`, `/favicon.ico`, `OPTIONS` requests, pairing (`POST
 /// /auth/device/code`), tokens (`POST /auth/token`) and exchanging a magic
 /// link (`GET /auth/magic-token`) never need sign-in; more can be added with
-/// [`with_public_path`](Self::with_public_path).
+/// [`with_public_path`](Self::with_public_path) and
+/// [`with_public_prefix`](Self::with_public_prefix).
 #[derive(Clone)]
 pub struct DeviceAuthMiddleware {
     auth: DeviceAuth,
     public: Arc<BTreeSet<(Option<String>, String)>>,
+    public_prefixes: Arc<BTreeSet<String>>,
 }
 
 impl DeviceAuthMiddleware {
@@ -67,6 +69,7 @@ impl DeviceAuthMiddleware {
         Self {
             auth,
             public: Arc::new(public),
+            public_prefixes: Arc::default(),
         }
     }
 
@@ -78,12 +81,25 @@ impl DeviceAuthMiddleware {
         self
     }
 
+    /// Lets `GET` and `HEAD` requests to paths that start with `prefix`
+    /// through without sign-in.
+    #[must_use]
+    pub fn with_public_prefix(mut self, prefix: impl Into<String>) -> Self {
+        Arc::make_mut(&mut self.public_prefixes).insert(prefix.into());
+        self
+    }
+
     fn is_public(&self, method: &Method, path: &str) -> bool {
         *method == Method::OPTIONS
             || self.public.contains(&(None, path.to_string()))
             || self
                 .public
                 .contains(&(Some(method.to_string()), path.to_string()))
+            || (matches!(*method, Method::GET | Method::HEAD)
+                && self
+                    .public_prefixes
+                    .iter()
+                    .any(|prefix| path.starts_with(prefix)))
     }
 }
 
