@@ -15,7 +15,7 @@ use switchy_p2p::TransportLimits;
 use crate::backend::{Backend, Channel};
 use crate::link::{
     Connector, ConnectorConfig, Link, LinkEvent, MAX_PENDING_LINKS, RECONNECT_WINDOW,
-    REDIAL_INTERVAL,
+    REDIAL_INTERVAL, ROUTE_RETIRED, link_protocol,
 };
 use crate::policy::{Criterion, RoutePolicy};
 use crate::test_backend::{Clock, FakeBackend, FakeNet, RouteSpec};
@@ -584,6 +584,39 @@ async fn a_link_the_restarted_peer_does_not_have_closes_at_once() {
 
     let (link, accepted) = connect(&a, &restarted).await;
     round_trip(&link, &accepted, b"a new link").await;
+}
+
+/// The close reason alone says it too (a QUIC close discards an answer that did
+/// not arrive, and older acceptors close at once), but no other reason does: a
+/// peer that is busy may take the link back later.
+#[test_log::test(switchy_async::test)]
+async fn a_close_tells_an_unknown_link_from_a_passing_refusal() {
+    let _clock = Clock::drive();
+    for (reason, gone) in [(&b"link refused"[..], true), (b"busy", false)] {
+        let net = FakeNet::new();
+        let spec = RouteSpec::direct(20);
+        let backends = [("one", spec.clone())];
+        let policy = RoutePolicy::default();
+        let secret = SecretKey::generate();
+        let a = Host::new(&net, "a", &backends, policy.clone());
+        let b = Host::with_secret(&net, "b", secret.clone(), &backends, policy);
+        let (link, _accepted) = connect(&a, &b).await;
+
+        let refusing = FakeBackend::new(&net, "one", "b", secret.public(), spec);
+        refusing
+            .set_protocols(&[link_protocol(PROTOCOL)])
+            .expect("set the protocols");
+        let refuse = spawn(async move {
+            while let Some(Channel::Session(session)) = refusing.accept().await {
+                session.close(ROUTE_RETIRED, reason);
+            }
+        });
+        a.backend("one").routes()[0].fail();
+        let closed = timeout(RECONNECT_WINDOW / 2, link.closed()).await.is_ok();
+        assert_eq!(closed, gone, "{}", String::from_utf8_lossy(reason));
+        assert!(a.backend("one").routes().len() > 1, "it was never asked");
+        refuse.abort();
+    }
 }
 
 /// The same answer leaves a link alone that still has a route (it came from

@@ -19,7 +19,7 @@ use switchy_async::sync::watch;
 use switchy_async::time::{Sleep, sleep};
 use switchy_p2p::{
     AddrHint, CloseReason, ConnectError, DatagramError, PeerAddr, PeerId, RecvStream, RouteInfo,
-    RouteKind, RouteStats, SendStream, Stopped, TransportLimits,
+    RouteKind, RouteStats, SendStream, Stopped, StreamError, TransportLimits,
 };
 
 use crate::backend::{Backend, BoxRecvStream, BoxSendStream, Channel, Session};
@@ -162,11 +162,11 @@ fn stream_pair(
     let (remote_read, remote_write) = split(remote);
     let local: (BoxSendStream, BoxRecvStream) = (
         Box::pin(FakeSend::new(local_write, route.clone(), side)),
-        Box::pin(FakeRecv(local_read)),
+        Box::pin(FakeRecv::new(local_read, route.clone(), side)),
     );
     let remote: (BoxSendStream, BoxRecvStream) = (
         Box::pin(FakeSend::new(remote_write, route.clone(), 1 - side)),
-        Box::pin(FakeRecv(remote_read)),
+        Box::pin(FakeRecv::new(remote_read, route.clone(), 1 - side)),
     );
     (local, remote)
 }
@@ -350,7 +350,28 @@ impl SendStream for FakeSend {
     }
 }
 
-struct FakeRecv(ReadHalf<DuplexStream>);
+/// A stream's receiving half. Once the route closed, what was not read yet is
+/// lost, as a QUIC close discards what was not delivered.
+struct FakeRecv {
+    inner: ReadHalf<DuplexStream>,
+    route: Arc<FakeRoute>,
+    side: usize,
+    closed: Pin<Box<dyn Future<Output = ()> + Send>>,
+}
+
+impl FakeRecv {
+    fn new(inner: ReadHalf<DuplexStream>, route: Arc<FakeRoute>, side: usize) -> Self {
+        let mut closed = route.closed_tx.subscribe();
+        Self {
+            inner,
+            route,
+            side,
+            closed: Box::pin(async move {
+                let _ = closed.wait_for(|closed| *closed).await;
+            }),
+        }
+    }
+}
 
 impl AsyncRead for FakeRecv {
     fn poll_read(
@@ -358,7 +379,16 @@ impl AsyncRead for FakeRecv {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.0).poll_read(cx, buf)
+        if let Some(reason) = self.route.reason(self.side) {
+            return Poll::Ready(Err(StreamError::ConnectionLost(reason).into()));
+        }
+        // Only to be woken by the close: it is over at most once.
+        if self.closed.as_mut().poll(cx).is_ready() {
+            let reason = self.route.reason(self.side);
+            let reason = reason.unwrap_or(CloseReason::LocallyClosed);
+            return Poll::Ready(Err(StreamError::ConnectionLost(reason).into()));
+        }
+        Pin::new(&mut self.inner).poll_read(cx, buf)
     }
 }
 

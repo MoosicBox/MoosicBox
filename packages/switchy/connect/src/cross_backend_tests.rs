@@ -241,6 +241,41 @@ fn a_p2p_link_moves_from_the_relay_to_direct_and_keeps_its_stream() {
     });
 }
 
+/// A simulated host on `node`, reached directly.
+async fn host(node: &str, secret: SecretKey) -> Connector {
+    let endpoint = sim_endpoint(node, &secret, None).await;
+    connector(secret, RoutePolicy::default(), vec![p2p_backend(endpoint)])
+}
+
+/// A host that crashed and started again does not have its links any more. The
+/// link closes soon after the host answers again, so that its users dial a new
+/// one.
+#[test_log::test]
+fn a_link_closes_once_its_restarted_peer_answers() {
+    simulate(32, || async {
+        let secret = SecretKey::generate();
+        let a = host("a", SecretKey::generate()).await;
+        let b = host("b", secret.clone()).await;
+        let (link, accepted) = connect(&a, &b).await;
+        round_trip(&link, &accepted, b"before").await;
+
+        switchy_network::node_down("b");
+        drop((accepted, b));
+        switchy_network::node_up("b");
+        let b = host("b", secret).await;
+        until("the route is gone", Duration::from_secs(60), || {
+            link.routes().is_empty()
+        })
+        .await;
+        timeout(Duration::from_secs(5), link.closed())
+            .await
+            .expect("the link closes once the peer answers");
+
+        let (link, accepted) = connect(&a, &b).await;
+        round_trip(&link, &accepted, b"after").await;
+    });
+}
+
 /// A simulated endpoint whose first incoming connection never finishes its
 /// handshake (a peer that sent its first packet and went silent).
 #[derive(Clone)]

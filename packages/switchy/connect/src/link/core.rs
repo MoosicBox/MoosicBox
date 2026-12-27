@@ -69,6 +69,19 @@ pub fn link_protocol(protocol: &[u8]) -> Vec<u8> {
 /// any other application close of a link's channel closes the link.
 pub const ROUTE_RETIRED: u64 = 0x7377_636c_0001;
 
+/// The reason (with [`ROUTE_RETIRED`]) an acceptor closes a channel with for a
+/// link it does not have, and for nothing else.
+///
+/// It may be all the dialer hears: a QUIC close discards what was not
+/// delivered, the acceptor's answer included. Earlier acceptors closed
+/// with it for an unsupported version too, and for being busy, which only a
+/// hello that starts a link is told.
+pub const LINK_REFUSED: &[u8] = b"link refused";
+
+/// How long an acceptor that refused a hello lets its answer arrive (the
+/// dialer closes the channel once it read it) before it closes the channel.
+pub const ANSWER_LINGER: Duration = Duration::from_secs(1);
+
 /// The close code a link's remaining channels get when it closes because it
 /// lost every route (rather than by [`crate::Link::close`]).
 pub const LINK_LOST: u64 = 0x7377_636c_0002;
@@ -2399,6 +2412,9 @@ pub async fn dial_channel(
             })
         }
         Ok(Err(error)) => {
+            if !may_create && error.closed.as_ref().is_some_and(says_link_unknown) {
+                attempt.link_is_unknown();
+            }
             session.close(ROUTE_RETIRED, b"link handshake failed");
             Err(dial.failed(error))
         }
@@ -2484,10 +2500,12 @@ async fn link_handshake(
     let (mut send, mut recv) = session.open_bi().await.map_err(|reason| {
         ConnectError::handshake(format!("link handshake: {reason}"), Some(reason))
     })?;
-    hello
-        .write(&mut send)
-        .await
-        .map_err(|error| ConnectError::handshake(format!("link handshake: {error}"), None))?;
+    if let Err(error) = hello.write(&mut send).await {
+        return Err(ConnectError::handshake(
+            format!("link handshake: {error}"),
+            peer_close(session).await,
+        ));
+    }
     match Control::read(&mut recv).await {
         Ok(Some(Control::Ack {
             status: AckStatus::Accepted,
@@ -2526,6 +2544,16 @@ async fn link_handshake(
             peer_close(session).await,
         )),
     }
+}
+
+/// Whether an acceptor that closed a channel for `reason`, after a hello for an
+/// existing link, does not have that link ([`LINK_REFUSED`]).
+fn says_link_unknown(reason: &CloseReason) -> bool {
+    matches!(
+        reason,
+        CloseReason::ApplicationClosed { code, reason }
+            if *code == ROUTE_RETIRED && reason == LINK_REFUSED
+    )
 }
 
 /// How long a dialer whose handshake got no answer waits for the session's

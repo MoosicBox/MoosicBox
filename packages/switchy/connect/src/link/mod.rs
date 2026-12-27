@@ -96,6 +96,7 @@ use switchy_p2p::{
     PeerAddr, PeerId, RouteInfo, SecretKey, TransportLimits,
 };
 
+use self::core::{ANSWER_LINGER, LINK_REFUSED};
 pub use self::core::{
     HANDSHAKE_TIMEOUT, LINK_LOST, LINK_PROTOCOL_PREFIX, MAX_ROUTES, PEER_DECISION_GAP,
     PEER_EVENT_BURST, RECONNECT_BACKOFF_MAX, RECONNECT_BACKOFF_MIN, RECONNECT_WINDOW,
@@ -951,6 +952,31 @@ async fn admit(
     }
 }
 
+/// Answer a hello with `status`, a refusal, and close its channel once the
+/// answer arrived (or [`ANSWER_LINGER`] passed): closing at once could discard
+/// it.
+async fn refuse(
+    status: AckStatus,
+    capabilities: u32,
+    mut send: BoxSendStream,
+    session: &dyn Session,
+) {
+    let answer = Control::Ack {
+        status,
+        capabilities,
+    };
+    if answer.write(&mut send).await.is_ok() && send.finish().is_ok() {
+        let _ = timeout(ANSWER_LINGER, session.closed()).await;
+    }
+    let reason = match status {
+        AckStatus::UnknownLink => LINK_REFUSED,
+        AckStatus::Busy => b"busy",
+        AckStatus::UnsupportedVersion => b"unsupported link version",
+        AckStatus::Accepted => b"",
+    };
+    session.close(ROUTE_RETIRED, reason);
+}
+
 /// Accept one inbound channel: hand a raw one over, upgrade a pipe, read
 /// the link hello, and join the link it names (or start one).
 async fn accept_channel(channel: Channel, inbound: &Inbound) -> Result<(), ConnectError> {
@@ -968,17 +994,14 @@ async fn accept_channel(channel: Channel, inbound: &Inbound) -> Result<(), Conne
         capabilities: peer_capabilities,
     } = read_hello(&session).await?;
     let capabilities = inbound.capabilities.load(Ordering::Relaxed);
-    let refuse = |status: AckStatus, mut send: BoxSendStream, session: Arc<dyn Session>| async move {
-        let _ = Control::Ack {
-            status,
-            capabilities,
-        }
-        .write(&mut send)
-        .await;
-        session.close(ROUTE_RETIRED, b"link refused");
-    };
     if version != VERSION {
-        refuse(AckStatus::UnsupportedVersion, send, session).await;
+        refuse(
+            AckStatus::UnsupportedVersion,
+            capabilities,
+            send,
+            session.as_ref(),
+        )
+        .await;
         return Err(ConnectError::handshake(
             format!("peer speaks link version {version}"),
             Some(CloseReason::VersionMismatch),
@@ -1008,13 +1031,13 @@ async fn accept_channel(channel: Channel, inbound: &Inbound) -> Result<(), Conne
     });
     let Some((inner, created)) = found else {
         if busy {
-            refuse(AckStatus::Busy, send, session).await;
+            refuse(AckStatus::Busy, capabilities, send, session.as_ref()).await;
             return Err(ConnectError::handshake(
                 format!("busy: {MAX_PENDING_LINKS} new links are waiting to be accepted"),
                 None,
             ));
         }
-        refuse(AckStatus::UnknownLink, send, session).await;
+        refuse(AckStatus::UnknownLink, capabilities, send, session.as_ref()).await;
         return Err(ConnectError::handshake(
             "a channel for an unknown link",
             None,
