@@ -10,6 +10,9 @@
 //! * The [`crate::INTERNAL_AUTH_HEADER`] header, for the server's requests to
 //!   itself.
 //!
+//! A `GET` or `HEAD` request for a signed media address
+//! ([`DeviceAuth::sign_media_url`]) is let through without signing in.
+//!
 //! The answer is a [`Principal`] in the request's extensions, which handlers
 //! read with [`SignedIn`] (signed in only) or [`Principal`] itself.
 //!
@@ -144,7 +147,9 @@ where
 
             let principal = match principal {
                 Some(principal) => principal,
-                None if public || !auth.require_sign_in() => Principal::Anonymous,
+                None if public || !auth.require_sign_in() || is_signed_media(&auth, &req) => {
+                    Principal::Anonymous
+                }
                 None => {
                     log::warn!("Unauthorized {} request to '{}'", req.method(), req.path());
                     return Err(unauthorized());
@@ -155,6 +160,12 @@ where
             service.call(req).await
         })
     }
+}
+
+/// Whether `req` reads a file at an address signed for a renderer.
+fn is_signed_media(auth: &DeviceAuth, req: &ServiceRequest) -> bool {
+    matches!(*req.method(), Method::GET | Method::HEAD)
+        && auth.is_signed_media_url(req.path(), req.query_string())
 }
 
 /// A 401 that says to sign in with a bearer token.

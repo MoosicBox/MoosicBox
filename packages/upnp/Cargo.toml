@@ -16,6 +16,7 @@ examples = false
 [dependencies]
 moosicbox_async_service = { workspace = true }
 moosicbox_audio_output  = { workspace = true }
+moosicbox_auth_models   = { workspace = true }
 moosicbox_media_models  = { workspace = true }
 moosicbox_music_api     = { workspace = true }
 moosicbox_music_models  = { workspace = true }
@@ -28,7 +29,7 @@ switchy_async = { workspace = true, features = [
     "time",
     "tokio",
 ] }
-switchy_http = { workspace = true, features = ["reqwest"] }
+switchy_http = { workspace = true, features = ["json", "reqwest"] }
 switchy_random = { workspace = true, features = ["rand"] }
 switchy_upnp = { workspace = true }
 
@@ -44,6 +45,7 @@ xml          = { workspace = true }
 [dev-dependencies]
 moosicbox_video_models = { workspace = true }
 switchy_async          = { workspace = true, features = ["macros", "net", "tokio"] }
+switchy_tcp            = { workspace = true, features = ["tokio"] }
 test-log               = { workspace = true }
 tokio                  = { workspace = true, features = ["rt-multi-thread"] }
 
@@ -53,6 +55,7 @@ default = ["api", "listener", "openapi", "player", "simulator"]
 fail-on-warnings = [
     "moosicbox_async_service/fail-on-warnings",
     "moosicbox_audio_output/fail-on-warnings",
+    "moosicbox_auth_models/fail-on-warnings",
     "moosicbox_media_models/fail-on-warnings",
     "moosicbox_music_api/fail-on-warnings",
     "moosicbox_music_models/fail-on-warnings",

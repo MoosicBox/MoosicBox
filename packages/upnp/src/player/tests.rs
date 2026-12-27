@@ -11,6 +11,8 @@ use moosicbox_music_api::MusicApi;
 use moosicbox_music_models::{ApiSource, Track};
 use moosicbox_player::{on_playback_error, on_playback_event};
 use moosicbox_session::models::PlaybackTarget;
+use switchy_async::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use switchy_tcp::{GenericTcpListener as _, TcpListener};
 
 use super::*;
 use crate::{
@@ -83,6 +85,72 @@ fn source(host: &str) -> PlayerSource {
         query: None,
         headers: None,
     }
+}
+
+/// Starts a server that requires sign-in, which `token` does. Returns its address.
+async fn signing_server(token: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    switchy_async::task::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut request = String::new();
+            let mut buffer = [0; 1024];
+            let (head, body) = loop {
+                let count = socket.read(&mut buffer).await.unwrap();
+                request.push_str(std::str::from_utf8(&buffer[..count]).unwrap());
+                let Some((head, body)) = request.split_once("\r\n\r\n") else {
+                    continue;
+                };
+                let head = head.to_lowercase();
+                let length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length: "))
+                    .map_or(0, |length| length.parse().unwrap());
+                if body.len() == length {
+                    break (head, body);
+                }
+            };
+
+            let is_asked = head.starts_with("post /auth/media-urls ");
+            let is_signed_in = head.contains(&format!("authorization: {token}"));
+            let (status, body) = if is_asked && is_signed_in {
+                ("200 OK", body.replace(r#""]"#, r#"&mediaToken=signed"]"#))
+            } else {
+                ("401 Unauthorized", String::new())
+            };
+            let response = format!(
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+    address
+}
+
+#[test_log::test]
+fn the_renderer_gets_an_address_that_the_server_signed() {
+    run(async {
+        for (token, signed) in [("mine", true), ("wrong", false)] {
+            let mut setup = Setup::new(long(Profile::default())).await;
+            let changed = setup.player.change_source(&PlayerSource::Remote {
+                host: signing_server("mine").await,
+                query: None,
+                headers: Some([("Authorization".to_string(), token.to_string())].into()),
+            });
+            assert!(changed);
+            setup.play(1).await;
+            setup
+                .until_renderer("a track", |state| state.media_uri.is_some())
+                .await;
+
+            // It plays either way: a server may not need it
+            assert_eq!(setup.loaded(), ["1"]);
+            let uri = setup.renderer.state().media_uri.clone().unwrap();
+            assert_eq!(uri.contains("mediaToken=signed"), signed, "{uri}");
+            assert!(!uri.contains(token), "{uri}");
+        }
+    });
 }
 
 /// A player on a renderer.
