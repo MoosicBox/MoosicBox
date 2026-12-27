@@ -14,7 +14,8 @@
 //!
 //! # Transaction Support
 //!
-//! Transactions get dedicated connections from the pool to ensure isolation.
+//! Each transaction gets a connection of its own, opened from one of the pool, to ensure
+//! isolation.
 //! Each transaction uses SQL commands: `BEGIN`, `COMMIT`, `ROLLBACK`.
 //! In strict pooled mode, operations are serialized through a global gate to
 //! avoid inconsistent cross-connection visibility.
@@ -37,8 +38,8 @@ use ::duckdb::{Connection, types::Value};
 use async_trait::async_trait;
 use std::fmt::Write as _;
 use switchy_async::runtime::Handle;
-use switchy_async::sync::Mutex;
 use switchy_async::sync::OwnedMutexGuard;
+use switchy_async::sync::{Mutex, MutexGuard};
 use switchy_async::task::JoinError;
 use thiserror::Error;
 
@@ -155,11 +156,95 @@ impl Default for DuckDbConfig {
     }
 }
 
+/// A connection that is given out to one statement at a time.
+#[derive(Debug, Clone)]
+struct SharedConnection {
+    connection: Arc<Mutex<Connection>>,
+    /// The `abandoned` of the transaction that was last begun here. If it is set, the next to use
+    /// the connection rolls the transaction back.
+    begun: Arc<std::sync::Mutex<Option<Arc<AtomicBool>>>>,
+    /// Whether the transaction that this is the connection of was abandoned. Its statements may
+    /// still be to come then, as they run on another thread, and would be outside of it.
+    abandoned: Arc<AtomicBool>,
+}
+
+impl SharedConnection {
+    fn new(connection: Arc<Mutex<Connection>>) -> Self {
+        Self {
+            connection,
+            begun: Arc::new(std::sync::Mutex::new(None)),
+            abandoned: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// The same connection, for a new transaction.
+    fn for_transaction(&self) -> Self {
+        Self {
+            abandoned: Arc::new(AtomicBool::new(false)),
+            ..self.clone()
+        }
+    }
+
+    fn blocking_lock(&self) -> Result<MutexGuard<'_, Connection>, DatabaseError> {
+        self.checked(self.connection.blocking_lock())
+    }
+
+    async fn lock(&self) -> Result<MutexGuard<'_, Connection>, DatabaseError> {
+        self.checked(self.connection.lock().await)
+    }
+
+    fn checked<'a>(
+        &self,
+        connection: MutexGuard<'a, Connection>,
+    ) -> Result<MutexGuard<'a, Connection>, DatabaseError> {
+        self.roll_back_abandoned(&connection);
+        // Not before, as that may just have rolled back the transaction of this very statement
+        if self.abandoned.load(Ordering::SeqCst) {
+            return Err(DatabaseError::TransactionRolledBack);
+        }
+        Ok(connection)
+    }
+
+    fn begun(&self) -> std::sync::MutexGuard<'_, Option<Arc<AtomicBool>>> {
+        self.begun
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn roll_back_abandoned(&self, connection: &Connection) {
+        let abandoned = self
+            .begun()
+            .take_if(|abandoned| abandoned.load(Ordering::SeqCst))
+            .is_some();
+        // It may have ended all the same, if nobody waited for that
+        if abandoned && let Err(e) = connection.execute_batch("ROLLBACK") {
+            log::debug!("Failed to roll back an abandoned transaction: {e}");
+        }
+    }
+
+    fn begin_transaction(&self) -> Result<(), DatabaseError> {
+        let connection = self.blocking_lock()?;
+        connection
+            .execute_batch("BEGIN TRANSACTION")
+            .map_err(DuckDbDatabaseError::DuckDb)?;
+        *self.begun() = Some(self.abandoned.clone());
+        drop(connection);
+        Ok(())
+    }
+
+    fn abandon_transaction(&self) {
+        self.abandoned.store(true, Ordering::SeqCst);
+        if let Ok(connection) = self.connection.try_lock() {
+            self.roll_back_abandoned(&connection);
+        }
+    }
+}
+
 #[allow(clippy::module_name_repetitions)]
 #[derive(Debug)]
 /// `DuckDB` database implementation for the crate `Database` abstraction.
 pub struct DuckDbDatabase {
-    connections: Vec<Arc<Mutex<Connection>>>,
+    connections: Vec<SharedConnection>,
     next_connection: AtomicUsize,
     config: DuckDbConfig,
     operation_gate: Arc<Mutex<()>>,
@@ -183,15 +268,22 @@ impl DuckDbDatabase {
     /// Creates a new `DuckDB` database instance with explicit routing and consistency config.
     #[must_use]
     pub fn new_with_config(connections: Vec<Arc<Mutex<Connection>>>, config: DuckDbConfig) -> Self {
+        let mut shared = Vec::<SharedConnection>::with_capacity(connections.len());
+        for connection in connections {
+            let known = shared
+                .iter()
+                .find(|known| Arc::ptr_eq(&known.connection, &connection));
+            shared.push(known.map_or_else(|| SharedConnection::new(connection), Clone::clone));
+        }
         Self {
-            connections,
+            connections: shared,
             next_connection: AtomicUsize::new(0),
             config,
             operation_gate: Arc::new(Mutex::new(())),
         }
     }
 
-    fn get_connection(&self) -> Arc<Mutex<Connection>> {
+    fn get_connection(&self) -> SharedConnection {
         let index = self.next_connection.fetch_add(1, Ordering::Relaxed) % self.connections.len();
         self.connections[index].clone()
     }
@@ -215,18 +307,33 @@ impl DuckDbDatabase {
         }
     }
 
+    /// Begins a transaction, in pooled mode on a connection of its own, opened from `connection`,
+    /// so that nothing else can write inside the transaction.
     async fn begin_transaction_blocking(
         &self,
-        connection: Arc<Mutex<Connection>>,
-    ) -> Result<(), DatabaseError> {
+        connection: SharedConnection,
+        operation_gate_guard: Option<OwnedMutexGuard<()>>,
+    ) -> Result<DuckDbTransaction, DatabaseError> {
+        let connection = match self.config.mode {
+            DuckDbMode::Deterministic => connection.for_transaction(),
+            DuckDbMode::Pooled => {
+                run_duckdb_blocking("duckdb_open_connection", move || {
+                    let own = connection
+                        .blocking_lock()?
+                        .try_clone()
+                        .map_err(DuckDbDatabaseError::DuckDb)?;
+                    Ok(SharedConnection::new(Arc::new(Mutex::new(own))))
+                })
+                .await?
+            }
+        };
+        // Made before `BEGIN`, which may run though nobody waits for it any more
+        let transaction = DuckDbTransaction::on(connection.clone(), operation_gate_guard);
         run_duckdb_blocking("duckdb_begin_transaction", move || {
-            connection
-                .blocking_lock()
-                .execute_batch("BEGIN TRANSACTION")
-                .map_err(DuckDbDatabaseError::DuckDb)?;
-            Ok(())
+            connection.begin_transaction()
         })
-        .await
+        .await?;
+        Ok(transaction)
     }
 }
 
@@ -257,11 +364,12 @@ where
 /// `DuckDB` database transaction
 ///
 /// Represents an active transaction on a `DuckDB` connection. Provides ACID guarantees
-/// for a series of database operations. Must be explicitly committed or rolled back.
+/// for a series of database operations. A transaction that is dropped without a commit or a
+/// rollback is rolled back.
 #[allow(clippy::module_name_repetitions)]
 #[derive(Debug)]
 pub struct DuckDbTransaction {
-    connection: Arc<Mutex<Connection>>,
+    connection: SharedConnection,
     committed: AtomicBool,
     rolled_back: AtomicBool,
     _operation_gate_guard: Option<OwnedMutexGuard<()>>,
@@ -270,14 +378,23 @@ pub struct DuckDbTransaction {
 impl DuckDbTransaction {
     /// Creates a new `DuckDB` transaction from a connection
     #[must_use]
-    pub const fn new(connection: Arc<Mutex<Connection>>) -> Self {
+    pub fn new(connection: Arc<Mutex<Connection>>) -> Self {
         Self::new_with_guard(connection, None)
     }
 
     /// Creates a transaction from a connection plus an optional operation gate guard.
     #[must_use]
-    pub const fn new_with_guard(
+    pub fn new_with_guard(
         connection: Arc<Mutex<Connection>>,
+        operation_gate_guard: Option<OwnedMutexGuard<()>>,
+    ) -> Self {
+        let connection = SharedConnection::new(connection);
+        *connection.begun() = Some(connection.abandoned.clone());
+        Self::on(connection, operation_gate_guard)
+    }
+
+    const fn on(
+        connection: SharedConnection,
         operation_gate_guard: Option<OwnedMutexGuard<()>>,
     ) -> Self {
         Self {
@@ -285,6 +402,14 @@ impl DuckDbTransaction {
             committed: AtomicBool::new(false),
             rolled_back: AtomicBool::new(false),
             _operation_gate_guard: operation_gate_guard,
+        }
+    }
+}
+
+impl Drop for DuckDbTransaction {
+    fn drop(&mut self) {
+        if !self.committed.load(Ordering::SeqCst) && !self.rolled_back.load(Ordering::SeqCst) {
+            self.connection.abandon_transaction();
         }
     }
 }
@@ -2707,7 +2832,7 @@ impl DuckDbDatabase {
         let _operation_guard = self.lock_operation_gate().await;
         let connection = self.get_connection();
         run_duckdb_blocking(task_name, move || {
-            let conn = connection.blocking_lock();
+            let conn = connection.blocking_lock()?;
             task(&conn).map_err(Into::into)
         })
         .await
@@ -2722,9 +2847,9 @@ impl DuckDbTransaction {
         task_name: &'static str,
         task: impl FnOnce(&Connection) -> Result<T, DuckDbDatabaseError> + Send + 'static,
     ) -> Result<T, DatabaseError> {
-        let connection = Arc::clone(&self.connection);
+        let connection = self.connection.clone();
         run_duckdb_blocking(task_name, move || {
-            let conn = connection.blocking_lock();
+            let conn = connection.blocking_lock()?;
             task(&conn).map_err(Into::into)
         })
         .await
@@ -2769,10 +2894,8 @@ impl Database for DuckDbDatabase {
         let params = select_values(query);
 
         run_duckdb_blocking("duckdb_select", move || {
-            let conn = connection.blocking_lock();
-            let mut statement = conn
-                .prepare(&sql)
-                .map_err(DuckDbDatabaseError::DuckDb)?;
+            let conn = connection.blocking_lock()?;
+            let mut statement = conn.prepare(&sql).map_err(DuckDbDatabaseError::DuckDb)?;
             bind_values(&mut statement, Some(&params), false, 0)?;
             statement
                 .raw_execute()
@@ -2811,10 +2934,8 @@ impl Database for DuckDbDatabase {
         let params = select_values(query);
 
         run_duckdb_blocking("duckdb_select_first", move || {
-            let conn = connection.blocking_lock();
-            let mut statement = conn
-                .prepare(&sql)
-                .map_err(DuckDbDatabaseError::DuckDb)?;
+            let conn = connection.blocking_lock()?;
+            let mut statement = conn.prepare(&sql).map_err(DuckDbDatabaseError::DuckDb)?;
             bind_values(&mut statement, Some(&params), false, 0)?;
             statement
                 .raw_execute()
@@ -2859,7 +2980,7 @@ impl Database for DuckDbDatabase {
         };
 
         run_duckdb_blocking("duckdb_delete", move || {
-            let conn = connection.blocking_lock();
+            let conn = connection.blocking_lock()?;
 
             let mut select_stmt = conn
                 .prepare(&returning_query)
@@ -2891,7 +3012,7 @@ impl Database for DuckDbDatabase {
         let _operation_guard = self.lock_operation_gate().await;
         let connection = self.get_connection();
         Ok(delete(
-            &*connection.lock().await,
+            &*connection.lock().await?,
             statement.table_name,
             statement.filters.as_deref(),
             Some(1),
@@ -2925,10 +3046,8 @@ impl Database for DuckDbDatabase {
         let params = exprs_to_values(&statement.values);
 
         run_duckdb_blocking("duckdb_insert", move || {
-            let conn = connection.blocking_lock();
-            let mut stmt = conn
-                .prepare(&sql)
-                .map_err(DuckDbDatabaseError::DuckDb)?;
+            let conn = connection.blocking_lock()?;
+            let mut stmt = conn.prepare(&sql).map_err(DuckDbDatabaseError::DuckDb)?;
             bind_values(&mut stmt, Some(&params), false, 0)?;
             stmt.raw_execute().map_err(DuckDbDatabaseError::DuckDb)?;
             let column_names = stmt.column_names();
@@ -2984,10 +3103,8 @@ impl Database for DuckDbDatabase {
         let params = [update_values, filter_values].concat();
 
         run_duckdb_blocking("duckdb_update", move || {
-            let conn = connection.blocking_lock();
-            let mut stmt = conn
-                .prepare(&sql)
-                .map_err(DuckDbDatabaseError::DuckDb)?;
+            let conn = connection.blocking_lock()?;
+            let mut stmt = conn.prepare(&sql).map_err(DuckDbDatabaseError::DuckDb)?;
             bind_values(&mut stmt, Some(&params), false, 0)?;
             stmt.raw_execute().map_err(DuckDbDatabaseError::DuckDb)?;
             let column_names = stmt.column_names();
@@ -3036,10 +3153,8 @@ impl Database for DuckDbDatabase {
         let params = [update_values, filter_values].concat();
 
         run_duckdb_blocking("duckdb_update_first", move || {
-            let conn = connection.blocking_lock();
-            let mut stmt = conn
-                .prepare(&sql)
-                .map_err(DuckDbDatabaseError::DuckDb)?;
+            let conn = connection.blocking_lock()?;
+            let mut stmt = conn.prepare(&sql).map_err(DuckDbDatabaseError::DuckDb)?;
             bind_values(&mut stmt, Some(&params), false, 0)?;
             stmt.raw_execute().map_err(DuckDbDatabaseError::DuckDb)?;
             let column_names = stmt.column_names();
@@ -3070,7 +3185,7 @@ impl Database for DuckDbDatabase {
             build_insert_plan(statement.table_name, &statement.values);
 
         run_duckdb_blocking("duckdb_upsert", move || {
-            let conn = connection.blocking_lock();
+            let conn = connection.blocking_lock()?;
             execute_upsert_plan(
                 &conn,
                 &update_sql,
@@ -3099,7 +3214,7 @@ impl Database for DuckDbDatabase {
             build_insert_plan(statement.table_name, &statement.values);
 
         run_duckdb_blocking("duckdb_upsert_first", move || {
-            let conn = connection.blocking_lock();
+            let conn = connection.blocking_lock()?;
             execute_upsert_first_plan(
                 &conn,
                 &update_sql,
@@ -3128,7 +3243,7 @@ impl Database for DuckDbDatabase {
         )?;
 
         run_duckdb_blocking("duckdb_upsert_multi", move || {
-            let conn = connection.blocking_lock();
+            let conn = connection.blocking_lock()?;
             execute_upsert_multi_plans(&conn, &plans).map_err(Into::into)
         })
         .await
@@ -3150,13 +3265,10 @@ impl Database for DuckDbDatabase {
     ) -> Result<Box<dyn crate::DatabaseTransaction>, DatabaseError> {
         let operation_gate_guard = self.lock_operation_gate().await;
         let connection = self.get_connection();
-        self.begin_transaction_blocking(Arc::clone(&connection))
+        let transaction = self
+            .begin_transaction_blocking(connection, operation_gate_guard)
             .await?;
-
-        Ok(Box::new(DuckDbTransaction::new_with_guard(
-            connection,
-            operation_gate_guard,
-        )))
+        Ok(Box::new(transaction))
     }
 
     #[allow(clippy::significant_drop_tightening)]
@@ -3188,7 +3300,7 @@ impl Database for DuckDbDatabase {
         let connection = self.get_connection();
         let sql = build_create_table_sql(statement)?;
         run_duckdb_blocking("duckdb_exec_create_table", move || {
-            exec_schema_ddl(&connection.blocking_lock(), &sql).map_err(Into::into)
+            exec_schema_ddl(&*connection.blocking_lock()?, &sql).map_err(Into::into)
         })
         .await
     }
@@ -3202,7 +3314,7 @@ impl Database for DuckDbDatabase {
         let connection = self.get_connection();
         let sql = build_drop_table_sql(statement);
         run_duckdb_blocking("duckdb_exec_drop_table", move || {
-            exec_schema_ddl(&connection.blocking_lock(), &sql).map_err(Into::into)
+            exec_schema_ddl(&*connection.blocking_lock()?, &sql).map_err(Into::into)
         })
         .await
     }
@@ -3221,7 +3333,7 @@ impl Database for DuckDbDatabase {
         }
         let sql = build_create_index_sql(statement);
         run_duckdb_blocking("duckdb_exec_create_index", move || {
-            exec_schema_ddl(&connection.blocking_lock(), &sql).map_err(Into::into)
+            exec_schema_ddl(&*connection.blocking_lock()?, &sql).map_err(Into::into)
         })
         .await
     }
@@ -3235,7 +3347,7 @@ impl Database for DuckDbDatabase {
         let connection = self.get_connection();
         let sql = build_drop_index_sql(statement);
         run_duckdb_blocking("duckdb_exec_drop_index", move || {
-            exec_schema_ddl(&connection.blocking_lock(), &sql).map_err(Into::into)
+            exec_schema_ddl(&*connection.blocking_lock()?, &sql).map_err(Into::into)
         })
         .await
     }
@@ -3254,7 +3366,7 @@ impl Database for DuckDbDatabase {
         let connection = self.get_connection();
         let sqls = build_alter_table_sqls(statement);
         run_duckdb_blocking("duckdb_exec_alter_table", move || {
-            let conn = connection.blocking_lock();
+            let conn = connection.blocking_lock()?;
             for sql in sqls {
                 exec_schema_ddl(&conn, &sql)?;
             }
@@ -3463,15 +3575,13 @@ impl Database for DuckDbTransaction {
             ));
         }
 
-        let connection = Arc::clone(&self.connection);
+        let connection = self.connection.clone();
         let sql = query.to_sql();
         let params = select_values(query);
 
         run_duckdb_blocking("duckdb_tx_select", move || {
-            let conn = connection.blocking_lock();
-            let mut statement = conn
-                .prepare(&sql)
-                .map_err(DuckDbDatabaseError::DuckDb)?;
+            let conn = connection.blocking_lock()?;
+            let mut statement = conn.prepare(&sql).map_err(DuckDbDatabaseError::DuckDb)?;
             bind_values(&mut statement, Some(&params), false, 0)?;
             statement
                 .raw_execute()
@@ -3501,7 +3611,7 @@ impl Database for DuckDbTransaction {
                 "Table alias on this execution path".into(),
             ));
         }
-        let connection = Arc::clone(&self.connection);
+        let connection = self.connection.clone();
         let sql = format!(
             "SELECT * FROM ({}) AS switchy_first LIMIT 1",
             query.to_sql()
@@ -3509,10 +3619,8 @@ impl Database for DuckDbTransaction {
         let params = select_values(query);
 
         run_duckdb_blocking("duckdb_tx_select_first", move || {
-            let conn = connection.blocking_lock();
-            let mut statement = conn
-                .prepare(&sql)
-                .map_err(DuckDbDatabaseError::DuckDb)?;
+            let conn = connection.blocking_lock()?;
+            let mut statement = conn.prepare(&sql).map_err(DuckDbDatabaseError::DuckDb)?;
             bind_values(&mut statement, Some(&params), false, 0)?;
             statement
                 .raw_execute()
@@ -3533,7 +3641,7 @@ impl Database for DuckDbTransaction {
         &self,
         statement: &DeleteStatement<'_>,
     ) -> Result<Vec<crate::Row>, DatabaseError> {
-        let connection = Arc::clone(&self.connection);
+        let connection = self.connection.clone();
         let where_clause = build_where_clause(statement.filters.as_deref());
         let filter_values = statement
             .filters
@@ -3556,7 +3664,7 @@ impl Database for DuckDbTransaction {
         };
 
         run_duckdb_blocking("duckdb_tx_delete", move || {
-            let conn = connection.blocking_lock();
+            let conn = connection.blocking_lock()?;
             let mut select_stmt = conn
                 .prepare(&returning_query)
                 .map_err(DuckDbDatabaseError::DuckDb)?;
@@ -3585,7 +3693,7 @@ impl Database for DuckDbTransaction {
         statement: &DeleteStatement<'_>,
     ) -> Result<Option<crate::Row>, DatabaseError> {
         Ok(delete(
-            &*self.connection.lock().await,
+            &*self.connection.lock().await?,
             statement.table_name,
             statement.filters.as_deref(),
             Some(1),
@@ -3598,7 +3706,7 @@ impl Database for DuckDbTransaction {
         &self,
         statement: &InsertStatement<'_>,
     ) -> Result<crate::Row, DatabaseError> {
-        let connection = Arc::clone(&self.connection);
+        let connection = self.connection.clone();
         let column_names = statement
             .values
             .iter()
@@ -3618,10 +3726,8 @@ impl Database for DuckDbTransaction {
         let params = exprs_to_values(&statement.values);
 
         run_duckdb_blocking("duckdb_tx_insert", move || {
-            let conn = connection.blocking_lock();
-            let mut stmt = conn
-                .prepare(&sql)
-                .map_err(DuckDbDatabaseError::DuckDb)?;
+            let conn = connection.blocking_lock()?;
+            let mut stmt = conn.prepare(&sql).map_err(DuckDbDatabaseError::DuckDb)?;
             bind_values(&mut stmt, Some(&params), false, 0)?;
             stmt.raw_execute().map_err(DuckDbDatabaseError::DuckDb)?;
             let column_names = stmt.column_names();
@@ -3641,7 +3747,7 @@ impl Database for DuckDbTransaction {
         &self,
         statement: &UpdateStatement<'_>,
     ) -> Result<Vec<crate::Row>, DatabaseError> {
-        let connection = Arc::clone(&self.connection);
+        let connection = self.connection.clone();
         let select_query = statement.limit.map(|_| {
             format!(
                 "SELECT rowid FROM {} {}",
@@ -3676,10 +3782,8 @@ impl Database for DuckDbTransaction {
         let params = [update_values, filter_values].concat();
 
         run_duckdb_blocking("duckdb_tx_update", move || {
-            let conn = connection.blocking_lock();
-            let mut stmt = conn
-                .prepare(&sql)
-                .map_err(DuckDbDatabaseError::DuckDb)?;
+            let conn = connection.blocking_lock()?;
+            let mut stmt = conn.prepare(&sql).map_err(DuckDbDatabaseError::DuckDb)?;
             bind_values(&mut stmt, Some(&params), false, 0)?;
             stmt.raw_execute().map_err(DuckDbDatabaseError::DuckDb)?;
             let column_names = stmt.column_names();
@@ -3692,7 +3796,7 @@ impl Database for DuckDbTransaction {
         &self,
         statement: &UpdateStatement<'_>,
     ) -> Result<Option<crate::Row>, DatabaseError> {
-        let connection = Arc::clone(&self.connection);
+        let connection = self.connection.clone();
         let select_query = statement.limit.map(|_| {
             format!(
                 "SELECT rowid FROM {} {}",
@@ -3727,10 +3831,8 @@ impl Database for DuckDbTransaction {
         let params = [update_values, filter_values].concat();
 
         run_duckdb_blocking("duckdb_tx_update_first", move || {
-            let conn = connection.blocking_lock();
-            let mut stmt = conn
-                .prepare(&sql)
-                .map_err(DuckDbDatabaseError::DuckDb)?;
+            let conn = connection.blocking_lock()?;
+            let mut stmt = conn.prepare(&sql).map_err(DuckDbDatabaseError::DuckDb)?;
             bind_values(&mut stmt, Some(&params), false, 0)?;
             stmt.raw_execute().map_err(DuckDbDatabaseError::DuckDb)?;
             let column_names = stmt.column_names();
@@ -3749,7 +3851,7 @@ impl Database for DuckDbTransaction {
         &self,
         statement: &UpsertStatement<'_>,
     ) -> Result<Vec<crate::Row>, DatabaseError> {
-        let connection = Arc::clone(&self.connection);
+        let connection = self.connection.clone();
         let (update_sql, update_params) = build_update_plan(
             statement.table_name,
             &statement.values,
@@ -3760,7 +3862,7 @@ impl Database for DuckDbTransaction {
             build_insert_plan(statement.table_name, &statement.values);
 
         run_duckdb_blocking("duckdb_tx_upsert", move || {
-            let conn = connection.blocking_lock();
+            let conn = connection.blocking_lock()?;
             execute_upsert_plan(
                 &conn,
                 &update_sql,
@@ -3777,7 +3879,7 @@ impl Database for DuckDbTransaction {
         &self,
         statement: &UpsertStatement<'_>,
     ) -> Result<crate::Row, DatabaseError> {
-        let connection = Arc::clone(&self.connection);
+        let connection = self.connection.clone();
         let (update_sql, update_params) = build_update_plan(
             statement.table_name,
             &statement.values,
@@ -3788,7 +3890,7 @@ impl Database for DuckDbTransaction {
             build_insert_plan(statement.table_name, &statement.values);
 
         run_duckdb_blocking("duckdb_tx_upsert_first", move || {
-            let conn = connection.blocking_lock();
+            let conn = connection.blocking_lock()?;
             execute_upsert_first_plan(
                 &conn,
                 &update_sql,
@@ -3805,7 +3907,7 @@ impl Database for DuckDbTransaction {
         &self,
         statement: &UpsertMultiStatement<'_>,
     ) -> Result<Vec<crate::Row>, DatabaseError> {
-        let connection = Arc::clone(&self.connection);
+        let connection = self.connection.clone();
         let plans = build_upsert_multi_chunk_plans(
             statement.table_name,
             statement
@@ -3816,7 +3918,7 @@ impl Database for DuckDbTransaction {
         )?;
 
         run_duckdb_blocking("duckdb_tx_upsert_multi", move || {
-            let conn = connection.blocking_lock();
+            let conn = connection.blocking_lock()?;
             execute_upsert_multi_plans(&conn, &plans).map_err(Into::into)
         })
         .await
@@ -3864,10 +3966,10 @@ impl Database for DuckDbTransaction {
         &self,
         statement: &crate::schema::CreateTableStatement<'_>,
     ) -> Result<(), DatabaseError> {
-        let connection = Arc::clone(&self.connection);
+        let connection = self.connection.clone();
         let sql = build_create_table_sql(statement)?;
         run_duckdb_blocking("duckdb_tx_exec_create_table", move || {
-            exec_schema_ddl(&connection.blocking_lock(), &sql).map_err(Into::into)
+            exec_schema_ddl(&*connection.blocking_lock()?, &sql).map_err(Into::into)
         })
         .await
     }
@@ -3877,10 +3979,10 @@ impl Database for DuckDbTransaction {
         &self,
         statement: &crate::schema::DropTableStatement<'_>,
     ) -> Result<(), DatabaseError> {
-        let connection = Arc::clone(&self.connection);
+        let connection = self.connection.clone();
         let sql = build_drop_table_sql(statement);
         run_duckdb_blocking("duckdb_tx_exec_drop_table", move || {
-            exec_schema_ddl(&connection.blocking_lock(), &sql).map_err(Into::into)
+            exec_schema_ddl(&*connection.blocking_lock()?, &sql).map_err(Into::into)
         })
         .await
     }
@@ -3890,7 +3992,7 @@ impl Database for DuckDbTransaction {
         &self,
         statement: &crate::schema::CreateIndexStatement<'_>,
     ) -> Result<(), DatabaseError> {
-        let connection = Arc::clone(&self.connection);
+        let connection = self.connection.clone();
         if statement.predicate.is_some() || !statement.ordered_columns.is_empty() {
             return Err(DatabaseError::UnsupportedOperation(
                 "Partial indexes on this backend".into(),
@@ -3898,7 +4000,7 @@ impl Database for DuckDbTransaction {
         }
         let sql = build_create_index_sql(statement);
         run_duckdb_blocking("duckdb_tx_exec_create_index", move || {
-            exec_schema_ddl(&connection.blocking_lock(), &sql).map_err(Into::into)
+            exec_schema_ddl(&*connection.blocking_lock()?, &sql).map_err(Into::into)
         })
         .await
     }
@@ -3908,10 +4010,10 @@ impl Database for DuckDbTransaction {
         &self,
         statement: &crate::schema::DropIndexStatement<'_>,
     ) -> Result<(), DatabaseError> {
-        let connection = Arc::clone(&self.connection);
+        let connection = self.connection.clone();
         let sql = build_drop_index_sql(statement);
         run_duckdb_blocking("duckdb_tx_exec_drop_index", move || {
-            exec_schema_ddl(&connection.blocking_lock(), &sql).map_err(Into::into)
+            exec_schema_ddl(&*connection.blocking_lock()?, &sql).map_err(Into::into)
         })
         .await
     }
@@ -3926,10 +4028,10 @@ impl Database for DuckDbTransaction {
                 "Add-column CHECK on this backend".into(),
             ));
         }
-        let connection = Arc::clone(&self.connection);
+        let connection = self.connection.clone();
         let sqls = build_alter_table_sqls(statement);
         run_duckdb_blocking("duckdb_tx_exec_alter_table", move || {
-            let conn = connection.blocking_lock();
+            let conn = connection.blocking_lock()?;
             for sql in sqls {
                 exec_schema_ddl(&conn, &sql)?;
             }
@@ -4121,10 +4223,10 @@ impl DatabaseTransaction for DuckDbTransaction {
             return Err(DatabaseError::TransactionRolledBack);
         }
 
-        let connection = Arc::clone(&self.connection);
+        let connection = self.connection.clone();
         run_duckdb_blocking("duckdb_commit_transaction", move || {
             connection
-                .blocking_lock()
+                .blocking_lock()?
                 .execute_batch("COMMIT")
                 .map_err(DuckDbDatabaseError::DuckDb)?;
             Ok(())
@@ -4144,10 +4246,10 @@ impl DatabaseTransaction for DuckDbTransaction {
             return Err(DatabaseError::TransactionRolledBack);
         }
 
-        let connection = Arc::clone(&self.connection);
+        let connection = self.connection.clone();
         run_duckdb_blocking("duckdb_rollback_transaction", move || {
             connection
-                .blocking_lock()
+                .blocking_lock()?
                 .execute_batch("ROLLBACK")
                 .map_err(DuckDbDatabaseError::DuckDb)?;
             Ok(())
@@ -4184,7 +4286,7 @@ impl DatabaseTransaction for DuckDbTransaction {
                     continue;
                 }
                 // Check if check_table has a FK referencing current_table
-                let conn = self.connection.lock().await;
+                let conn = self.connection.lock().await?;
                 let fk_map =
                     query_foreign_keys(&conn, &duckdb_resolve_schema(&conn, None)?, check_table)?;
                 drop(conn);
@@ -4212,7 +4314,7 @@ impl DatabaseTransaction for DuckDbTransaction {
             if check_table == table_name {
                 continue;
             }
-            let conn = self.connection.lock().await;
+            let conn = self.connection.lock().await?;
             let fk_map =
                 query_foreign_keys(&conn, &duckdb_resolve_schema(&conn, None)?, check_table)?;
             drop(conn);
@@ -4237,7 +4339,7 @@ impl DatabaseTransaction for DuckDbTransaction {
             if check_table == table_name {
                 continue;
             }
-            let conn = self.connection.lock().await;
+            let conn = self.connection.lock().await?;
             let fk_map =
                 query_foreign_keys(&conn, &duckdb_resolve_schema(&conn, None)?, check_table)?;
             drop(conn);
@@ -4300,7 +4402,7 @@ impl DuckDbDatabase {
         run_duckdb_blocking("duckdb_exec_raw", move || {
             log::trace!("exec_raw: query:\n{statement}");
             connection
-                .blocking_lock()
+                .blocking_lock()?
                 .execute_batch(&statement)
                 .map_err(DuckDbDatabaseError::DuckDb)?;
             Ok(())
@@ -4320,7 +4422,7 @@ impl DuckDbDatabase {
         let query = query.to_string();
 
         run_duckdb_blocking("duckdb_query_raw", move || {
-            let connection = connection.blocking_lock();
+            let connection = connection.blocking_lock()?;
 
             let mut stmt = connection
                 .prepare(&query)
@@ -4363,7 +4465,7 @@ impl DuckDbDatabase {
         let original_query = query.to_string();
 
         run_duckdb_blocking("duckdb_exec_raw_params", move || {
-            let connection_guard = connection.blocking_lock();
+            let connection_guard = connection.blocking_lock()?;
 
             let mut stmt = connection_guard
                 .prepare(&transformed_query)
@@ -4410,7 +4512,7 @@ impl DuckDbDatabase {
         let original_query = query.to_string();
 
         run_duckdb_blocking("duckdb_query_raw_params", move || {
-            let connection_guard = connection.blocking_lock();
+            let connection_guard = connection.blocking_lock()?;
 
             let mut stmt = connection_guard
                 .prepare(&transformed_query)
@@ -4444,11 +4546,11 @@ impl DuckDbDatabase {
 #[cfg(feature = "raw-sql")]
 impl DuckDbTransaction {
     pub(crate) async fn exec_raw_internal(&self, statement: &str) -> Result<(), DatabaseError> {
-        let connection = Arc::clone(&self.connection);
+        let connection = self.connection.clone();
         let statement = statement.to_string();
         run_duckdb_blocking("duckdb_tx_exec_raw", move || {
             connection
-                .blocking_lock()
+                .blocking_lock()?
                 .execute_batch(&statement)
                 .map_err(DuckDbDatabaseError::DuckDb)?;
             Ok(())
@@ -4463,11 +4565,11 @@ impl DuckDbTransaction {
         &self,
         query: &str,
     ) -> Result<Vec<crate::Row>, DatabaseError> {
-        let connection = Arc::clone(&self.connection);
+        let connection = self.connection.clone();
         let query = query.to_string();
 
         run_duckdb_blocking("duckdb_tx_query_raw", move || {
-            let connection = connection.blocking_lock();
+            let connection = connection.blocking_lock()?;
 
             let mut stmt = connection
                 .prepare(&query)
@@ -4502,13 +4604,13 @@ impl DuckDbTransaction {
         let (transformed_query, filtered_params) =
             duckdb_transform_query_for_params(query, params)?;
 
-        let connection = Arc::clone(&self.connection);
+        let connection = self.connection.clone();
 
         let duckdb_params: Vec<DuckDbDatabaseValue> =
             filtered_params.iter().map(|p| p.clone().into()).collect();
 
         run_duckdb_blocking("duckdb_tx_exec_raw_params", move || {
-            let connection_guard = connection.blocking_lock();
+            let connection_guard = connection.blocking_lock()?;
 
             let mut stmt = connection_guard
                 .prepare(&transformed_query)
@@ -4539,13 +4641,13 @@ impl DuckDbTransaction {
         let (transformed_query, filtered_params) =
             duckdb_transform_query_for_params(query, params)?;
 
-        let connection = Arc::clone(&self.connection);
+        let connection = self.connection.clone();
 
         let duckdb_params: Vec<DuckDbDatabaseValue> =
             filtered_params.iter().map(|p| p.clone().into()).collect();
 
         run_duckdb_blocking("duckdb_tx_query_raw_params", move || {
-            let connection_guard = connection.blocking_lock();
+            let connection_guard = connection.blocking_lock()?;
 
             let mut stmt = connection_guard
                 .prepare(&transformed_query)
