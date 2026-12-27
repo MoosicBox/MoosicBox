@@ -1825,17 +1825,24 @@ pub enum SignIn {
     },
     /// Pairing didn't work, for the reason given.
     PairingFailed(String),
+    /// This app asks for a setup code or a sign-in link, as there's no
+    /// signed-in device to approve it.
+    EnterCode,
 }
 
 /// Where pairing with a connection's server starts (`POST`) and is cancelled
 /// (`DELETE`), by the connection's `name`.
+///
+/// `GET` asks for a setup code or a
+/// sign-in link instead, which `POST` takes as the form field `code`.
 pub const CONNECTION_PAIR_ROUTE: &str = "/settings/connection-pair";
 
 /// Renders a connection's sign-in state.
 ///
 /// Signed in, it offers to sign out. Otherwise it offers to pair this app
 /// with the server, which shows a code to approve from a device that's
-/// already signed in, and checks back every few seconds until it is. When
+/// already signed in, and checks back every few seconds until it is. Without
+/// such a device, it takes a setup code or a sign-in link instead. When
 /// the server turned the app away, it also takes an access token or a magic
 /// link from the server. Without a `state`, it asks the app which applies and
 /// replaces itself.
@@ -1857,8 +1864,9 @@ pub fn connection_sign_in(connection: &Connection, state: Option<SignIn>) -> Con
         Some(SignIn::Pairing { user_code }) => container! {
             div id=(id) gap=5 {
                 (pairing_code(&user_code))
-                div direction=row {
+                div direction=row gap=10 {
                     (settings_delete_button("Cancel", &pair_url))
+                    (enter_code_button(&pair_url))
                 }
                 div hx-get=(url) hx-trigger="load delay:3s" {}
             }
@@ -1867,6 +1875,15 @@ pub fn connection_sign_in(connection: &Connection, state: Option<SignIn>) -> Con
             div id=(id) direction=row gap=10 align-items=center {
                 div color=#c66 { (message) }
                 (settings_button("Try again", Some(&pair_url)))
+                (enter_code_button(&pair_url))
+            }
+        },
+        Some(SignIn::EnterCode) => container! {
+            div id=(id) gap=5 {
+                (enter_code(&pair_url))
+                div direction=row {
+                    (settings_delete_button("Cancel", &pair_url))
+                }
             }
         },
         Some(SignIn::SignedIn) => container! {
@@ -1909,6 +1926,44 @@ pub fn pairing_code(user_code: &str) -> Containers {
                 "On a device that's already signed in to this server, open Settings, then Devices, and approve this app if it shows this code:"
             }
             div font-size=24 font-weight=bold { (user_code) }
+        }
+    }
+}
+
+/// Renders the button that asks for a setup code or a sign-in link with a
+/// `GET` of `route`, for someone without a signed-in device.
+#[must_use]
+pub(crate) fn enter_code_button(route: &str) -> Containers {
+    container! {
+        button
+            type=button
+            hx-get=(route)
+            border-radius=5
+            background=#26292b
+            border="1, #3a3d40"
+            padding-x=10
+            padding-y=5
+        {
+            "No signed-in device?"
+        }
+    }
+}
+
+/// Renders the form for a setup code or a sign-in link, which it posts to
+/// `route`, and where to get one.
+#[must_use]
+pub(crate) fn enter_code(route: &str) -> Containers {
+    container! {
+        div gap=5 {
+            div color=#aaa {
+                "On the server's computer, run this command and enter the link it prints:"
+            }
+            div font-weight=bold { "moosicbox-server sign-in-link" }
+            div color=#aaa { "Or enter the setup code from the server's log." }
+            form hx-post=(route) direction=row gap=5 {
+                input type=text name="code" placeholder="Sign-in link or setup code" flex=1;
+                (settings_button("Sign in", None))
+            }
         }
     }
 }
@@ -2835,6 +2890,41 @@ mod tests {
             !html.contains("type=\"text\" name=\"preferredAudioFormat\""),
             "{html}"
         );
+    }
+
+    #[test]
+    fn an_app_without_a_signed_in_device_can_enter_a_code() {
+        let connection = Connection {
+            name: "My server".to_string(),
+            api_url: "http://server:8000".to_string(),
+            profile: None,
+            token: None,
+        };
+        let html = |state| {
+            connection_sign_in(&connection, Some(state))
+                .iter()
+                .map(ToString::to_string)
+                .collect::<String>()
+        };
+
+        for state in [
+            SignIn::Pairing {
+                user_code: "BCDF-GHJK".to_string(),
+            },
+            SignIn::PairingFailed("Nope".to_string()),
+        ] {
+            let html = html(state);
+            assert!(
+                html.contains(r#"hx-get="/settings/connection-pair?name=My%20server""#),
+                "{html}"
+            );
+        }
+
+        let html = html(SignIn::EnterCode);
+        assert!(html.contains("moosicbox-server sign-in-link"), "{html}");
+        assert!(html.contains(r#"name="code""#), "{html}");
+        // Checking back would clear what's typed
+        assert!(!html.contains("hx-trigger"), "{html}");
     }
 
     #[test]

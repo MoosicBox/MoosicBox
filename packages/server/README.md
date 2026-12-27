@@ -326,7 +326,8 @@ moosicbox-server sign-in-link
 ```
 
 It prints a link that signs one device in, once, within a day. Enter it in the
-app, in the server's connection in Settings. Run the command as the user that
+app with "No signed-in device?", in setup or in the server's connection in
+Settings. The setup code in the server's log works there too. Run the command as the user that
 runs the server, with the same environment: in a container, for example, with
 `docker exec`.
 

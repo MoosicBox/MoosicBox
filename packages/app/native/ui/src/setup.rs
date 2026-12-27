@@ -8,7 +8,8 @@
 //!    bundled app runs its own server and skips this step. The app pairs
 //!    with the server: a new server's first device is signed in straight
 //!    away, and on a server with signed-in devices the app shows a code to
-//!    approve from one of them.
+//!    approve from one of them. Without such a device, it takes a setup code
+//!    or a sign-in link from the server.
 //! 3. Music: add music folders and sign in to music services. A server
 //!    without the connection's profile asks for one first.
 
@@ -111,7 +112,12 @@ pub fn discovered_servers(servers: &[(String, String)]) -> Containers {
 
 /// Where setup's pairing step checks whether the app was approved (`GET`)
 /// and pairs again (`POST`).
+///
+/// With the form field `code`, it uses that setup code or sign-in link.
 pub const SETUP_PAIR_ROUTE: &str = "/setup/pair";
+
+/// Where setup asks for a setup code or a sign-in link.
+pub const SETUP_CODE_ROUTE: &str = "/setup/pair-code";
 
 /// Renders the pairing step: the code to approve from a device that's
 /// already signed in, checking back every few seconds until it is. Pairing
@@ -123,6 +129,7 @@ pub fn pairing_step(user_code: &str) -> Containers {
         &container! {
             (crate::settings::pairing_code(user_code))
             div hx-get=(SETUP_PAIR_ROUTE) hx-trigger="load delay:3s" {}
+            div direction=row { (crate::settings::enter_code_button(SETUP_CODE_ROUTE)) }
             (skip_pairing())
         },
     )
@@ -146,7 +153,21 @@ pub fn pairing_failed_step(message: &str) -> Containers {
                 {
                     "Try again"
                 }
+                (crate::settings::enter_code_button(SETUP_CODE_ROUTE))
             }
+            (skip_pairing())
+        },
+    )
+}
+
+/// Renders the step that takes a setup code or a sign-in link, for someone
+/// without a signed-in device to approve this app from.
+#[must_use]
+pub fn enter_code_step() -> Containers {
+    step(
+        "Sign in to the server",
+        &container! {
+            (crate::settings::enter_code(SETUP_PAIR_ROUTE))
             (skip_pairing())
         },
     )

@@ -1196,7 +1196,9 @@ pub async fn setup_server_route(req: RouteRequest) -> Result<Content, RouteError
             if crate::devices::is_signed_in(&connection).await? {
                 moosicbox_app_native_ui::setup::music_step()
             } else {
-                crate::devices::setup_step(crate::devices::start_pairing(&connection.api_url).await)
+                crate::devices::setup_step(
+                    crate::devices::start_pairing(&connection.api_url, None).await,
+                )
             }
         }
         _ => return Err(RouteError::UnsupportedMethod),
@@ -2594,19 +2596,7 @@ pub async fn settings_connection_sign_in_route(req: RouteRequest) -> Result<Cont
         }
         Method::Post => {
             let SignInRequest { token } = req.parse_form()?;
-            let token = sign_in_token(&connection, token.trim()).await?;
-            match token {
-                SignInToken::Access(token) => {
-                    connection.token = Some(token);
-                    save_connection_credentials(name, &connection).await?;
-                }
-                SignInToken::Device(credentials) => {
-                    if connection.token.take().is_some() {
-                        STATE.update_connection(name, connection.clone()).await?;
-                    }
-                    crate::devices::signed_in(&connection.api_url, Some(&credentials)).await?;
-                }
-            }
+            connection = sign_in_with_token(connection, token.trim()).await?;
         }
         Method::Delete => {
             crate::devices::sign_out(&connection).await?;
@@ -2648,6 +2638,35 @@ enum SignInToken {
     Access(String),
     /// This app's own tokens, which it refreshes.
     Device(moosicbox_app_state::DeviceCredentials),
+}
+
+/// Signs `connection` in with an access token or a magic link, and returns it
+/// with its new credentials.
+///
+/// # Errors
+///
+/// * [`RouteError::RouteFailed`] if the server doesn't take the link
+/// * [`RouteError::Reqwest`] if the server can't be reached
+/// * [`RouteError::AppState`] if the sign-in can't be saved
+pub async fn sign_in_with_token(
+    mut connection: Connection,
+    token: &str,
+) -> Result<Connection, RouteError> {
+    let name = connection.name.clone();
+    let token = sign_in_token(&connection, token).await?;
+    match token {
+        SignInToken::Access(token) => {
+            connection.token = Some(token);
+            save_connection_credentials(&name, &connection).await?;
+        }
+        SignInToken::Device(credentials) => {
+            if connection.token.take().is_some() {
+                STATE.update_connection(&name, connection.clone()).await?;
+            }
+            crate::devices::signed_in(&connection.api_url, Some(&credentials)).await?;
+        }
+    }
+    Ok(connection)
 }
 
 /// What to sign in with: the token itself, or what a magic link from the

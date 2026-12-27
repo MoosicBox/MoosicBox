@@ -551,6 +551,10 @@ impl AppRoutes for Router {
             |req| async { routes::answer(req, devices::setup_pair_route).await },
         )
         .with_route_result(
+            moosicbox_app_native_ui::setup::SETUP_CODE_ROUTE,
+            |req| async { routes::answer(req, devices::setup_code_route).await },
+        )
+        .with_route_result(
             moosicbox_app_native_ui::devices::DEVICES_ROUTE,
             |req| async { routes::answer(req, devices::devices_route).await },
         )
