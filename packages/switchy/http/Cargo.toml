@@ -71,7 +71,9 @@ switchy_network = { workspace = true }
 switchy_simulation = { workspace = true }
 switchy_time = { workspace = true, features = ["simulator"] }
 test-log = { workspace = true }
-zstd = { workspace = true }
+# Another implementation of WebSocket as the peer.
+tungstenite = { workspace = true }
+zstd        = { workspace = true }
 
 [features]
 default = ["json", "reqwest", "simulator", "stream"]

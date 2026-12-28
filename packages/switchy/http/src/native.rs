@@ -1256,7 +1256,7 @@ impl Client {
             }
             let mut tcp = Transport::Plain(tcp);
             if let Some(proxy) = proxy
-                && url.scheme().is_secure()
+                && (url.scheme().is_secure() || url.scheme() == Scheme::Ws)
             {
                 tunnel(&mut tcp, url, proxy, inner.limits).await?;
             }
@@ -1360,6 +1360,9 @@ pub enum WsConnectError {
     /// The server answered the upgrade with this status instead of 101.
     #[error("websocket upgrade rejected with status {0}")]
     Rejected(u16),
+    /// As [`Self::Rejected`], with the head of the answer: what [`WebSocketBuilder::open`] gives.
+    #[error("websocket upgrade rejected with status {}", .0.status)]
+    Refused(Box<Head>),
     /// The server's 101 answer was invalid.
     #[error(transparent)]
     Handshake(switchy_http_wire::ws::HandshakeError),
@@ -1384,29 +1387,148 @@ impl Client {
         max_frame: usize,
         max_message: usize,
     ) -> Result<(crate::ws::WebSocket<Transport>, Head), WsConnectError> {
+        let mut builder = self.websocket_builder(url).limits(max_frame, max_message);
+        builder.protocols = protocols.iter().map(ToString::to_string).collect();
+        builder.headers = headers.clone();
+        builder.no_proxy = true;
+        builder.timeout = None;
+        match builder.open().await {
+            Ok(opened) => Ok((opened.socket, opened.head)),
+            Err(WsConnectError::Refused(head)) => Err(WsConnectError::Rejected(head.status)),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Prepare a WebSocket to a `ws`/`wss` URL.
+    #[must_use]
+    pub fn websocket_builder(&self, url: &Url) -> WebSocketBuilder {
+        WebSocketBuilder {
+            client: self.clone(),
+            url: url.clone(),
+            protocols: Vec::new(),
+            headers: Headers::new(),
+            max_frame: DEFAULT_WS_LIMIT,
+            max_message: DEFAULT_WS_LIMIT,
+            timeout: self.inner.timeout,
+            addresses: None,
+            no_proxy: false,
+        }
+    }
+}
+
+/// How long a WebSocket's frames and messages may be unless [`WebSocketBuilder::limits`] says
+/// something else.
+const DEFAULT_WS_LIMIT: usize = 16 * 1024 * 1024;
+
+/// A WebSocket being prepared. Its connection goes through the client's proxy, if there is one
+/// for the URL, and is never one of the pool.
+#[derive(Debug)]
+pub struct WebSocketBuilder {
+    client: Client,
+    url: Url,
+    protocols: Vec<String>,
+    headers: Headers,
+    max_frame: usize,
+    max_message: usize,
+    timeout: Option<Duration>,
+    addresses: Option<AddressRule>,
+    no_proxy: bool,
+}
+
+/// An open WebSocket.
+#[derive(Debug)]
+pub struct Opened {
+    /// The connection.
+    pub socket: crate::ws::WebSocket<Transport>,
+    /// The server's answer.
+    pub head: Head,
+    /// The server's address, if there is no proxy.
+    pub remote: Option<SocketAddr>,
+}
+
+impl WebSocketBuilder {
+    /// Offer a subprotocol, after those offered before.
+    #[must_use]
+    pub fn protocol(mut self, protocol: impl Into<String>) -> Self {
+        self.protocols.push(protocol.into());
+        self
+    }
+
+    /// Send these fields with the handshake (those of the handshake itself are left out).
+    #[must_use]
+    pub fn headers(mut self, headers: Headers) -> Self {
+        self.headers = headers;
+        self
+    }
+
+    /// Refuse frames and messages over these sizes (16 MiB by default) with close code 1009.
+    #[must_use]
+    pub const fn limits(mut self, max_frame: usize, max_message: usize) -> Self {
+        self.max_frame = max_frame;
+        self.max_message = max_message;
+        self
+    }
+
+    /// How long opening may take: connecting, a proxy's tunnel, TLS and the handshake (the
+    /// client's deadline by default). It does not hold for the open connection.
+    #[must_use]
+    pub const fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = Some(timeout);
+        self
+    }
+
+    /// Connect only to addresses that are `allowed`, as [`RequestBuilder::connect_to`].
+    #[must_use]
+    pub fn connect_to(mut self, allowed: impl Fn(IpAddr) -> bool + Send + Sync + 'static) -> Self {
+        self.addresses = Some(AddressRule(Arc::new(allowed)));
+        self
+    }
+
+    /// Open the connection.
+    ///
+    /// # Errors
+    ///
+    /// * [`WsConnectError::Refused`] for any status but 101
+    /// * [`WsConnectError::Handshake`] for a malformed 101 answer
+    /// * [`WsConnectError::Http`] for connection, TLS or protocol failures, an address that is
+    ///   not allowed, and when the deadline passed
+    pub async fn open(self) -> Result<Opened, WsConnectError> {
+        let deadline = self.timeout.map(|timeout| Instant::now() + timeout);
+        // (Large, and gone once the connection is open.)
+        within(deadline, Box::pin(self.handshake())).await?
+    }
+
+    async fn handshake(self) -> Result<Opened, WsConnectError> {
         use switchy_http_wire::ws;
+        let Self { client, url, .. } = &self;
+        let inner = &client.inner;
         if !matches!(url.scheme(), Scheme::Ws | Scheme::Wss) {
             return Err(Error::Url(switchy_http_wire::Error::UnsupportedScheme).into());
         }
-        if self.inner.https_only && url.scheme() != Scheme::Wss {
+        if inner.https_only && url.scheme() != Scheme::Wss {
             return Err(Error::Refused("https_only").into());
         }
-        let (mut transport, ..) = self.connect(url, None, false, None).await?;
+        let proxy = (inner.proxies.for_url(url)).filter(|_| !self.no_proxy);
+        // (Which address a proxy connects to is not known here.)
+        let addresses = self.addresses.as_ref().filter(|_| proxy.is_none());
+        let (mut transport, _, remote) = client.connect(url, proxy, false, addresses).await?;
         let key = ws::client_key(crate::ws::nonce());
-        let mut extra = headers.clone();
-        if let Some(agent) = &self.inner.user_agent
+        let mut extra = self.headers.clone();
+        if let Some(agent) = &inner.user_agent
             && !extra.contains("user-agent")
         {
             extra.append("User-Agent", agent).map_err(Error::Protocol)?;
         }
+        let protocols: Vec<&str> = self.protocols.iter().map(String::as_str).collect();
         let request =
-            ws::client_request(url, &key, protocols, &extra).map_err(WsConnectError::Handshake)?;
+            ws::client_request(url, &key, &protocols, &extra).map_err(WsConnectError::Handshake)?;
         let mut bytes = Vec::new();
         request.encode(&mut bytes);
         transport.write_all(&bytes).await.map_err(Error::io)?;
         transport.flush().await.map_err(Error::io)?;
         let mut buffer = Vec::new();
-        let mut reader = HeadReader::new(self.inner.limits);
+        let mut reader = HeadReader::new(inner.limits);
+        let mut chunk = vec![0; READ_CHUNK];
         let head = loop {
             if let Parsed::Complete(head, used) =
                 reader.response(&buffer).map_err(Error::Protocol)?
@@ -1414,7 +1536,6 @@ impl Client {
                 buffer.drain(..used);
                 break head;
             }
-            let mut chunk = vec![0; READ_CHUNK];
             let read = transport.read(&mut chunk).await.map_err(Error::io)?;
             if read == 0 {
                 return Err(Error::Protocol(switchy_http_wire::Error::IncompleteBody).into());
@@ -1422,19 +1543,23 @@ impl Client {
             buffer.extend_from_slice(&chunk[..read]);
         };
         if head.status != 101 {
-            return Err(WsConnectError::Rejected(head.status));
+            return Err(WsConnectError::Refused(Box::new(head)));
         }
-        let protocol =
-            ws::check_client_response(&head, &key, protocols).map_err(WsConnectError::Handshake)?;
+        let protocol = ws::check_client_response(&head, &key, &protocols)
+            .map_err(WsConnectError::Handshake)?;
         let socket = crate::ws::WebSocket::new(
             transport,
             ws::Role::Client,
             buffer,
             protocol,
-            max_frame,
-            max_message,
+            self.max_frame,
+            self.max_message,
         );
-        Ok((socket, head))
+        Ok(Opened {
+            socket,
+            head,
+            remote,
+        })
     }
 }
 

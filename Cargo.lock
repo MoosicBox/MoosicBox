@@ -20969,6 +20969,7 @@ dependencies = [
  "switchy_zstd",
  "test-log",
  "thiserror 2.0.21",
+ "tungstenite",
  "zstd 0.14.3",
 ]
 
