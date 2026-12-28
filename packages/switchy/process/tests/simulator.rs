@@ -389,6 +389,55 @@ fn a_killed_program_leaves_no_file_locked() {
     });
 }
 
+/// The threads of a killed program unwind to their end, though a destructor on the way uses the
+/// standard streams: one that waited there would keep all it has until the simulator's own end.
+#[test]
+fn a_killed_program_whose_destructors_print_gives_back_what_it_has() {
+    use std::io::{Read as _, Write as _};
+    use std::sync::{Arc, Mutex, Weak};
+
+    /// What the killed program had.
+    static HELD: Mutex<Vec<Weak<()>>> = Mutex::new(Vec::new());
+
+    struct SaysGoodbye;
+
+    impl Drop for SaysGoodbye {
+        fn drop(&mut self) {
+            switchy_process::eprintln!("goodbye");
+            switchy_process::stdout().write_all(b"goodbye").unwrap();
+            let read = switchy_process::stdin().read(&mut [0; 8]).unwrap();
+            assert_eq!(read, 0);
+        }
+    }
+
+    fn main_of_a_program() -> i32 {
+        let held = Arc::new(());
+        HELD.lock().unwrap().push(Arc::downgrade(&held));
+        let _goodbye = SaysGoodbye;
+        loop {
+            switchy_thread::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    }
+
+    run(1, config(Personality::Linux, quiet()), || {
+        register_program("polite", |process| {
+            switchy_process::simulator::run_program(process, main_of_a_program)
+        });
+        let mut child = Command::new("polite")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        switchy_thread::thread::sleep(std::time::Duration::from_millis(100));
+        child.kill().unwrap();
+        // Killed, it says nothing.
+        assert_eq!(child.wait_with_output().unwrap().stdout, b"");
+    });
+    let held = std::mem::take(&mut *HELD.lock().unwrap());
+    assert_eq!(held.len(), 1);
+    assert!(held[0].upgrade().is_none(), "its main thread never ended");
+}
+
 /// A program that takes its terminal over reads it raw, and waits for more than input.
 #[test]
 fn a_whole_program_takes_over_its_terminal() {

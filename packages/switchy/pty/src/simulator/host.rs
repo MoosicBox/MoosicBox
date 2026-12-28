@@ -459,6 +459,16 @@ impl Own {
             self.kernel.wait_for(None, |_| Wait::<()>::Again);
         }
     }
+
+    /// What a call gives once the process has ended. It never returns, so that the thread ends
+    /// where it is, except to a destructor that runs because the thread has: that one gets
+    /// `unwinding`, as waiting would keep the thread, with all its stack still has, for good.
+    fn after_the_end<T>(&self, unwinding: T) -> T {
+        if std::thread::panicking() {
+            return unwinding;
+        }
+        self.over()
+    }
 }
 
 /// Read the standard input of the whole program the current thread belongs to, or `None` if it
@@ -467,7 +477,7 @@ impl Own {
 pub fn read_input(buffer: &mut [u8]) -> Option<usize> {
     let own = Own::current()?;
     let read = own.kernel.read_input(own.pid, buffer);
-    Some(read.unwrap_or_else(|_| own.over()))
+    Some(read.unwrap_or_else(|_| own.after_the_end(0)))
 }
 
 /// Write all of `bytes` to the standard output (`fd` 1) or error (`fd` 2) of the whole program
@@ -480,7 +490,7 @@ pub fn read_input(buffer: &mut [u8]) -> Option<usize> {
 pub fn write_output(fd: usize, bytes: &[u8]) -> Option<io::Result<()>> {
     let own = Own::current()?;
     let written = own.kernel.write_output(own.pid, fd, bytes);
-    Some(written.unwrap_or_else(|_| own.over()))
+    Some(written.unwrap_or_else(|_| own.after_the_end(Ok(()))))
 }
 
 /// Whether standard stream `fd` of the whole program the current thread belongs to is a
@@ -641,7 +651,7 @@ impl Terminal {
             .own
             .kernel
             .write_stream(self.own.pid, Stream::Terminal(self.id), bytes);
-        written.unwrap_or_else(|_| self.own.over())
+        written.unwrap_or_else(|_| self.own.after_the_end(Ok(())))
     }
 
     /// Ends this terminal's waits.
@@ -681,7 +691,7 @@ impl Terminal {
         });
         match ended {
             Some(Some(input)) => input,
-            Some(None) => self.own.over(),
+            Some(None) => self.own.after_the_end(TerminalInput::Read(0)),
             None => TerminalInput::TimedOut,
         }
     }
