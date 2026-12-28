@@ -1598,7 +1598,7 @@ pub mod sync {
         Ok(entries
             .into_iter()
             .map(|entry| DirEntry {
-                path: path.join(&entry.name),
+                path: super::join(path, &entry.name),
                 file_name: entry.name,
                 file_type_info: super::FileType::from_kind(entry.kind),
             })
@@ -1817,7 +1817,7 @@ pub mod sync {
                     Path::new(name),
                     &Self::directory_options().spec(),
                 )?,
-                path: self.path.join(name),
+                path: super::join(&self.path, name),
             })
         }
 
@@ -1833,7 +1833,7 @@ pub mod sync {
         ) -> std::io::Result<File> {
             let name = entry_name(name.as_ref())?;
             Ok(File {
-                path: self.path.join(name),
+                path: super::join(&self.path, name),
                 handle: Handle::open(
                     self.handle.filesystem(),
                     Some(&self.handle),
@@ -3431,6 +3431,18 @@ mod exists_tests {
         assert_eq!(join("/state", "/etc"), "/etc");
     }
 
+    #[cfg(feature = "sync")]
+    #[test_log::test]
+    fn listed_entries_and_temporary_directories_have_slashes_on_every_host() {
+        reset_fs();
+        sync::create_dir_all("/state/plugins").unwrap();
+        let listed = sync::read_dir_sorted("/state").unwrap();
+        assert_eq!(listed[0].path().into_os_string(), "/state/plugins");
+        let temporary = super::temp_dir::tempdir().unwrap();
+        let path = temporary.path().to_str().unwrap();
+        assert!(path.starts_with("/tmp/"), "{path}");
+    }
+
     #[test_log::test]
     fn test_exists_returns_false_for_nonexistent_path() {
         reset_fs();
@@ -4095,11 +4107,14 @@ pub mod temp_dir {
                 MAX_ATTEMPTS
             };
             for _ in 0..attempts {
-                let path = dir.join(generate_temp_name(
-                    self.prefix.as_deref(),
-                    self.suffix.as_deref(),
-                    self.rand_bytes,
-                ));
+                let path = super::join(
+                    dir,
+                    generate_temp_name(
+                        self.prefix.as_deref(),
+                        self.suffix.as_deref(),
+                        self.rand_bytes,
+                    ),
+                );
                 super::before_operation(super::OpClass::DirOp);
                 let created = filesystem.vfs().create_dir(ROOT, &path, DIR_MODE);
                 match created {
