@@ -54,7 +54,11 @@ class WaylandLauncher(unittest.TestCase):
     def test_sway_runs_one_bare_output_without_xwayland(self):
         config = WAYLAND.sway_config((1000, 600))
         self.assertIn("output * mode 1000x600 position 0 0 scale 1", config)
-        for line in ("default_border none", "xwayland disable"):
+        for line in (
+            "default_border none",
+            "xwayland disable",
+            "seat * cursor set 999 599",
+        ):
             self.assertIn(line, config.splitlines())
 
     def test_owned_view_must_be_the_apps_one_native_surface(self):

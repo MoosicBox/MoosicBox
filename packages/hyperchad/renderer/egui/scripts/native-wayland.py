@@ -483,7 +483,9 @@ def platform_evidence(log_text):
 
 def sway_config(size):
     """One output of exactly `size`, no bar, background client, borders, gaps
-    or Xwayland: the app's one window is tiled over the whole output."""
+    or Xwayland: the app's one window is tiled over the whole output. The
+    pointer starts in the bottom right corner, where it hovers nothing: Xvfb's
+    starts outside the window, but sway's own start is over the sidebar."""
     return (
         f"output * mode {size[0]}x{size[1]} position 0 0 scale 1\n"
         "swaybg_command -\n"
@@ -491,6 +493,7 @@ def sway_config(size):
         "default_floating_border none\n"
         "focus_follows_mouse no\n"
         "xwayland disable\n"
+        f"seat * cursor set {size[0] - 1} {size[1] - 1}\n"
     )
 
 

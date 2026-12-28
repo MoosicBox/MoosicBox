@@ -101,7 +101,9 @@ plan on Wayland and compare every capture with that scenario's X11 baseline.
 `native-wayland.py` starts `sway` from `sway-unwrapped` (the wrapped package
 would start a D-Bus session and fork) with `WLR_BACKENDS=headless
 WLR_RENDERER=pixman`, one 1000x600 output at scale 1, no bar, borders or
-Xwayland, so the app's one window is tiled over the whole output. Its sockets
+Xwayland, so the app's one window is tiled over the whole output. The pointer
+starts in the output's bottom right corner, so that nothing is hovered before a
+plan moves it, as on Xvfb, where it starts outside the window. Its sockets
 live in a short private runtime directory (a Unix socket path is limited to
 108 bytes, which the artifact directory can exceed). The app runs with
 `WAYLAND_DISPLAY` set and no `DISPLAY`.
