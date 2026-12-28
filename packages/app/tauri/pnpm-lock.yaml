@@ -12,7 +12,7 @@ importers:
         specifier: 2.6.9
         version: 2.6.9
       '@tauri-apps/cli':
-        specifier: ~2.12.5
+        specifier: ~2.12.6
         version: 2.12.6
 
 packages:
