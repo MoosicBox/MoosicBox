@@ -389,6 +389,47 @@ fn a_killed_program_leaves_no_file_locked() {
     });
 }
 
+/// The terminals of a program that ends hang up, whatever still refers to them, and what runs in
+/// them is told.
+#[test]
+fn what_runs_in_the_terminals_of_a_killed_program_ends() {
+    fn main_of_a_program() -> i32 {
+        let pair = switchy_pty::PtyPair::open(switchy_pty::PtySize::new(80, 24)).unwrap();
+        let child = pair
+            .slave
+            .spawn(&switchy_pty::SpawnCommand::new("cat"))
+            .unwrap();
+        let writer = pair.master.take_writer().unwrap();
+        let reader = pair.master.try_clone_reader().unwrap();
+        std::mem::forget((pair.master, writer, reader, child));
+        loop {
+            switchy_thread::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    }
+
+    for personality in [Personality::Linux, Personality::MacOs] {
+        run(1, config(personality, quiet()), || {
+            register_program("multiplexer", |process| {
+                process.run_program(main_of_a_program)
+            });
+            let mut program = Command::new("multiplexer").spawn().unwrap();
+            switchy_thread::thread::sleep(std::time::Duration::from_millis(100));
+            let running = || {
+                kernel::snapshot()
+                    .processes
+                    .iter()
+                    .filter(|process| process.state == ProcessState::Running)
+                    .count()
+            };
+            assert_eq!(running(), 2);
+            program.kill().unwrap();
+            program.wait().unwrap();
+            switchy_thread::thread::sleep(std::time::Duration::from_millis(100));
+            assert_eq!(running(), 0);
+        });
+    }
+}
+
 /// The threads of a killed program unwind to their end, though a destructor on the way uses the
 /// standard streams: one that waited there would keep all it has until the simulator's own end.
 #[test]

@@ -17,6 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use switchy_simulation::process::Held;
 use switchy_thread::{simulator as scheduler, sync::Mutex};
 
 use super::{
@@ -139,11 +140,13 @@ pub fn spawn(command: &SpawnCommand, options: &Options) -> io::Result<HostChild>
     let read = |pipe| PipeRead {
         kernel: Arc::clone(&kernel),
         pipe,
+        _open: kernel.held(move |state| Kernel::release_own(state, Stream::PipeRead(pipe))),
     };
     Ok(HostChild {
         stdin: pipes.stdin.map(|pipe| PipeWrite {
             kernel: Arc::clone(&kernel),
             pipe,
+            _open: kernel.held(move |state| Kernel::release_own(state, Stream::PipeWrite(pipe))),
         }),
         stdout: pipes.stdout.map(read),
         stderr: pipes.stderr.map(read),
@@ -284,6 +287,7 @@ impl HostChild {
 pub struct PipeRead {
     kernel: Arc<Kernel>,
     pipe: u64,
+    _open: Held,
 }
 
 impl PipeRead {
@@ -326,18 +330,12 @@ impl PipeRead {
     }
 }
 
-impl Drop for PipeRead {
-    fn drop(&mut self) {
-        Kernel::release_own(&mut lock(&self.kernel.state), Stream::PipeRead(self.pipe));
-        self.kernel.wake();
-    }
-}
-
 /// The writing end of a pipe.
 #[derive(Debug)]
 pub struct PipeWrite {
     kernel: Arc<Kernel>,
     pipe: u64,
+    _open: Held,
 }
 
 impl PipeWrite {
@@ -388,13 +386,6 @@ impl PipeWrite {
         let pipe = self.pipe;
         self.kernel
             .poll_for(cx, |state| Self::attempt(state, pipe, &bytes[..most]))
-    }
-}
-
-impl Drop for PipeWrite {
-    fn drop(&mut self) {
-        Kernel::release_own(&mut lock(&self.kernel.state), Stream::PipeWrite(self.pipe));
-        self.kernel.wake();
     }
 }
 

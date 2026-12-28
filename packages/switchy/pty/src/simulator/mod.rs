@@ -50,6 +50,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use switchy_simulation::process::Held;
 use switchy_thread::simulator::{self as scheduler, Op, WaitKey};
 
 use crate::{ChildExit, PtySize, Signal, SpawnCommand, Stdio};
@@ -1342,7 +1343,8 @@ impl Kernel {
                     let Some(t) = state.terminals.get_mut(&t) else {
                         return Wait::Done(Ok(0));
                     };
-                    t.read(buffer).map_or(Wait::Again, |read| Wait::Done(Ok(read)))
+                    t.read(buffer)
+                        .map_or(Wait::Again, |read| Wait::Done(Ok(read)))
                 }
                 Stream::PipeRead(p) => {
                     let Some(p) = state.pipes.get_mut(&p) else {
@@ -1709,6 +1711,18 @@ impl Kernel {
         }
         drop(state);
         self.wake();
+    }
+
+    /// What the current process, if a simulated one, has open: `close` closes it, when it is dropped
+    /// or the process ends.
+    fn held(self: &Arc<Self>, close: impl FnOnce(&mut State) + Send + 'static) -> Held {
+        let kernel = Arc::clone(self);
+        Held::new(move || {
+            let mut state = lock(&kernel.state);
+            close(&mut state);
+            drop(state);
+            kernel.wake();
+        })
     }
 
     fn close_master(state: &mut State, terminal: u64) {
@@ -2574,8 +2588,8 @@ pub(crate) mod backend {
     use switchy_thread::simulator as scheduler;
 
     use super::{
-        ChildExit, HANGUP_CHECKS, HANGUP_GRACE, Kernel, Origin, ProcessState, PtySize, Signal,
-        SpawnCommand, State, Stream, Wait,
+        ChildExit, HANGUP_CHECKS, HANGUP_GRACE, Held, Kernel, Origin, ProcessState, PtySize,
+        Signal, SpawnCommand, State, Stream, Wait,
         host::{PipeRead, PipeWrite},
         kernel, lock,
     };
@@ -2596,6 +2610,10 @@ pub(crate) mod backend {
             .then(|| PathBuf::from(format!("/dev/simpts/{terminal}")));
         Ok((
             Master {
+                open: Some(kernel.held(move |state| {
+                    Kernel::close_master(state, terminal);
+                    Kernel::close_console(state, terminal);
+                })),
                 kernel: Arc::clone(&kernel),
                 terminal,
                 name,
@@ -2609,16 +2627,20 @@ pub(crate) mod backend {
         kernel: Arc<Kernel>,
         terminal: u64,
         name: Option<PathBuf>,
+        open: Option<Held>,
     }
 
     impl Drop for Master {
         fn drop(&mut self) {
-            let mut state = lock(&self.kernel.state);
-            Kernel::close_master(&mut state, self.terminal);
-            let closed = Kernel::close_console(&mut state, self.terminal);
-            drop(state);
-            self.kernel.wake();
-            if closed {
+            let console_open = || {
+                lock(&self.kernel.state)
+                    .terminals
+                    .get(&self.terminal)
+                    .is_some_and(|t| t.windows && !t.hung_up)
+            };
+            let was_open = console_open();
+            drop(self.open.take());
+            if was_open && !console_open() {
                 self.kernel.wait_console_drained(self.terminal);
             }
         }
@@ -2664,9 +2686,16 @@ pub(crate) mod backend {
             if let Some(t) = lock(&self.kernel.state).terminals.get_mut(&self.terminal) {
                 t.readers += 1;
             }
+            let terminal = self.terminal;
             Ok(Reader {
                 kernel: Arc::clone(&self.kernel),
-                terminal: self.terminal,
+                terminal,
+                _open: self.kernel.held(move |state| {
+                    if let Some(t) = state.terminals.get_mut(&terminal) {
+                        t.readers = t.readers.saturating_sub(1);
+                    }
+                    Kernel::close_master(state, terminal);
+                }),
             })
         }
 
@@ -2686,20 +2715,23 @@ pub(crate) mod backend {
                 t.took_writer = true;
                 drop(state);
             }
-            self.open_handle()?;
-            Ok(Input {
-                kernel: Arc::clone(&self.kernel),
-                terminal: self.terminal,
-                end_on_drop: true,
-            })
+            self.input(true)
         }
 
         pub fn clone_writer(&self) -> io::Result<Input> {
+            self.input(false)
+        }
+
+        fn input(&self, end_on_drop: bool) -> io::Result<Input> {
             self.open_handle()?;
+            let terminal = self.terminal;
             Ok(Input {
                 kernel: Arc::clone(&self.kernel),
-                terminal: self.terminal,
-                end_on_drop: false,
+                terminal,
+                end_on_drop,
+                open: self
+                    .kernel
+                    .held(move |state| Kernel::close_master(state, terminal)),
             })
         }
 
@@ -2738,18 +2770,7 @@ pub(crate) mod backend {
     pub struct Reader {
         kernel: Arc<Kernel>,
         terminal: u64,
-    }
-
-    impl Drop for Reader {
-        fn drop(&mut self) {
-            let mut state = lock(&self.kernel.state);
-            if let Some(t) = state.terminals.get_mut(&self.terminal) {
-                t.readers = t.readers.saturating_sub(1);
-            }
-            Kernel::close_master(&mut state, self.terminal);
-            drop(state);
-            self.kernel.wake();
-        }
+        _open: Held,
     }
 
     /// Whether `terminal` has output to read or is at its end.
@@ -2832,18 +2853,17 @@ pub(crate) mod backend {
         kernel: Arc<Kernel>,
         terminal: u64,
         end_on_drop: bool,
+        open: Held,
     }
 
     impl Drop for Input {
         fn drop(&mut self) {
-            let mut state = lock(&self.kernel.state);
-            if self.end_on_drop {
+            // A process that was killed typed nothing more.
+            if self.end_on_drop && self.open.is_open() {
+                let mut state = lock(&self.kernel.state);
                 // A newline, then the end-of-file character: it only acts at the start of a line.
                 let _ = Kernel::type_input(&mut state, self.terminal, b"\n\x04");
             }
-            Kernel::close_master(&mut state, self.terminal);
-            drop(state);
-            self.kernel.wake();
         }
     }
 
@@ -2957,6 +2977,9 @@ pub(crate) mod backend {
             let reader = |pipe| PipeReader {
                 kernel: Arc::clone(&self.kernel),
                 pipe,
+                _open: self
+                    .kernel
+                    .held(move |state| Kernel::release_own(state, Stream::PipeRead(pipe))),
             };
             Ok(Child {
                 kernel: Arc::clone(&self.kernel),
@@ -2964,6 +2987,9 @@ pub(crate) mod backend {
                 stdin: pipes.stdin.map(|pipe| PipeWriter {
                     kernel: Arc::clone(&self.kernel),
                     pipe,
+                    _open: self
+                        .kernel
+                        .held(move |state| Kernel::release_own(state, Stream::PipeWrite(pipe))),
                 }),
                 stdout: pipes.stdout.map(reader),
                 stderr: pipes.stderr.map(reader),
@@ -3199,15 +3225,7 @@ pub(crate) mod backend {
     pub struct PipeReader {
         kernel: Arc<Kernel>,
         pipe: u64,
-    }
-
-    impl Drop for PipeReader {
-        fn drop(&mut self) {
-            let mut state = lock(&self.kernel.state);
-            Kernel::release_own(&mut state, Stream::PipeRead(self.pipe));
-            drop(state);
-            self.kernel.wake();
-        }
+        _open: Held,
     }
 
     impl PipeReader {
@@ -3259,15 +3277,7 @@ pub(crate) mod backend {
     pub struct PipeWriter {
         kernel: Arc<Kernel>,
         pipe: u64,
-    }
-
-    impl Drop for PipeWriter {
-        fn drop(&mut self) {
-            let mut state = lock(&self.kernel.state);
-            Kernel::release_own(&mut state, Stream::PipeWrite(self.pipe));
-            drop(state);
-            self.kernel.wake();
-        }
+        _open: Held,
     }
 
     impl PipeWriter {

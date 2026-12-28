@@ -190,6 +190,12 @@ impl Held {
         });
     }
 
+    /// Whether it is still open: the process that holds it has not ended.
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        lock(&self.closer.0).is_some()
+    }
+
     fn release(&mut self) {
         let by = self.by.take();
         if let Some((process, id)) = by
@@ -239,7 +245,9 @@ mod tests {
         let mut passed = one.enter(|| Held::new(close(100)));
         other.enter(|| passed.pass_to_current());
         assert_eq!(closed.load(Ordering::SeqCst), 10);
+        assert!(kept.is_open());
         one.close_all();
+        assert!(!kept.is_open() && passed.is_open());
         assert_eq!(closed.load(Ordering::SeqCst), 11);
         drop(kept);
         assert_eq!(closed.load(Ordering::SeqCst), 11);
