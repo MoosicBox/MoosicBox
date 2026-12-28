@@ -397,6 +397,7 @@ def selector_valid(selector, depth=0):
     }
     return plain.keys() <= {
         "id",
+        "id_prefix",
         "tag",
         "name",
         "href",
@@ -424,6 +425,15 @@ def selector_value_matches(key, actual, expected):
     if key == "text" and isinstance(actual, str) and isinstance(expected, str):
         return " ".join(actual.split()) == " ".join(expected.split())
     return actual == expected
+
+
+def selector_field_matches(node, key, expected):
+    """Whether `node` has what a selector's `key` asks for. `id_prefix` asks
+    for the start of an id whose end differs from run to run, such as the
+    database id of a queued track."""
+    if key == "id_prefix":
+        return (node.get("id") or "").startswith(expected)
+    return selector_value_matches(key, node.get(key), expected)
 
 
 def select_node(state, selector, actionable=False):
@@ -460,7 +470,7 @@ def select_node(state, selector, actionable=False):
             (key, node)
             for key, node in state["nodes"].items()
             if all(
-                selector_value_matches(k, node.get(k), v)
+                selector_field_matches(node, k, v)
                 for k, v in selector.items()
                 if k not in structural
             )

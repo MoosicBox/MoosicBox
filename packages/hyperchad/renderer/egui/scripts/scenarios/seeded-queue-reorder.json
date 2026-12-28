@@ -29,10 +29,10 @@
       {"op": "assert", "expect": {"selector": {"id": "player-current-progress"}, "text_matches": "\\s*0:00\\s+/\\s+0:30\\s*"}},
       {"op": "click", "selector": {"id": "play-queue-button"}},
       {"op": "assert", "expect": {"selector": {"id": "play-queue"}, "visible": true}},
-      {"op": "assert", "expect": {"selector": {"id": "queue-item-1"}, "text_matches": "(?s).*Second Harmonic.*"}},
-      {"op": "drag", "selector": {"id": "queue-item-2"}, "from": [0.5, 0.5], "onto": {"id": "queue-item-1"}, "to": [0.5, 0.5], "steps": 10},
-      {"op": "assert", "expect": {"selector": {"id": "queue-item-1"}, "text_matches": "(?s).*Low Hum.*"}},
-      {"op": "assert", "expect": {"selector": {"id": "queue-item-2"}, "text_matches": "(?s).*Second Harmonic.*"}},
+      {"op": "assert", "expect": {"selector": {"id_prefix": "queue-item-1-"}, "text_matches": "(?s).*Second Harmonic.*"}},
+      {"op": "drag", "selector": {"id_prefix": "queue-item-2-"}, "from": [0.5, 0.5], "onto": {"id_prefix": "queue-item-1-"}, "to": [0.5, 0.5], "steps": 10},
+      {"op": "assert", "expect": {"selector": {"id_prefix": "queue-item-1-"}, "text_matches": "(?s).*Low Hum.*"}},
+      {"op": "assert", "expect": {"selector": {"id_prefix": "queue-item-2-"}, "text_matches": "(?s).*Second Harmonic.*"}},
       {"op": "capture", "name": "reordered"}
     ]
   }

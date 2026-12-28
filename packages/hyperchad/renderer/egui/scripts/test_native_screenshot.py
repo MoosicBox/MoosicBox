@@ -604,6 +604,19 @@ class InteractionContracts(unittest.TestCase):
             quiet = consumer.wait_quiet(quiet=0.05)
             self.assertEqual(quiet["revision"], 3)
 
+    def test_id_prefix_selects_by_the_start_of_an_id(self):
+        state = self.state()
+        key, node = next(iter(state["nodes"].items()))
+        state["nodes"] = {
+            f"{key}{i}": dict(node, id=id, parent=None)
+            for i, id in enumerate(["row-1-TRACK-7", "row-12-TRACK-8", None])
+        }
+        _, found = CAPTURE.select_node(state, {"id_prefix": "row-1-"})
+        self.assertEqual(found["id"], "row-1-TRACK-7")
+        for prefix in ("row-", "row-2-"):
+            with self.assertRaises(ValueError):
+                CAPTURE.select_node(state, {"id_prefix": prefix})
+
     def test_real_file_exchange_capture_then_finish(self):
         # Mock producer/native adapter validates wire contract only, not native product proof.
         from PIL import Image

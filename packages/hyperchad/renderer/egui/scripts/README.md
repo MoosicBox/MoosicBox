@@ -453,7 +453,8 @@ settled frame at that size times `--scale`, and records the before/after client
 size; `acceptance-resize` uses it to cross the fixture's `narrow` responsive
 breakpoint and to make the root overflow and reserve its scrollbar gutter.
 Selectors use exact id/tag/name/href/src/text/parent matches (`src` is an
-image's source), plus `inside` (a
+image's source), plus `id_prefix` (the start of an id that ends in what differs
+from run to run, such as a queued track's database id), `inside` (a
 descendant of one unique node), `containing` (an ancestor of one) and `nth`
 (the n-th visible match in reading order, negative from the end), and must
 resolve uniquely, including hidden nodes. Missing/ambiguous selectors fail;
