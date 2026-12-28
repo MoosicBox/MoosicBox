@@ -41,5 +41,6 @@ assert_eq!(output.stdout, b"hello\n");
 ## What it does not have
 
 These do not exist in the simulator, so code that uses them does not compile against it: raw
-handles and descriptors, `pre_exec` and `exec`, user and group ids, `arg0`, and files as standard
-streams. A working directory that does not exist is not noticed.
+handles and descriptors, `pre_exec` and `exec`, and files as standard streams. `uid` and `gid`
+change nothing, as simulated processes have no users, and `raw_arg` adds one argument. A working
+directory that does not exist is not noticed.

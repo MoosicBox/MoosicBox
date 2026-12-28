@@ -544,6 +544,8 @@ enum Origin {
     Host {
         streams: [host::Source; 3],
         group: Option<u32>,
+        /// What it is told its name is, if that is not the one it is found by.
+        arg0: Option<String>,
     },
     /// The simulated process `pid`, with these streams.
     Process {
@@ -1943,7 +1945,7 @@ impl Kernel {
         origin: Origin,
     ) -> io::Result<(u32, SpawnedPipes)> {
         self.switch();
-        let argv: Vec<String> = spec
+        let mut argv: Vec<String> = spec
             .argv()
             .iter()
             .map(|arg| arg.to_string_lossy().into_owned())
@@ -1974,6 +1976,15 @@ impl Kernel {
                 ),
             ));
         };
+        if let (
+            Origin::Host {
+                arg0: Some(arg0), ..
+            },
+            Some(first),
+        ) = (&origin, argv.first_mut())
+        {
+            first.clone_from(arg0);
+        }
         let windows = state.config.personality.is_windows();
         // Windows: a process has the console on all of its streams or on none of them.
         let detached = if matches!(origin, Origin::Terminal(_)) && windows {
@@ -2068,7 +2079,7 @@ impl Kernel {
                 }
                 (pid, pid, streams, controlling, BTreeMap::new())
             }
-            Origin::Host { streams, group } => {
+            Origin::Host { streams, group, .. } => {
                 let streams = pipes.connect(&mut state, streams);
                 let group = match group {
                     None => host::GROUP,

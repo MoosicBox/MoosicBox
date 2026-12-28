@@ -330,6 +330,25 @@ fn a_process_group_of_its_own_can_be_signalled() {
     });
 }
 
+/// Only a Unix process is told its name apart from the program that runs.
+#[cfg(any(feature = "simulator", unix))]
+#[test]
+fn a_child_can_be_told_another_name() {
+    everywhere(|| {
+        use switchy_process::unix::CommandExt as _;
+        #[cfg(feature = "simulator")]
+        switchy_pty::simulator::register_program("name", |process| {
+            let name = format!("{}\n", process.args()[0]);
+            i32::from(process.write(name.as_bytes()).is_err())
+        });
+        let output = command("echo $0", "", &["name"])
+            .arg0("another")
+            .output()
+            .unwrap();
+        assert_eq!(text(&output.stdout), "another\n");
+    });
+}
+
 /// As starting a daemon keeps what it says about failing to start.
 #[test]
 fn a_childs_output_can_go_to_a_file() {

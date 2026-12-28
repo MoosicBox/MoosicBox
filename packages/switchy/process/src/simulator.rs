@@ -288,6 +288,11 @@ impl Command {
         self.options.group = Some(group);
     }
 
+    /// What the child is told its name is, in place of the program.
+    pub fn set_arg0(&mut self, arg0: &OsStr) {
+        self.options.arg0 = Some(arg0.to_string_lossy().into_owned());
+    }
+
     /// Starts the child on the run's kernel: what [`Self::spawn`] and the asynchronous
     /// `Command` of `switchy_async` are built on.
     ///
@@ -516,17 +521,43 @@ impl From<ChildStderr> for Stdio {
 
 /// See [`crate::unix`].
 pub mod unix {
+    use std::ffi::OsStr;
+
     use super::{Command, ExitStatus};
 
     /// What a Unix command adds, as `std::os::unix::process::CommandExt`.
     pub trait CommandExt {
         /// Puts the child in process group `group` (0: one of its own).
         fn process_group(&mut self, group: i32) -> &mut Self;
+
+        /// Sets what the child is told its name is, in place of the program.
+        fn arg0(&mut self, arg: impl AsRef<OsStr>) -> &mut Self;
+
+        /// Sets the user the child runs as. Processes have no users in simulation, so it changes
+        /// nothing.
+        fn uid(&mut self, id: u32) -> &mut Self;
+
+        /// Sets the group of users the child runs as. It changes nothing in simulation, as
+        /// [`Self::uid`].
+        fn gid(&mut self, id: u32) -> &mut Self;
     }
 
     impl CommandExt for Command {
         fn process_group(&mut self, group: i32) -> &mut Self {
             self.set_process_group(group.unsigned_abs());
+            self
+        }
+
+        fn arg0(&mut self, arg: impl AsRef<OsStr>) -> &mut Self {
+            self.set_arg0(arg.as_ref());
+            self
+        }
+
+        fn uid(&mut self, _id: u32) -> &mut Self {
+            self
+        }
+
+        fn gid(&mut self, _id: u32) -> &mut Self {
             self
         }
     }
@@ -546,6 +577,8 @@ pub mod unix {
 
 /// See [`crate::windows`].
 pub mod windows {
+    use std::ffi::OsStr;
+
     use super::Command;
 
     /// What a Windows command adds, as `std::os::windows::process::CommandExt`.
@@ -553,11 +586,19 @@ pub mod windows {
         /// Sets the process creation flags. They choose consoles and priorities, which processes
         /// without a terminal do not have in simulation, so they change nothing.
         fn creation_flags(&mut self, flags: u32) -> &mut Self;
+
+        /// Adds text to the command line without quoting it. A simulated program gets it as one
+        /// argument: what a real one makes of a command line is its own matter.
+        fn raw_arg(&mut self, text: impl AsRef<OsStr>) -> &mut Self;
     }
 
     impl CommandExt for Command {
         fn creation_flags(&mut self, _flags: u32) -> &mut Self {
             self
+        }
+
+        fn raw_arg(&mut self, text: impl AsRef<OsStr>) -> &mut Self {
+            self.arg(text)
         }
     }
 }

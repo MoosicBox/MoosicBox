@@ -105,6 +105,8 @@ pub struct Options {
     /// The process group it joins, or 0 for one of its own. The program under test's if unset.
     /// Windows has no process groups to signal.
     pub group: Option<u32>,
+    /// What it is told its name is (`argv[0]`), if that is not the command's.
+    pub arg0: Option<String>,
 }
 
 /// Start `command` with `options`. The command's own standard streams and controlling terminal
@@ -131,6 +133,7 @@ pub fn spawn(command: &SpawnCommand, options: &Options) -> io::Result<HostChild>
                 options.stderr.source(own[2]),
             ],
             group: options.group,
+            arg0: options.arg0.clone(),
         },
     )?;
     let read = |pipe| PipeRead {
