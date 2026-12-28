@@ -101,4 +101,4 @@ jobs:
 
             # Without a server, their tests on PostgreSQL pass without doing anything
             - name: Test the migration runner on PostgreSQL
-              run: cargo test --locked -p switchy_schema --features fail-on-warnings --test locking --test tracking_table
+              run: cargo test --locked -p switchy_schema --features fail-on-warnings --test callers_transaction --test locking --test tracking_table

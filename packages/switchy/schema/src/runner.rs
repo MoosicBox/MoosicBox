@@ -83,9 +83,10 @@ use crate::{
     MigrationError, Result,
     lock::{LockConfig, MigrationLock},
     migration::{Migration, MigrationSource, MigrationStatus},
+    transaction::Transaction,
     version::{MigrationRecord, VersionTracker, known_checksum},
 };
-use switchy_database::{Database, DatabaseTransaction};
+use switchy_database::Database;
 
 #[cfg(feature = "embedded")]
 use include_dir;
@@ -430,22 +431,6 @@ pub struct MigrationRunner<'a> {
 /// The migrations of a source by ID, which is the order they're run in.
 type Migrations<'a> = BTreeMap<String, Arc<dyn Migration<'a> + 'a>>;
 
-/// Commit a transaction, or roll it back when what was done in it failed.
-pub(crate) async fn finish(
-    transaction: Box<dyn DatabaseTransaction>,
-    result: Result<()>,
-) -> Result<()> {
-    match result {
-        Ok(()) => Ok(transaction.commit().await?),
-        Err(e) => {
-            if let Err(rollback) = transaction.rollback().await {
-                log::error!("Failed to roll back a transaction: {rollback:?}");
-            }
-            Err(e)
-        }
-    }
-}
-
 impl<'a> MigrationRunner<'a> {
     /// Create a new migration runner with the given source
     #[must_use]
@@ -666,6 +651,11 @@ impl<'a> MigrationRunner<'a> {
     /// can't undo changes to the schema. When one of the others is stopped half way,
     /// it stays in progress, which is an error from then on.
     ///
+    /// `db` can also be a transaction that the caller began. Then everything is part of
+    /// it: the migrations, their records, and changes to the migrations table. Nobody
+    /// else sees any of that, or has to wait for a lock, until the caller commits. When
+    /// this fails, the caller has to roll back.
+    ///
     /// # Errors
     ///
     /// * If the migrations table fails to be created
@@ -675,6 +665,7 @@ impl<'a> MigrationRunner<'a> {
     /// * If another runner has the lock for too long
     /// * If a migration was left in progress and that isn't allowed
     /// * If migration execution fails
+    /// * If `db` is a transaction, and a migration opted out of running in one
     pub async fn run(&self, db: &dyn Database) -> Result<()> {
         let migrations = self.migrations().await?;
         let history = self.version_tracker.history(db).await?;
@@ -770,7 +761,7 @@ impl<'a> MigrationRunner<'a> {
                 .await
         };
 
-        if !runs_in_transaction(db, migration) {
+        if !runs_in_transaction(db, lock, migration)? {
             start(db).await?;
             let result = migration.up(db).await;
             let (status, reason) = match &result {
@@ -783,20 +774,21 @@ impl<'a> MigrationRunner<'a> {
             return result;
         }
 
-        let tx = db.begin_transaction().await?;
+        let tx = Transaction::begin(db).await?;
         let result = async {
-            start(&*tx).await?;
-            migration.up(&*tx).await?;
+            start(tx.db()).await?;
+            migration.up(tx.db()).await?;
             self.version_tracker
-                .update_migration_status(&*tx, id, MigrationStatus::Completed, None)
+                .update_migration_status(tx.db(), id, MigrationStatus::Completed, None)
                 .await
         }
         .await;
-        let result = finish(tx, result).await;
+        let result = tx.finish(result).await;
         db.clear_connection_cache().await;
 
         if let Err(e) = &result
             && !matches!(e, MigrationError::LockLost)
+            && !lock.is_callers_transaction()
         {
             // What was recorded in the transaction is gone
             let recorded = self
@@ -820,7 +812,7 @@ impl<'a> MigrationRunner<'a> {
         let id = migration.id();
         let tracker = &self.version_tracker;
 
-        if !runs_in_transaction(db, migration) {
+        if !runs_in_transaction(db, lock, migration)? {
             lock.renew(db).await?;
             // It's half undone when this is stopped, and nobody takes the lock over
             tracker
@@ -837,14 +829,14 @@ impl<'a> MigrationRunner<'a> {
             return result;
         }
 
-        let tx = db.begin_transaction().await?;
+        let tx = Transaction::begin(db).await?;
         let result = async {
-            lock.renew(&*tx).await?;
-            migration.down(&*tx).await?;
-            tracker.remove_migration(&*tx, id).await
+            lock.renew(tx.db()).await?;
+            migration.down(tx.db()).await?;
+            tracker.remove_migration(tx.db(), id).await
         }
         .await;
-        let result = finish(tx, result).await;
+        let result = tx.finish(result).await;
         db.clear_connection_cache().await;
         result
     }
@@ -1427,8 +1419,24 @@ fn is_dirty(records: &[MigrationRecord]) -> bool {
         .any(|x| x.status == MigrationStatus::InProgress)
 }
 
-fn runs_in_transaction<'a>(db: &dyn Database, migration: &(dyn Migration<'a> + 'a)) -> bool {
-    migration.is_transactional() && db.has_transactional_ddl()
+/// Whether a migration is run in a transaction with its record.
+///
+/// # Errors
+///
+/// * If it can't be, but the caller began a transaction for it
+fn runs_in_transaction<'a>(
+    db: &dyn Database,
+    lock: &MigrationLock,
+    migration: &(dyn Migration<'a> + 'a),
+) -> Result<bool> {
+    let runs = migration.is_transactional() && db.has_transactional_ddl();
+    if !runs && lock.is_callers_transaction() {
+        return Err(MigrationError::Validation(format!(
+            "Migration '{}' can't run in the transaction that the caller began",
+            migration.id()
+        )));
+    }
+    Ok(runs)
 }
 
 /// The applied migrations that the rollback strategy selects, last one first

@@ -13,6 +13,10 @@
 //! * One outside of a transaction is recorded as in progress for as long as it
 //!   runs, and then the lock is only taken over by who accepts a dirty state.
 //! * Whoever lost the lock notices before the next migration, and stops.
+//!
+//! In a transaction that the caller began, there's no such row. Nobody else could see
+//! it before the transaction is done, and the database itself keeps two of them from
+//! changing the same things.
 
 use std::{
     sync::atomic::{AtomicI64, Ordering},
@@ -26,7 +30,10 @@ use switchy_database::{
     schema::{Column, DataType},
 };
 
-use crate::{MigrationError, Result, migration::MigrationStatus, version::VersionTracker};
+use crate::{
+    MigrationError, Result, migration::MigrationStatus, transaction::is_callers,
+    version::VersionTracker,
+};
 
 /// The ID of the only row.
 const ID: i64 = 1;
@@ -82,6 +89,7 @@ pub(crate) struct MigrationLock {
     table: String,
     owner: String,
     renewals: AtomicI64,
+    is_callers_transaction: bool,
 }
 
 impl MigrationLock {
@@ -107,7 +115,11 @@ impl MigrationLock {
                 std::process::id()
             ),
             renewals: AtomicI64::new(0),
+            is_callers_transaction: is_callers(db).await,
         };
+        if lock.is_callers_transaction {
+            return Ok(lock);
+        }
         let started = Instant::now();
         let mut seen: Option<(Holder, Instant)> = None;
         let mut failures = 0;
@@ -176,6 +188,11 @@ impl MigrationLock {
             }
             sleep(POLL_INTERVAL).await;
         }
+    }
+
+    /// Whether a transaction of the caller stands for the lock.
+    pub const fn is_callers_transaction(&self) -> bool {
+        self.is_callers_transaction
     }
 
     /// Take the lock if it's free, or return who has it.
@@ -260,6 +277,9 @@ impl MigrationLock {
     /// * If another runner took the lock over
     /// * If the database fails
     pub async fn renew(&self, db: &dyn Database) -> Result<()> {
+        if self.is_callers_transaction {
+            return Ok(());
+        }
         let renewals = self.renewals.fetch_add(1, Ordering::SeqCst) + 1;
         db.update(&self.table)
             .value("renewals", renewals)
@@ -275,6 +295,9 @@ impl MigrationLock {
 
     /// Let the next runner have the lock.
     pub async fn release(self, db: &dyn Database) {
+        if self.is_callers_transaction {
+            return;
+        }
         let result = db
             .delete(&self.table)
             .where_eq("id", ID)

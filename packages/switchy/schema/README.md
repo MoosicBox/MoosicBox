@@ -383,6 +383,21 @@ a transaction:
 
 MySQL can't undo changes to the schema, so there no migration runs in a transaction.
 
+To run all migrations in one transaction, or together with changes of your own, begin it
+yourself and give it to the runner. Then nothing changes unless you commit, not even the
+migrations table, and there's no lock. Roll back when the runner fails:
+
+```rust,ignore
+let transaction = db.begin_transaction().await?;
+match runner.run(&*transaction).await {
+    Ok(()) => transaction.commit().await?,
+    Err(e) => {
+        transaction.rollback().await?;
+        return Err(e.into());
+    }
+}
+```
+
 ### Several Runners at Once
 
 Only one runner at a time changes a database. It has the lock, which is a row in the

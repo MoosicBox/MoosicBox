@@ -156,6 +156,7 @@ pub mod discovery;
 pub mod lock;
 pub mod migration;
 pub mod runner;
+mod transaction;
 pub mod version;
 
 #[cfg(feature = "validation")]

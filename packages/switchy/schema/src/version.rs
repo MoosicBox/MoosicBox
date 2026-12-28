@@ -52,7 +52,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::{Result, migration::MigrationStatus};
+use crate::{Result, migration::MigrationStatus, transaction::Transaction};
 use chrono::NaiveDateTime;
 use moosicbox_json_utils::{MissingValue, ParseError, ToValueType, database::ToValue};
 use switchy_database::{
@@ -290,12 +290,9 @@ impl VersionTracker {
         }
 
         if !statement.operations.is_empty() {
-            let transaction = db.begin_transaction().await?;
-            if let Err(error) = statement.execute(&*transaction).await {
-                transaction.rollback().await?;
-                return Err(error.into());
-            }
-            transaction.commit().await?;
+            let transaction = Transaction::begin(db).await?;
+            let result = statement.execute(transaction.db()).await;
+            transaction.finish(result.map_err(Into::into)).await?;
         }
 
         self.merge_stored_records(db).await?;
@@ -413,21 +410,20 @@ impl VersionTracker {
             return Ok(());
         }
 
-        let transaction = db.begin_transaction().await?;
+        let transaction = Transaction::begin(db).await?;
         let result = async {
+            let db = transaction.db();
             for StoredRecord { run_order, record } in merge(rows) {
                 let run_order = run_order.unwrap_or_else(|| {
                     last += 1;
                     last
                 });
                 if duplicates.contains(&record.id) {
-                    transaction
-                        .delete(&self.table_name)
+                    db.delete(&self.table_name)
                         .where_eq("id", &record.id)
-                        .execute(&*transaction)
+                        .execute(db)
                         .await?;
-                    transaction
-                        .insert(&self.table_name)
+                    db.insert(&self.table_name)
                         .value("id", record.id)
                         .value("run_on", record.run_on)
                         .value("finished_on", record.finished_on)
@@ -442,21 +438,20 @@ impl VersionTracker {
                             record.down_checksum.unwrap_or_else(unknown_checksum),
                         )
                         .value("run_order", run_order)
-                        .execute(&*transaction)
+                        .execute(db)
                         .await?;
                 } else {
-                    transaction
-                        .update(&self.table_name)
+                    db.update(&self.table_name)
                         .value("run_order", run_order)
                         .where_eq("id", &record.id)
-                        .execute(&*transaction)
+                        .execute(db)
                         .await?;
                 }
             }
             Ok(())
         }
         .await;
-        crate::runner::finish(transaction, result).await
+        transaction.finish(result).await
     }
 
     /// Ensure the migrations tracking table exists and upgrade recognized legacy schemas.
@@ -465,7 +460,8 @@ impl VersionTracker {
     /// Existing migration identifiers and timestamps are preserved, while fields
     /// unavailable in the legacy schema receive completed/unknown defaults.
     /// Migrations that earlier versions recorded more than once are merged into one
-    /// record. Interrupted compatible upgrades are completed idempotently.
+    /// record. Interrupted compatible upgrades are completed idempotently. If `db` is
+    /// a transaction, all of this is part of it.
     ///
     /// # Errors
     ///
