@@ -509,6 +509,18 @@ def settled(state):
     return state["ready"] and not any(state["pending"].values())
 
 
+# How the host refuses a request made for a state that has changed since. It
+# consumes the request, so the next one can ask again for the current state.
+STALE_REQUEST_ERRORS = (
+    "stale request revision/frame",
+    "revision changed while awaiting stable frame",
+)
+
+
+class StaleRequest(ValueError):
+    """The app changed between the state a request names and its reply."""
+
+
 def outside_point(state, overlay_selector, content_selector):
     overlay_key, overlay = select_node(state, overlay_selector, True)
     panel_key, panel = select_node(state, {"scroll_ancestor": content_selector}, True)
@@ -992,7 +1004,7 @@ def input_actions(state, phase, seeded):
                     start[1] + (end[1] - start[1]) * t,
                 ),
             ]
-        return actions + [("pause",), ("button", "left", False)]
+        return actions + [("pause",), ("rest",), ("button", "left", False)]
     if op == "outside":
         x, y = outside_point(state, phase["selector"], phase["content"])
         return [("move", x, y), ("button", "left", True), ("button", "left", False)]
@@ -1038,8 +1050,9 @@ def input_actions(state, phase, seeded):
 
 def perform(device, actions):
     """Run `input_actions` steps on a device (`move`, `pointer_button`,
-    `wheel`, `key`, `char`, `flush_pause`). Whatever is still held when a step
-    fails is released, so a failed phase never leaves a button or key down."""
+    `wheel`, `key`, `char`, `flush_pause`, `rest_drag`). Whatever is still held
+    when a step fails is released, so a failed phase never leaves a button or
+    key down."""
     held = []
     try:
         for kind, *args in actions:
@@ -1047,6 +1060,8 @@ def perform(device, actions):
                 device.move(*args)
             elif kind == "pause":
                 device.flush_pause()
+            elif kind == "rest":
+                device.rest_drag()
             elif kind == "wheel":
                 device.wheel(*args)
             elif kind == "char":
@@ -1142,6 +1157,10 @@ SEEDED_KEYS = SAFE_KEYS + ("Return", "Space", "Slash", "Up", "Down")
 CAPTURE_NAME = __import__("re").compile(r"[a-z0-9][a-z0-9-]{0,63}")
 # How long the UI must stay unchanged (same revision) before a capture.
 CAPTURE_QUIET_SECONDS = 0.3
+# How long an app that paints nothing more has nothing left to do for a drag.
+DRAG_REST_SECONDS = 0.5
+# How long a phase waits for the app without it making any progress.
+PHASE_SECONDS = 10
 
 
 # The largest logical client a resize may ask for: the private Xvfb screen.
@@ -1377,12 +1396,21 @@ class InteractionConsumer:
         return self.opened.read_text().splitlines()
 
     def wait(self, predicate, settled_only=True):
-        until = min(self.deadline, time.monotonic() + 10)
+        """The first (settled) state `predicate` takes, within ten seconds of
+        the last progress the app made with its pending work: a page of
+        thumbnails takes a slow machine longer than that to load, while an app
+        that is stuck stops making any."""
+        until = min(self.deadline, time.monotonic() + PHASE_SECONDS)
+        fewest = 0  # of the work begun since nothing was pending
         while time.monotonic() < until:
             if self.app.poll() is not None:
                 raise RuntimeError(f"interaction app exited: {self.app.returncode}")
             try:
                 value = self.state()
+                pending = sum(value["pending"].values())
+                if pending < fewest:
+                    until = min(self.deadline, time.monotonic() + PHASE_SECONDS)
+                fewest = min(fewest, pending) or pending
                 if (not settled_only or settled(value)) and predicate(value):
                     return value
             except FileNotFoundError:
@@ -1406,6 +1434,24 @@ class InteractionConsumer:
             return now - since[1] >= quiet
 
         return self.wait(quiet_enough)
+
+    def rest_drag(self):
+        """Waits, with the button still down, until the app painted two more
+        frames or has none to paint. It applies the pointer's place while the
+        button is held, not on its release, so a drag that ends the moment it
+        arrives loses its last steps in an app that is slow to paint."""
+        start = self.state()["frame"]
+        last = (start, time.monotonic())
+        while time.monotonic() < self.deadline:
+            frame = self.state()["frame"]
+            if frame >= start + 2:
+                return
+            if frame != last[0]:
+                last = (frame, time.monotonic())
+            elif time.monotonic() - last[1] >= DRAG_REST_SECONDS:
+                return
+            time.sleep(0.02)
+        raise TimeoutError("interaction deadline exceeded")
 
     def wait_wheel(self, before, phase):
         """Require the native effect and two distinct settled, stable frames."""
@@ -1483,6 +1529,8 @@ class InteractionConsumer:
                     raise ValueError("reply must be a JSON object")
                 if any(reply.get(k) != request[k] for k in ("version", "nonce", "seq")):
                     raise ValueError("reply provenance mismatch")
+                if reply.get("error") in STALE_REQUEST_ERRORS:
+                    raise StaleRequest(f"host rejected request: {reply['error']}")
                 if reply.get("status") != "ok":
                     raise ValueError(f"host rejected request: {reply.get('error')}")
                 captured = validate_state(reply.get("state"), self.nonce, self.app.pid)
@@ -1509,7 +1557,36 @@ class InteractionConsumer:
             time.sleep(0.02)
         raise TimeoutError("interaction reply deadline exceeded")
 
+    def request_quiet(self, op):
+        """`request` for the UI at rest. An app that pushes updates can still
+        change just before the host gets to the request. The host then refuses
+        it, so what it does capture is always one settled state, and this asks
+        again for the new one."""
+        until = min(self.deadline, time.monotonic() + PHASE_SECONDS)
+        while True:
+            state = self.wait_quiet()
+            try:
+                return self.request(state, op)
+            except StaleRequest:
+                if time.monotonic() >= until:
+                    raise
+
+    def keep_capture(self, state):
+        """Numbers the capture just taken by its place in the plan, which
+        differs from its request's number once a request was refused."""
+        number = len(self.captures) + 1
+        if number != self.seq:
+            for kind, suffix in (("capture", "png"), ("reply", "json")):
+                os.replace(
+                    self.directory / f"{kind}-{self.seq:04d}.{suffix}",
+                    self.directory / f"{kind}-{number:04d}.{suffix}",
+                )
+        self.captures[number] = state
+
     def execute(self, plan):
+        # For input that must be paced by what the app made of it (native-ime.py)
+        self.native.settle = self.wait_quiet
+        self.native.rest_drag = self.rest_drag
         state = self.wait(lambda value: True)
         evidence = []
         for phase in plan["phases"]:
@@ -1547,10 +1624,8 @@ class InteractionConsumer:
             elif phase["op"] == "resize":
                 state, comparison = self.resize(state, phase["logical_client"])
             elif phase["op"] == "capture":
-                state = self.wait_quiet()
-                result = self.request(state, "capture")
-                state = result["state"]
-                self.captures[self.seq] = state
+                state = self.request_quiet("capture")["state"]
+                self.keep_capture(state)
             elif phase["op"] == "assert":
                 expect = phase["expect"]
 
@@ -1623,11 +1698,13 @@ class InteractionConsumer:
             atomic_json(
                 self.directory / f"phase-{len(evidence):04d}.json", evidence[-1]
             )
-        self.request(state, "finish")
+        self.request_quiet("finish")
         self.app.wait(timeout=max(0.01, min(5, self.deadline - time.monotonic())))
         if self.app.returncode != 0:
             raise RuntimeError("interaction app failed on finish")
-        return dict(status="interacted", phases=len(evidence), captures=self.seq - 1)
+        return dict(
+            status="interacted", phases=len(evidence), captures=len(self.captures)
+        )
 
 
 def main(prepare=None):

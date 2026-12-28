@@ -47,7 +47,9 @@ SPEC.loader.exec_module(CAPTURE)
 ENGINE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:_.-]{0,63}")
 # ibus handles keys asynchronously over XIM: at XTEST speed (every key of a
 # `text` phase in one burst) commits arrive late, out of order or not at all,
-# so the IME launcher types one key at a time with this pause after each.
+# so the IME launcher types one key at a time, and after each waits this long
+# and then until the app is at rest: a key that arrives while a slow app is still
+# busy with the one before is lost to the composition.
 KEY_INTERVAL_SECONDS = 0.2
 TOOLS = ("dbus-daemon", "ibus-daemon", "ibus")
 # How long the IME stack may take to come up, within the overall deadline.
@@ -239,18 +241,23 @@ def select_engine(engine, env, deadline):
 
 
 def paced(input_method):
-    """`NativeXTest.input`, typing `text` one key at a time and pausing after
-    every key so the input method has handled it before the next arrives."""
+    """`NativeXTest.input`, typing `text` one key at a time and waiting after
+    every key so the input method and the app have handled it before the next
+    arrives."""
+
+    def handled(self):
+        self.flush_pause(KEY_INTERVAL_SECONDS)
+        self.settle()
 
     def input(self, state, phase):
         if phase["op"] == "text":
             for character in phase["text"]:
                 input_method(self, state, {**phase, "text": character})
-                self.flush_pause(KEY_INTERVAL_SECONDS)
+                handled(self)
             return
         input_method(self, state, phase)
         if phase["op"] == "key":
-            self.flush_pause(KEY_INTERVAL_SECONDS)
+            handled(self)
 
     return input
 

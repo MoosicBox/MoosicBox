@@ -604,6 +604,122 @@ class InteractionContracts(unittest.TestCase):
             quiet = consumer.wait_quiet(quiet=0.05)
             self.assertEqual(quiet["revision"], 3)
 
+    def consumer_of(self, directory, states, seconds=5):
+        """A consumer that reads `states` one by one, then the last again."""
+        app = SimpleNamespace(pid=123, returncode=None, poll=lambda: None)
+        consumer = CAPTURE.InteractionConsumer(
+            Path(directory), "nonce", app, time.monotonic() + seconds, None
+        )
+        states = list(states)
+        consumer.state = lambda: states.pop(0) if len(states) > 1 else states[0]
+        return consumer
+
+    def test_wait_goes_on_while_pending_work_shrinks_only(self):
+        def loading(*counts):
+            for frame, count in enumerate(counts):
+                state = self.state()
+                state["frame"], state["ready"] = frame, count == 0
+                state["pending"]["resources"] = count
+                yield state
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(CAPTURE, "PHASE_SECONDS", 0.2),
+        ):
+            # Each step takes 5 polls of 0.02 s: 0.8 s in all, none over 0.2 s
+            slow = [0] + [count for count in range(7, -1, -1) for _ in range(5)]
+            consumer = self.consumer_of(directory, loading(*slow))
+            # Nothing was pending yet when the wait began
+            self.assertTrue(consumer.wait(lambda state: state["frame"] > 0)["ready"])
+            # Work that never gets less, or comes and goes, is no progress
+            for stuck in ([3], [3, 5, 4, 5, 4, 5] * 40):
+                consumer = self.consumer_of(directory, loading(*stuck))
+                start = time.monotonic()
+                with self.assertRaises(TimeoutError):
+                    consumer.wait(lambda state: True)
+                self.assertLess(time.monotonic() - start, 0.6)
+
+    def test_refused_request_is_asked_again_and_captures_keep_their_numbers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            state = self.state()
+            consumer = self.consumer_of(directory, [state])
+            replies = iter(
+                [
+                    CAPTURE.STALE_REQUEST_ERRORS[0],
+                    None,
+                    CAPTURE.STALE_REQUEST_ERRORS[1],
+                    None,
+                ]
+            )
+            original = CAPTURE.atomic_json
+
+            def host(path, request):
+                original(path, request)
+                error, seq = next(replies), request["seq"]
+                if error is None:
+                    (directory / f"capture-{seq:04d}.png").write_bytes(b"%d" % seq)
+                original(
+                    directory / f"reply-{seq:04d}.json",
+                    dict(
+                        version=1,
+                        nonce="nonce",
+                        seq=seq,
+                        status="ok" if error is None else "error",
+                        error=error,
+                        state=dict(state, frame=43) if error is None else None,
+                    ),
+                )
+
+            size = dict(width=100, height=100)
+            with (
+                patch.object(CAPTURE, "atomic_json", side_effect=host),
+                patch.object(CAPTURE, "image_info", return_value=size),
+                patch.object(CAPTURE, "CAPTURE_QUIET_SECONDS", 0),
+            ):
+                for _ in range(2):
+                    consumer.keep_capture(consumer.request_quiet("capture")["state"])
+            self.assertEqual(sorted(consumer.captures), [1, 2])
+            for number, seq in ((1, 2), (2, 4)):
+                png = directory / f"capture-{number:04d}.png"
+                self.assertEqual(png.read_bytes(), b"%d" % seq)
+                reply = json.loads((directory / f"reply-{number:04d}.json").read_text())
+                self.assertEqual(reply["seq"], seq)
+            self.assertFalse((directory / "capture-0004.png").exists())
+
+    def test_drag_rests_until_the_app_painted_or_has_nothing_to_paint(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(CAPTURE, "DRAG_REST_SECONDS", 0.2),
+        ):
+            for frames, seconds in (
+                # Two slow frames, which each take less than the rest
+                ([1] * 6 + [2] * 6 + [3], 0.2),
+                # An app with nothing to paint, at once or after one frame
+                ([1], 0.2),
+                ([1, 1, 2], 0.2),
+            ):
+                states = [dict(self.state(), frame=frame) for frame in frames]
+                consumer = self.consumer_of(directory, states)
+                start = time.monotonic()
+                consumer.rest_drag()
+                self.assertGreaterEqual(time.monotonic() - start, seconds)
+                self.assertEqual(consumer.state()["frame"], frames[-1])
+
+    def test_other_refusals_fail_at_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            consumer = self.consumer_of(directory, [self.state()])
+            asked = []
+
+            def refuse(state, op):
+                asked.append(op)
+                raise ValueError("host rejected request: interaction busy or finished")
+
+            consumer.request = refuse
+            with self.assertRaisesRegex(ValueError, "busy"):
+                consumer.request_quiet("finish")
+            self.assertEqual(asked, ["finish"])
+
     def test_id_prefix_selects_by_the_start_of_an_id(self):
         state = self.state()
         key, node = next(iter(state["nodes"].items()))

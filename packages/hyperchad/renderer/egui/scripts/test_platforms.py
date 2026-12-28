@@ -241,6 +241,7 @@ class SharedInput(unittest.TestCase):
                 ("pause",),
                 ("move", 120.0, 310.0),
                 ("pause",),
+                ("rest",),
                 ("button", "left", False),
             ],
         )

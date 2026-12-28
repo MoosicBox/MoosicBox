@@ -84,12 +84,15 @@ class Arguments(unittest.TestCase):
 
 
 class Pacing(unittest.TestCase):
-    def test_text_is_typed_one_key_at_a_time_with_a_pause_after_each(self):
+    def test_text_is_typed_one_key_at_a_time_as_the_app_handles_them(self):
         calls = []
 
         class Native:
             def flush_pause(self, seconds):
                 calls.append(("pause", seconds))
+
+            def settle(self):
+                calls.append(("settle",))
 
         def input_method(_native, _state, phase):
             calls.append((phase["op"], phase.get("text", phase.get("key"))))
@@ -98,18 +101,18 @@ class Pacing(unittest.TestCase):
         paced(Native(), {}, dict(op="text", text="E'q"))
         paced(Native(), {}, dict(op="key", key="BackSpace"))
         paced(Native(), {}, dict(op="click", selector={"id": "x"}))
-        pause = ("pause", IME.KEY_INTERVAL_SECONDS)
+        handled = [("pause", IME.KEY_INTERVAL_SECONDS), ("settle",)]
         self.assertEqual(
             calls,
             [
                 ("text", "E"),
-                pause,
+                *handled,
                 ("text", "'"),
-                pause,
+                *handled,
                 ("text", "q"),
-                pause,
+                *handled,
                 ("key", "BackSpace"),
-                pause,
+                *handled,
                 ("click", None),
             ],
         )

@@ -159,7 +159,8 @@ The plan's `text` phases type physical keys through XTEST and the engine
 composes them; assertions read the field's value, which includes the preedit
 while composing. ibus handles keys asynchronously, and at XTEST speed commits
 arrive late, out of order or not at all, so the IME launcher types one key at a
-time with a 0.2 s pause after each key (and after `key` phases).
+time and waits after each key (and after `key` phases): 0.2 s, then until the app
+is at rest, however long a slow machine takes.
 `ime.log`/`dbus.log` are kept with the artifacts and `metadata.json` records
 the engine under `ime`. The `egui-visual-test` shell carries `dbus`, `ibus` and
 the m17n engines (`HYPERCHAD_EGUI_IBUS_COMPONENT_PATH`,
@@ -436,7 +437,8 @@ Other operations: `key` (Tab, Shift+Tab, Ctrl+A, BackSpace, Escape, Left, Right;
 seeded mode adds Return, Space, Slash, Up, Down), `wheel` with semantic
 `selector` and signed nonzero `ticks` (max 20), `hover` (pointer only), `click`
 with an optional fractional `at` point and `"button": "right"` (a right click),
-and in seeded mode `drag` (press at `from`, move in `steps` to `to`, release;
+and in seeded mode `drag` (press at `from`, move in `steps` to `to`, rest there
+until the app painted two more frames or has none to paint, release;
 fractions of the target's rectangle, or of the `onto` selector's to drag one
 element onto another).
 `capture` takes an optional unique `name`. Assertions support `route` (the path,
@@ -483,11 +485,15 @@ producer publishes `capture-0001.png` **before** `reply-0001.json` containing
 `{version,nonce,seq,status,error,state}`. State is from the exact captured frame.
 Errors/stale revisions are explicit; no silent rebase or arbitrary output path.
 Before requesting a capture the consumer waits until the revision has held for
-0.3 s, so an app that pushes updates is captured at rest.
+0.3 s, so an app that pushes updates is captured at rest. When the app still changes before the host
+gets to a `capture` or `finish`, the host refuses it as stale and the consumer
+asks again for the new state, for up to ten seconds. The files of a capture are
+then renamed to its number in the plan.
 `finish` uses the same envelope/reply and acknowledges before orderly exit.
 Producer must ignore already-consumed requests and repaint/poll while waiting.
 Limits: 1 MiB regular non-symlink JSON, 4096 nodes, 64 MiB PNG, ten seconds per
-phase bounded by the overall 1..300-second deadline. Duplicate keys/NaN, regressed
+phase since the app last made progress with its pending routes and resources,
+bounded by the overall 1..300-second deadline. Duplicate keys/NaN, regressed
 frames/revisions, missing semantics, diagnostic states, stale replies and incorrect
 capture dimensions fail closed. Per-phase evidence is retained in fixed
 `phase-0001.json` files with before/after states; failed evidence is not acceptance.
