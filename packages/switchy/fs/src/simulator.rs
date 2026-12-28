@@ -606,6 +606,21 @@ pub fn reset_directories() {
     reset_fs();
 }
 
+/// Whether `path` is absolute: whether it starts at the simulated root, `/`.
+///
+/// So it is on every host. [`std::path::Path::is_absolute`] is about the host instead: on
+/// Windows it wants a drive, which a simulated path has none of.
+///
+/// In explicit real-filesystem mode this is the host's answer.
+#[must_use]
+pub fn is_absolute<P: AsRef<std::path::Path>>(path: P) -> bool {
+    #[cfg(all(feature = "simulator-real-fs", feature = "std"))]
+    if real_fs_support::is_real_fs() {
+        return path.as_ref().is_absolute();
+    }
+    path.as_ref().has_root()
+}
+
 /// Check if a path exists (following symbolic links).
 ///
 /// In explicit real-filesystem mode this checks the native filesystem.
@@ -3366,6 +3381,15 @@ mod real_fs_tests {
 mod exists_tests {
     use super::{exists, reset_fs, sync};
     use pretty_assertions::assert_eq;
+
+    #[test_log::test]
+    fn a_path_is_absolute_from_the_simulated_root_on_every_host() {
+        assert!(super::is_absolute("/"));
+        assert!(super::is_absolute("/state/plugins"));
+        assert!(!super::is_absolute("state/plugins"));
+        assert!(!super::is_absolute("./state"));
+        assert!(!super::is_absolute(""));
+    }
 
     #[test_log::test]
     fn test_exists_returns_false_for_nonexistent_path() {

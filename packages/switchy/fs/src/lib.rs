@@ -380,7 +380,7 @@ macro_rules! impl_sync_fs {
             }
         }
 
-        pub use $crate::$module::exists;
+        pub use $crate::$module::{exists, is_absolute};
     };
 }
 

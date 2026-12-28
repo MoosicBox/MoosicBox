@@ -1199,6 +1199,12 @@ pub mod sync {
     }
 }
 
+/// Whether `path` is absolute on this system, as [`std::path::Path::is_absolute`] says.
+#[must_use]
+pub fn is_absolute<P: AsRef<std::path::Path>>(path: P) -> bool {
+    path.as_ref().is_absolute()
+}
+
 /// Checks if a path exists on the filesystem
 ///
 /// Returns `true` if the path exists, `false` otherwise.
