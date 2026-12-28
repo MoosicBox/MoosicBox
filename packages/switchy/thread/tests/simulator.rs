@@ -1073,7 +1073,15 @@ fn pooled_threads_are_reused_within_a_process_only() {
     use switchy_simulation::process::Process;
 
     let outcome = simulator::run(1, || {
-        let process = |serial| Process::new(serial, 7, vec!["bmux".into()], "/bin/bmux".into());
+        let process = |serial| {
+            Process::new(
+                serial,
+                7,
+                vec!["bmux".into()],
+                "/bin/bmux".into(),
+                "/home/sim".into(),
+            )
+        };
         let used = |process: &Arc<Process>| {
             process.enter(|| {
                 simulator::thread::Builder::new()

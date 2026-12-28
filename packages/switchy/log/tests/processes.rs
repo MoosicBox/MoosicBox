@@ -36,7 +36,15 @@ impl Subscriber for Count {
 #[test]
 fn processes_install_and_log_through_their_own() {
     let heard = Arc::new(Mutex::new(Vec::new()));
-    let process = |serial| Process::new(serial, 7, vec!["program".into()], "/bin/program".into());
+    let process = |serial| {
+        Process::new(
+            serial,
+            7,
+            vec!["program".into()],
+            "/bin/program".into(),
+            "/home/sim".into(),
+        )
+    };
     let (one, two, silent) = (process(1), process(2), process(3));
     let log = || switchy_log::info!("hello");
 

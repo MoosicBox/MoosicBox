@@ -418,7 +418,8 @@ impl GenericRuntime for Runtime {
                     // But let the run's other threads go on first, as a system's scheduler
                     // would: a future or task woken again and again (polling for what another
                     // thread does, or for the clock) must not keep this thread running for good.
-                    spins += 1;
+                    // A run may be longer than it counts.
+                    spins = spins.wrapping_add(1);
                     Self::give_way(spins);
                 } else {
                     spins = 0;
@@ -681,10 +682,7 @@ impl Runtime {
     }
 
     /// Wake this executor if it waits for a task (see [`Self::idle`]).
-    #[cfg_attr(
-        not(feature = "thread-simulator"),
-        allow(clippy::missing_const_for_fn)
-    )]
+    #[cfg_attr(not(feature = "thread-simulator"), allow(clippy::missing_const_for_fn))]
     fn notify(&self) {
         notify_executor(self.id);
     }

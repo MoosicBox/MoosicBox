@@ -298,6 +298,45 @@ fn whole_programs_share_nothing_and_end_with_their_threads() {
     }
 }
 
+/// As on every system: a child starts where its parent is, unless told otherwise.
+#[test]
+fn a_whole_program_has_the_directory_it_was_started_in() {
+    fn main_of_a_program() -> i32 {
+        let here = switchy_env::current_dir().unwrap();
+        // Its threads are where it is.
+        let there = switchy_thread::thread::spawn(|| switchy_env::current_dir().unwrap());
+        assert_eq!(there.join().unwrap(), here);
+        switchy_process::println!("{}", here.display());
+        match switchy_env::args_os().nth(1) {
+            Some(depth) if depth == "parent" => {
+                let mut child = Command::new("where");
+                assert!(child.arg("child").status().unwrap().success());
+                let mut child = Command::new("where");
+                child.arg("child").current_dir("/work/elsewhere");
+                assert!(child.status().unwrap().success());
+            }
+            _ => {}
+        }
+        0
+    }
+
+    for personality in [Personality::Linux, Personality::MacOs, Personality::Windows] {
+        run(1, config(personality, quiet()), || {
+            register_program("where", |process| {
+                switchy_process::simulator::run_program(process, main_of_a_program)
+            });
+            let mut parent = Command::new("where");
+            parent.arg("parent").current_dir("/work/here");
+            let output = parent.output().unwrap();
+            assert!(output.status.success());
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap(),
+                "/work/here\n/work/here\n/work/elsewhere\n"
+            );
+        });
+    }
+}
+
 /// Its standard streams are its own, and its exit ends it wherever it is called.
 #[test]
 fn a_whole_program_reads_prints_and_exits() {

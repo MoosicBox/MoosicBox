@@ -328,6 +328,8 @@ impl Command {
         }
         if let Some(dir) = &self.dir {
             command.cwd(dir);
+        } else if let Some(parent) = switchy_simulation::process::current() {
+            command.cwd(parent.current_dir());
         }
         host::spawn(&command, &self.options)
     }

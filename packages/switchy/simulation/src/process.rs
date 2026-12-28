@@ -25,6 +25,7 @@ pub struct Process {
     id: u32,
     args: Vec<OsString>,
     executable: PathBuf,
+    current_dir: PathBuf,
     slots: Slots,
     /// What it holds open, in the order it opened it.
     open: Mutex<BTreeMap<u64, Arc<Closer>>>,
@@ -42,16 +43,23 @@ impl std::fmt::Debug for Process {
 
 impl Process {
     /// The process `id`, started from the file `executable` with `args`, the first of which
-    /// names the program.
+    /// names the program, in the working directory `current_dir`.
     ///
     /// `serial` tells it from every other of the run, also one that had its `id` before.
     #[must_use]
-    pub fn new(serial: u64, id: u32, args: Vec<OsString>, executable: PathBuf) -> Arc<Self> {
+    pub fn new(
+        serial: u64,
+        id: u32,
+        args: Vec<OsString>,
+        executable: PathBuf,
+        current_dir: PathBuf,
+    ) -> Arc<Self> {
         Arc::new(Self {
             serial,
             id,
             args,
             executable,
+            current_dir,
             slots: Slots::default(),
             open: Mutex::default(),
         })
@@ -79,6 +87,12 @@ impl Process {
     #[must_use]
     pub fn executable(&self) -> &Path {
         &self.executable
+    }
+
+    /// The directory it was started in, against which its relative paths are taken.
+    #[must_use]
+    pub fn current_dir(&self) -> &Path {
+        &self.current_dir
     }
 
     /// Close whatever it still holds open ([`Held`]), in the order it opened it: it ended.
@@ -231,7 +245,15 @@ mod tests {
 
     #[test]
     fn what_a_process_holds_is_closed_once_when_dropped_or_when_it_ends() {
-        let process = |serial| Process::new(serial, 7, vec!["bmux".into()], "/bin/bmux".into());
+        let process = |serial| {
+            Process::new(
+                serial,
+                7,
+                vec!["bmux".into()],
+                "/bin/bmux".into(),
+                "/home/sim".into(),
+            )
+        };
         let (one, other) = (process(1), process(2));
         let closed = Arc::new(AtomicU32::new(0));
         let close = |value: u32| {
@@ -258,7 +280,15 @@ mod tests {
 
     #[test]
     fn processes_and_the_run_share_nothing() {
-        let process = |serial| Process::new(serial, 7, vec!["bmux".into()], "/bin/bmux".into());
+        let process = |serial| {
+            Process::new(
+                serial,
+                7,
+                vec!["bmux".into()],
+                "/bin/bmux".into(),
+                "/home/sim".into(),
+            )
+        };
         let (one, other) = (process(1), process(2));
         assert_eq!((one.enter(count), one.enter(count)), (1, 2));
         assert_eq!(other.enter(count), 1);

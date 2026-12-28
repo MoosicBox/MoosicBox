@@ -2510,7 +2510,13 @@ impl Process {
         };
         let executable = self.argv.first().cloned().unwrap_or_default().into();
         let args = self.argv.iter().map(OsString::from).collect();
-        let program = switchy_simulation::process::Process::new(serial, self.pid, args, executable);
+        let program = switchy_simulation::process::Process::new(
+            serial,
+            self.pid,
+            args,
+            executable,
+            self.cwd.clone(),
+        );
         let ended = Arc::new(Ended::default());
         let (kernel, result) = (Arc::clone(&self.kernel), Arc::clone(&ended));
         program

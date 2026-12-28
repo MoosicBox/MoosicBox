@@ -128,7 +128,7 @@ pub fn vars() -> BTreeMap<String, String> {
     PROVIDER.vars()
 }
 
-pub use std::env::{args_os, current_exe, temp_dir};
+pub use std::env::{args_os, current_dir, current_exe, temp_dir};
 
 /// Every environment variable, also those that are not Unicode (see [`std::env::vars_os`])
 #[must_use]

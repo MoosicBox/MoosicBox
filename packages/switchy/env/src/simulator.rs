@@ -305,6 +305,18 @@ pub fn current_exe() -> std::io::Result<std::path::PathBuf> {
     })
 }
 
+/// The working directory (see [`std::env::current_dir`]): that of the current simulated process,
+/// or of this one outside any.
+///
+/// # Errors
+///
+/// * As [`std::env::current_dir`], outside a simulated process
+pub fn current_dir() -> std::io::Result<std::path::PathBuf> {
+    switchy_simulation::process::current().map_or_else(std::env::current_dir, |process| {
+        Ok(process.current_dir().to_owned())
+    })
+}
+
 /// The directory for temporary files (see [`std::env::temp_dir`]): what `TMPDIR` names in the
 /// run's environment, or `/tmp`.
 #[must_use]
