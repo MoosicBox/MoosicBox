@@ -99,7 +99,8 @@ impl Runtime {
         self.shared.shutdown(Some(timeout));
     }
 
-    /// Shuts down without waiting for blocking threads.
+    /// Shuts down without waiting for blocking threads. A poll of a task that is in progress is
+    /// waited for.
     pub fn shutdown_background(self) {
         self.shared.shutdown(Some(Duration::ZERO));
     }
