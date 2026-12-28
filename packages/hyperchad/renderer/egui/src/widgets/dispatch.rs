@@ -126,6 +126,11 @@ impl<F: WidgetAdapter, R: WidgetAdapter, C: WidgetAdapter> FramePainter for Widg
             + self.canvas.pending_resources()
     }
 
+    #[cfg(feature = "feedback")]
+    fn canvas_revision(&self) -> u64 {
+        self.canvas.canvas_revision()
+    }
+
     fn prepare_layout(
         &mut self,
         document: &Document,

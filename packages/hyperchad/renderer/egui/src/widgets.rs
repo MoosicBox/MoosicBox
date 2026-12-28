@@ -118,6 +118,12 @@ pub trait WidgetAdapter {
         0
     }
 
+    /// How many times what the canvases show changed.
+    #[cfg(feature = "feedback")]
+    fn canvas_revision(&self) -> u64 {
+        0
+    }
+
     /// Prepare one node, visible or not, before painting; never paints.
     ///
     /// # Errors

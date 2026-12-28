@@ -320,6 +320,12 @@ pub trait FramePainter {
     ) -> Result<Option<NodeOutput>, String>;
     /// Current-generation resource jobs still outstanding.
     fn pending_resources(&self) -> usize;
+    /// How many times what the canvases show changed, which no document
+    /// revision tells.
+    #[cfg(feature = "feedback")]
+    fn canvas_revision(&self) -> u64 {
+        0
+    }
     /// Project retained widget state into fresh calculated roots before layout.
     /// # Errors
     /// * Returns invalid retained widget state errors.

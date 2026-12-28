@@ -43,6 +43,9 @@ const MAX_ACTIONS: usize = 1_000_000;
 #[derive(Default)]
 pub struct CanvasAdapter {
     states: BTreeMap<ElementKey, CanvasState>,
+    /// How many times the pixels of a painted canvas changed.
+    #[cfg(feature = "feedback")]
+    revision: u64,
 }
 
 struct CanvasState {
@@ -230,12 +233,18 @@ impl WidgetAdapter for CanvasAdapter {
             *state = CanvasState::new(stamp);
         }
         if state.dirty || state.raster_key != Some(raster_key) {
+            #[cfg(feature = "feedback")]
+            let before = state.raster.as_ref().map(|raster| raster.rgba.clone());
             if state.raster_key != Some(raster_key) {
                 state.raster = Some(Raster::render(size, logical, &state.actions));
             } else if let Some(raster) = &mut state.raster {
                 raster.apply(&state.actions[state.applied..]);
             }
             let raster = state.raster.as_ref().ok_or("canvas raster missing")?;
+            #[cfg(feature = "feedback")]
+            {
+                self.revision += u64::from(raster.differs_from(before.as_deref()));
+            }
             state.applied = state.actions.len();
             let image = egui::ColorImage::from_rgba_unmultiplied(size, &raster.rgba);
             if let Some(texture) = &mut state.texture {
@@ -266,6 +275,11 @@ impl WidgetAdapter for CanvasAdapter {
 
     fn pending_resources(&self) -> usize {
         0
+    }
+
+    #[cfg(feature = "feedback")]
+    fn canvas_revision(&self) -> u64 {
+        self.revision
     }
 }
 
@@ -357,6 +371,16 @@ impl Raster {
                 CanvasAction::Line(a, b) => self.line(a, b, self.width, self.color),
             }
         }
+    }
+
+    /// Whether this shows something else than the pixels `before`, or than an
+    /// empty canvas if there were none.
+    #[cfg(feature = "feedback")]
+    fn differs_from(&self, before: Option<&[u8]>) -> bool {
+        before.map_or_else(
+            || self.rgba.iter().any(|byte| *byte != 0),
+            |before| before != self.rgba,
+        )
     }
 
     fn rectangle(&mut self, a: Pos, b: Pos, color: Option<[u8; 4]>) {
@@ -879,23 +903,15 @@ mod tests {
         );
     }
 
-    #[test]
-    fn translated_zoomed_texture_fixture_preserves_clear_and_clip() {
+    /// Paints a canvas of 4 by 4 at twice its size, clipped to `clip`.
+    fn paint(
+        adapter: &mut CanvasAdapter,
+        document: &Document,
+        stamp: ElementStamp,
+        clip: Rect,
+    ) -> egui::FullOutput {
         use crate::geometry::GeometryTransform;
-        let document = canvas_document();
-        let mut adapter = CanvasAdapter::new();
-        let stamp = adapter
-            .apply_command(
-                &document,
-                CanvasCommand::Update(update(vec![
-                    color(255, 0, 0, None),
-                    CanvasAction::FillRect(Pos(0.0, 0.0), Pos(4.0, 4.0)),
-                    CanvasAction::ClearRect(Pos(1.0, 1.0), Pos(3.0, 3.0)),
-                ])),
-            )
-            .unwrap();
         let rect = Rect::from_min_size(egui::pos2(10.0, 12.0), egui::vec2(8.0, 8.0));
-        let clip = Rect::from_min_max(egui::pos2(12.0, 12.0), egui::pos2(18.0, 20.0));
         let geometry = NodeGeometry {
             key: stamp.key,
             container_id: 1,
@@ -923,7 +939,7 @@ mod tests {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(64.0, 64.0))),
             ..egui::RawInput::default()
         };
-        let mut output = ctx.run_pass(input, |ctx| {
+        ctx.run_pass(input, |ctx| {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(
                 &mut egui::Ui::new(
                     ctx.clone(),
@@ -938,7 +954,55 @@ mod tests {
                     assert_eq!(result.response.rect, clip);
                 },
             );
-        });
+        })
+    }
+
+    #[cfg(feature = "feedback")]
+    #[test]
+    fn revision_counts_changed_pixels_only() {
+        let document = canvas_document();
+        let mut adapter = CanvasAdapter::new();
+        let clip = Rect::from_min_size(egui::pos2(10.0, 12.0), egui::vec2(8.0, 8.0));
+        let bar = |width| {
+            vec![
+                CanvasAction::Clear,
+                color(255, 0, 0, None),
+                CanvasAction::FillRect(Pos(0.0, 0.0), Pos(width, 4.0)),
+            ]
+        };
+        for (actions, revision) in [
+            (vec![CanvasAction::Clear], 0),
+            (bar(1.0), 1),
+            (bar(1.0), 1),
+            (bar(2.0), 2),
+            (vec![CanvasAction::Clear], 3),
+        ] {
+            let stamp = adapter
+                .apply_command(&document, CanvasCommand::Update(update(actions)))
+                .unwrap();
+            paint(&mut adapter, &document, stamp, clip)
+                .textures_delta
+                .clear();
+            assert_eq!(adapter.canvas_revision(), revision);
+        }
+    }
+
+    #[test]
+    fn translated_zoomed_texture_fixture_preserves_clear_and_clip() {
+        let document = canvas_document();
+        let mut adapter = CanvasAdapter::new();
+        let stamp = adapter
+            .apply_command(
+                &document,
+                CanvasCommand::Update(update(vec![
+                    color(255, 0, 0, None),
+                    CanvasAction::FillRect(Pos(0.0, 0.0), Pos(4.0, 4.0)),
+                    CanvasAction::ClearRect(Pos(1.0, 1.0), Pos(3.0, 3.0)),
+                ])),
+            )
+            .unwrap();
+        let clip = Rect::from_min_max(egui::pos2(12.0, 12.0), egui::pos2(18.0, 20.0));
+        let mut output = paint(&mut adapter, &document, stamp, clip);
 
         let state = &adapter.states[&stamp.key];
         let raster = state.raster.as_ref().unwrap();

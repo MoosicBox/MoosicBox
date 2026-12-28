@@ -137,7 +137,8 @@ class Tolerance(unittest.TestCase):
 
     def state(self, tolerated):
         return dict(
-            version=1, nonce="n", pid=1, window_id=2, revision=0, frame=0, route="/",
+            version=1, nonce="n", pid=1, window_id=2, revision=0, canvas_revision=0,
+            frame=0, route="/",
             ready=True, diagnostics=[], tolerated_diagnostics=tolerated,
             pending=dict(routes=0, resources=0), client_pixels=[10, 10],
             focused_key=None, nodes={},

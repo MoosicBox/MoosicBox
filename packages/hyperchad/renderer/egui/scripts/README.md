@@ -471,8 +471,8 @@ scenarios need explicit assertions and screenshots, not implicit success.
 Wire protocol: env `HYPERCHAD_EGUI_INTERACTION_DIR` and
 `HYPERCHAD_EGUI_INTERACTION_NONCE` select fresh `interaction/` under artifacts.
 Host atomically publishes `state.json` containing version=1, nonce, pid, window_id,
-revision, frame, route, ready, diagnostics, tolerated_diagnostics, pending
-routes/resources, client_pixels,
+revision, canvas_revision, frame, route, ready, diagnostics,
+tolerated_diagnostics, pending routes/resources, client_pixels,
 focused_key and nodes. Each node has parent, id/tag/name/href/src/text, visible/enabled,
 rect_pixels, value, scroll_pixels and scroll_max_pixels. Secret/password/file values
 must be null/redacted at the producer; consumer never requires those values.
@@ -484,8 +484,11 @@ strictly increases. `capture` requires a later settled frame in the same revisio
 producer publishes `capture-0001.png` **before** `reply-0001.json` containing
 `{version,nonce,seq,status,error,state}`. State is from the exact captured frame.
 Errors/stale revisions are explicit; no silent rebase or arbitrary output path.
+`canvas_revision` counts how often the pixels of a shown canvas changed, which
+`revision` leaves out (drawing the same again is no change).
 Before requesting a capture the consumer waits until the revision has held for
-0.3 s, so an app that pushes updates is captured at rest. When the app still changes before the host
+0.3 s, and the canvases, once anything is drawn on one, for 1 s, so an app that
+pushes updates is captured at rest. When the app still changes before the host
 gets to a `capture` or `finish`, the host refuses it as stale and the consumer
 asks again for the new state, for up to ten seconds. The files of a capture are
 then renamed to its number in the plan.

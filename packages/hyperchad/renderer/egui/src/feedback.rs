@@ -401,6 +401,7 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
             pid: std::process::id(),
             window_id,
             revision: self.app.observation_revision(),
+            canvas_revision: crate::backend::FramePainter::canvas_revision(&self.painter),
             frame: self.interaction_frame,
             route: self.current_url.clone(),
             ready: self.stable

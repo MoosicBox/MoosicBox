@@ -423,6 +423,7 @@ class InteractionContracts(unittest.TestCase):
             pid=123,
             window_id=456,
             revision=7,
+            canvas_revision=0,
             frame=42,
             route="/settings",
             ready=True,
@@ -596,13 +597,21 @@ class InteractionContracts(unittest.TestCase):
                 directory, "nonce", app, time.monotonic() + 5, None
             )
             states = []
-            for frame, revision in [(1, 1), (2, 2), (3, 3), (4, 3), (5, 3), (6, 3)]:
+            # A canvas still being drawn changes only its own counter
+            for frame, revision, canvas in [
+                (1, 1, 0),
+                (2, 2, 0),
+                (3, 3, 0),
+                (4, 3, 1),
+                (5, 3, 2),
+                (6, 3, 2),
+            ]:
                 state = self.state()
-                state["frame"], state["revision"] = frame, revision
+                state.update(frame=frame, revision=revision, canvas_revision=canvas)
                 states.append(state)
             consumer.state = lambda: states.pop(0) if len(states) > 1 else states[0]
-            quiet = consumer.wait_quiet(quiet=0.05)
-            self.assertEqual(quiet["revision"], 3)
+            quiet = consumer.wait_quiet(quiet=0.05, canvas=0.1)
+            self.assertEqual((quiet["revision"], quiet["canvas_revision"]), (3, 2))
 
     def consumer_of(self, directory, states, seconds=5):
         """A consumer that reads `states` one by one, then the last again."""

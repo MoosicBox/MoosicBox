@@ -74,6 +74,10 @@ pub struct State {
     pub pid: u32,
     pub window_id: u64,
     pub revision: u64,
+    /// How many times the pixels of a shown canvas changed, which changes
+    /// neither `revision` nor `nodes`: a consumer that wants a drawing to be
+    /// finished waits until this holds too. Drawing the same again is no change.
+    pub canvas_revision: u64,
     pub frame: u64,
     pub route: String,
     pub ready: bool,
@@ -957,6 +961,7 @@ mod tests {
             pid: 1,
             window_id: 42,
             revision: 7,
+            canvas_revision: 0,
             frame,
             route: "/test".into(),
             ready: true,

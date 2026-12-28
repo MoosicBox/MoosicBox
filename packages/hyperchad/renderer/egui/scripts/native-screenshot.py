@@ -297,7 +297,9 @@ def validate_state(state, nonce, pid):
         raise ValueError("interaction version/nonce mismatch")
     if state.get("pid") != pid or not integer(state.get("window_id"), 1):
         raise ValueError("interaction PID/window provenance mismatch")
-    if not integer(state.get("revision")) or not integer(state.get("frame")):
+    if not all(
+        integer(state.get(k)) for k in ("revision", "canvas_revision", "frame")
+    ):
         raise ValueError("invalid frame/revision")
     if type(state.get("ready")) is not bool or not isinstance(state.get("route"), str):
         raise ValueError("missing readiness/route")
@@ -1157,6 +1159,8 @@ SEEDED_KEYS = SAFE_KEYS + ("Return", "Space", "Slash", "Up", "Down")
 CAPTURE_NAME = __import__("re").compile(r"[a-z0-9][a-z0-9-]{0,63}")
 # How long the UI must stay unchanged (same revision) before a capture.
 CAPTURE_QUIET_SECONDS = 0.3
+# The same for what is drawn on canvases: a waveform's data takes longer to come.
+CANVAS_QUIET_SECONDS = 1.0
 # How long an app that paints nothing more has nothing left to do for a drag.
 DRAG_REST_SECONDS = 0.5
 # How long a phase waits for the app without it making any progress.
@@ -1418,20 +1422,27 @@ class InteractionConsumer:
             time.sleep(0.02)
         raise TimeoutError("interaction phase deadline exceeded")
 
-    def wait_quiet(self, quiet=CAPTURE_QUIET_SECONDS):
-        """A settled state whose revision held for `quiet` seconds, so a
-        capture shows the UI at rest. An app that pushes updates (playback
-        progress) can otherwise change the revision between reading the state
-        and the host taking the capture. (An idle app paints no new frames.)"""
-        since = None
+    def wait_quiet(self, quiet=CAPTURE_QUIET_SECONDS, canvas=CANVAS_QUIET_SECONDS):
+        """A settled state whose revision held for `quiet` seconds, and what
+        its canvases show, if anything, for `canvas` seconds, so a capture shows
+        the UI at rest and a canvas drawn as its data streams in (a waveform)
+        finished. An app that pushes updates (playback progress) can otherwise
+        change the revision between reading the state and the host taking the
+        capture. (An idle app paints no new frames.)"""
+        since = {}
+
+        def held(name, value):
+            now = time.monotonic()
+            if name not in since or since[name][0] != value[name]:
+                since[name] = (value[name], now)
+            return now - since[name][1]
 
         def quiet_enough(value):
-            nonlocal since
-            now = time.monotonic()
-            if since is None or since[0] != value["revision"]:
-                since = (value["revision"], now)
-                return False
-            return now - since[1] >= quiet
+            revision = held("revision", value)
+            drawing = held("canvas_revision", value)
+            return revision >= quiet and (
+                value["canvas_revision"] == 0 or drawing >= canvas
+            )
 
         return self.wait(quiet_enough)
 
