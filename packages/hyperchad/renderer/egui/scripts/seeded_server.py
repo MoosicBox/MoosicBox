@@ -4,8 +4,13 @@
 The library is generated deterministically at run time: FLAC sine tones with
 Vorbis comments (artist, album, title, track number, date) and a PNG cover per
 album. The server runs with a fresh HOME, so its config and library SQLite
-databases are temporary. It is seeded through the server's own HTTP API: create
-the `master` profile, then scan the fixture directory with `/scan/run-scan-path`.
+databases are temporary. It is seeded through the server's own HTTP API: turn off
+"Require sign-in", create the `master` profile, then scan the fixture directory
+with `/scan/run-scan-path`.
+
+A new server only answers signed-in devices. The scenarios are about what the app
+shows once it's in, so the seeding signs in with the link that the server's
+`sign-in-link` command prints, turns the setting off, and signs out again.
 
 Its YouTube provider asks a stand-in YouTube (`fake_youtube.py`) serving the
 captured InnerTube fixtures (and the phone sign-in's OAuth endpoints), and
@@ -261,12 +266,20 @@ class SeededServer:
         (self.root / "logs").mkdir(parents=True, exist_ok=True)
         return env
 
-    def request(self, method, path, query=None, timeout=10, body=None):
+    def request(
+        self, method, path, query=None, timeout=10, body=None, token=None, json_body=None
+    ):
         url = self.url + path
         if query:
             url += "?" + urllib.parse.urlencode(query)
+        headers = {"moosicbox-profile": PROFILE}
+        if token is not None:
+            headers["Authorization"] = f"Bearer {token}"
+        if json_body is not None:
+            headers["Content-Type"] = "application/json"
+            body = json.dumps(json_body).encode()
         request = urllib.request.Request(
-            url, method=method, headers={"moosicbox-profile": PROFILE}, data=body
+            url, method=method, headers=headers, data=body
         )
         with urllib.request.urlopen(request, timeout=timeout) as response:
             body = response.read()
@@ -288,6 +301,7 @@ class SeededServer:
         )
         log.close()
         deadline = time.monotonic() + self.timeout
+        last = None
         while time.monotonic() < deadline:
             if self.process.poll() is not None:
                 raise RuntimeError(
@@ -296,13 +310,49 @@ class SeededServer:
             try:
                 self.request("GET", "/config/profiles", timeout=2)
                 break
-            except (urllib.error.URLError, ConnectionError, TimeoutError, OSError):
+            except OSError as error:  # URLError, HTTPError and timeouts too
+                # A new server is up, but only lets signed-in devices in
+                if isinstance(error, urllib.error.HTTPError) and error.code == 401:
+                    if (self.root / "library.json").is_file():
+                        raise RuntimeError("the seeded server requires sign-in")
+                    break
+                last = error
                 time.sleep(0.2)
         else:
-            raise TimeoutError("moosicbox-server did not become ready")
+            raise TimeoutError(
+                f"moosicbox-server did not become ready (last: {last}); "
+                f"see {self.root / 'server.log'}"
+            )
         if self.youtube_sign_in is not None:
             self.sign_in_to_youtube(self.youtube_sign_in)
         return self
+
+    def let_everyone_in(self):
+        """Turns off "Require sign-in", as the server's owner would: signed in
+        with a link from the server's own command, and signed out afterwards."""
+        link = subprocess.run(
+            [str(self.executable), "sign-in-link", str(self.port)],
+            cwd=self.root,
+            env=self.environment(),
+            capture_output=True,
+            text=True,
+            timeout=self.timeout,
+        )
+        if link.returncode:
+            raise RuntimeError(f"sign-in-link failed: {link.stderr.strip()}")
+        token = urllib.parse.parse_qs(
+            urllib.parse.urlsplit(link.stdout.split()[-1]).query
+        )["magicToken"][0]
+        device = self.request(
+            "GET", "/auth/magic-token", {"magicToken": token, "name": "Seeding"}
+        )
+        token = device["access_token"]
+        settings = self.request(
+            "POST", "/auth/settings", token=token, json_body={"requireSignIn": False}
+        )
+        if settings["requireSignIn"]:
+            raise RuntimeError("the server still requires sign-in")
+        self.request("DELETE", f"/auth/devices/{device['device_id']}", token=token)
 
     def sign_in_to_youtube(self, sign_in):
         """Signs the seeded profile in to YouTube as `sign_in` says:
@@ -339,6 +389,7 @@ class SeededServer:
         """
         library_root = Path(library_root or self.root / "library").resolve()
         expected = generate_library(library_root)
+        self.let_everyone_in()
         # Creating a profile migrates its databases, which can take a while
         self.request(
             "POST", "/config/profiles", {"name": PROFILE}, timeout=self.timeout
