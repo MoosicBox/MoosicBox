@@ -608,6 +608,16 @@ impl Terminal {
         self.with(|terminal| terminal.set_raw(raw))
     }
 
+    /// Whether what is typed shows, as `ECHO` says, from now on. Everything else about the terminal
+    /// stays as it is. Returns whether it did before.
+    ///
+    /// # Errors
+    ///
+    /// * If the terminal is gone
+    pub fn set_echo(&self, echo: bool) -> io::Result<bool> {
+        self.with(|terminal| std::mem::replace(&mut terminal.echo, echo))
+    }
+
     /// Drop what was typed and not read yet, as `tcflush` does.
     ///
     /// # Errors

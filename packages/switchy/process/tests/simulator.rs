@@ -450,3 +450,55 @@ fn a_whole_program_takes_over_its_terminal() {
         }
     }
 }
+
+/// A program that asks for a secret has the terminal not show it, and nothing else change: the
+/// line is still edited, and read once it is whole.
+#[test]
+fn a_whole_program_hides_what_is_typed() {
+    use std::io::{BufRead as _, Read as _, Write as _};
+    use switchy_pty::simulator::host::Terminal;
+    use switchy_pty::{PtyPair, PtySize, SpawnCommand};
+
+    fn main_of_a_program() -> i32 {
+        let terminal = Terminal::open().unwrap();
+        let ask = |label: &[u8]| {
+            terminal.write(label).unwrap();
+            let mut line = String::new();
+            switchy_process::stdin()
+                .lock()
+                .read_line(&mut line)
+                .unwrap();
+            line
+        };
+        assert!(terminal.set_echo(false).unwrap());
+        assert_eq!(ask(b"secret:"), "ac\n");
+        assert!(!terminal.set_echo(true).unwrap());
+        assert_eq!(ask(b"name:"), "d\n");
+        0
+    }
+
+    for seed in 0..5 {
+        run(seed, config(Personality::Linux, quiet()), || {
+            register_program("asks", |process| {
+                switchy_process::simulator::run_program(process, main_of_a_program)
+            });
+            let PtyPair { master, slave } = PtyPair::open(PtySize::new(80, 24)).unwrap();
+            let mut child = slave.spawn(&SpawnCommand::new("asks")).unwrap();
+            drop(slave);
+            let mut reader = master.try_clone_reader().unwrap();
+            let mut writer = master.take_writer().unwrap();
+            let mut expect = |expected: &str| {
+                let mut read = vec![0; expected.len()];
+                reader.read_exact(&mut read).unwrap();
+                assert_eq!(String::from_utf8(read).unwrap(), expected);
+            };
+            expect("secret:");
+            writer.write_all(b"ab\x7fc\r").unwrap();
+            // Nothing of it shows in between.
+            expect("name:");
+            writer.write_all(b"d\r").unwrap();
+            expect("d\r\n");
+            assert!(child.wait().unwrap().success());
+        });
+    }
+}
