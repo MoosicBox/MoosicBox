@@ -621,6 +621,34 @@ pub fn is_absolute<P: AsRef<std::path::Path>>(path: P) -> bool {
     path.as_ref().has_root()
 }
 
+/// `path` below `base`, or `path` itself if it is absolute (see [`is_absolute`]).
+///
+/// They are joined by `/` on every host, as all simulated paths are. So a path that a simulated
+/// program sends or stores is the same text everywhere, which that of [`std::path::Path::join`]
+/// is not: on Windows it has a `\\`.
+///
+/// In explicit real-filesystem mode this joins as the host does.
+#[must_use]
+pub fn join<B: AsRef<std::path::Path>, P: AsRef<std::path::Path>>(
+    base: B,
+    path: P,
+) -> std::path::PathBuf {
+    let (base, path) = (base.as_ref(), path.as_ref());
+    #[cfg(all(feature = "simulator-real-fs", feature = "std"))]
+    if real_fs_support::is_real_fs() {
+        return base.join(path);
+    }
+    if is_absolute(path) || base.as_os_str().is_empty() {
+        return path.to_path_buf();
+    }
+    let mut joined = base.as_os_str().to_os_string();
+    if !joined.as_encoded_bytes().ends_with(b"/") {
+        joined.push("/");
+    }
+    joined.push(path);
+    joined.into()
+}
+
 /// Check if a path exists (following symbolic links).
 ///
 /// In explicit real-filesystem mode this checks the native filesystem.
@@ -3389,6 +3417,18 @@ mod exists_tests {
         assert!(!super::is_absolute("state/plugins"));
         assert!(!super::is_absolute("./state"));
         assert!(!super::is_absolute(""));
+    }
+
+    #[test_log::test]
+    fn paths_are_joined_with_a_slash_on_every_host() {
+        let join = |base: &str, path: &str| super::join(base, path).into_os_string();
+        assert_eq!(join("/state", "plugins"), "/state/plugins");
+        assert_eq!(join("/state/", "plugins/a"), "/state/plugins/a");
+        assert_eq!(join("/", "state"), "/state");
+        assert_eq!(join("state", "plugins"), "state/plugins");
+        assert_eq!(join("", "state"), "state");
+        assert_eq!(join("/state", ""), "/state/");
+        assert_eq!(join("/state", "/etc"), "/etc");
     }
 
     #[test_log::test]

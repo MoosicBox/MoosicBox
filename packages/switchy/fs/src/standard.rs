@@ -1205,6 +1205,15 @@ pub fn is_absolute<P: AsRef<std::path::Path>>(path: P) -> bool {
     path.as_ref().is_absolute()
 }
 
+/// `path` below `base`, or `path` itself if it is absolute, as [`std::path::Path::join`] says.
+#[must_use]
+pub fn join<B: AsRef<std::path::Path>, P: AsRef<std::path::Path>>(
+    base: B,
+    path: P,
+) -> std::path::PathBuf {
+    base.as_ref().join(path)
+}
+
 /// Checks if a path exists on the filesystem
 ///
 /// Returns `true` if the path exists, `false` otherwise.
