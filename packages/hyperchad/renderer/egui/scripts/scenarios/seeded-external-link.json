@@ -2,6 +2,9 @@
   "description": "Seeded server: an external link on Settings opens in the browser (a stub records it)",
   "target": "app",
   "server": "seeded",
+  "ignore": [
+    {"id": "app-version", "reason": "the app's version, which changes with every release"}
+  ],
   "plan": {
     "version": 1,
     "phases": [

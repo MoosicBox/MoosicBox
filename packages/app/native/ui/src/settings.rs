@@ -363,7 +363,7 @@ fn about(version: &str) -> Containers {
     container! {
         section #settings-about gap=10 {
             h2 { "About" }
-            div { "Version " (version) }
+            div #app-version { "Version " (version) }
             div direction=row gap=5 {
                 "Website:"
                 anchor href=(WEBSITE_URL) target="_blank" color=#8af { (WEBSITE_URL) }
