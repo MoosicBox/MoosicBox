@@ -28,6 +28,16 @@ use std::collections::BTreeMap;
 
 type LocalFutureMap = RefCell<BTreeMap<u64, Pin<Box<dyn Future<Output = ()> + 'static>>>>;
 
+/// Polls in a row that only yield before one sleeps (see [`Runtime::give_way`]).
+#[cfg_attr(not(feature = "thread-simulator"), allow(dead_code))]
+const SPINS_BEFORE_SLEEP: u32 = 64;
+
+/// The turn after `spins` in a run of polls that found more to do, which may be longer than
+/// this counts.
+const fn next_spin(spins: u32) -> u32 {
+    spins.wrapping_add(1)
+}
+
 thread_local! {
     static LOCAL_FUTURES: LocalFutureMap = RefCell::new(BTreeMap::new());
 }
@@ -418,8 +428,7 @@ impl GenericRuntime for Runtime {
                     // But let the run's other threads go on first, as a system's scheduler
                     // would: a future or task woken again and again (polling for what another
                     // thread does, or for the clock) must not keep this thread running for good.
-                    // A run may be longer than it counts.
-                    spins = spins.wrapping_add(1);
+                    spins = next_spin(spins);
                     Self::give_way(spins);
                 } else {
                     spins = 0;
@@ -671,8 +680,6 @@ impl Runtime {
     fn give_way(spins: u32) {
         #[cfg(feature = "thread-simulator")]
         if switchy_thread::simulator::try_scheduler().is_some() {
-            /// Polls in a row that only yield before one sleeps.
-            const SPINS_BEFORE_SLEEP: u32 = 64;
             if spins.is_multiple_of(SPINS_BEFORE_SLEEP) {
                 switchy_thread::thread::sleep(std::time::Duration::from_millis(1));
             } else {
@@ -1766,7 +1773,7 @@ mod test {
 
     use crate::{
         runtime::Builder,
-        simulator::runtime::{Handle, Runtime, build_runtime},
+        simulator::runtime::{Handle, Runtime, SPINS_BEFORE_SLEEP, build_runtime, next_spin},
         task,
     };
 
@@ -2666,5 +2673,25 @@ mod test {
         let err1 = task::JoinError::new();
         let err2 = err1.clone();
         assert_eq!(err1.to_string(), err2.to_string());
+    }
+
+    #[test_log::test]
+    fn a_run_of_polls_longer_than_the_count_goes_on_sleeping_as_often() {
+        let mut spins = u32::MAX - 100;
+        let mut yields = 0;
+        let mut between = Vec::new();
+        for _ in 0..300 {
+            spins = next_spin(spins);
+            if spins.is_multiple_of(SPINS_BEFORE_SLEEP) {
+                between.push(std::mem::take(&mut yields));
+            } else {
+                yields += 1;
+            }
+        }
+        assert!(between.len() >= 4);
+        assert!(
+            between[1..].iter().all(|yields| *yields == 63),
+            "{between:?}"
+        );
     }
 }
