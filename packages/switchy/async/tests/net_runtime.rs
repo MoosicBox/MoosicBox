@@ -78,6 +78,62 @@ fn a_dropped_listener_frees_its_port() {
     GenericRuntime::block_on(&runtime, task).unwrap();
 }
 
+/// A port of this machine that nobody listens on refuses at once, on Windows too.
+#[test]
+fn a_refused_connection_is_known_soon() {
+    use switchy_async::net::{TcpListener, TcpStream};
+
+    let runtime = runtime();
+    let task = runtime.spawn(async {
+        for address in ["127.0.0.1:0", "[::1]:0"] {
+            // (Not every machine has IPv6.)
+            let Ok(listener) = TcpListener::bind(address).await else {
+                continue;
+            };
+            let address = listener.local_addr().unwrap();
+            drop(listener);
+            let start = std::time::Instant::now();
+            let error = TcpStream::connect(address).await.unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::ConnectionRefused);
+            assert!(start.elapsed() < Duration::from_millis(1500));
+        }
+    });
+    GenericRuntime::block_on(&runtime, task).unwrap();
+}
+
+/// What the other side does not read does not count as written, however much is offered at once.
+#[test]
+fn a_large_write_waits_for_its_reader() {
+    use switchy_async::net::{TcpListener, TcpStream};
+
+    const SIZE: usize = 64 * 1024 * 1024;
+    let runtime = runtime();
+    let task = runtime.spawn(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut writer = TcpStream::connect(address).await.unwrap();
+        let (mut reader, _) = listener.accept().await.unwrap();
+        let data: Vec<u8> = (0..251).cycle().take(SIZE).collect();
+        let mut written = 0;
+        while let Ok(count) =
+            time::timeout(Duration::from_millis(300), writer.write(&data[written..])).await
+        {
+            written += count.unwrap();
+        }
+        assert!(written < SIZE);
+        let rest = net_runtime::task::spawn(async move {
+            writer.write_all(&data[written..]).await.unwrap();
+            writer.shutdown().await.unwrap();
+        });
+        let mut read = Vec::new();
+        reader.read_to_end(&mut read).await.unwrap();
+        rest.await.unwrap();
+        assert_eq!(read.len(), SIZE);
+        assert!(read.iter().copied().eq((0..251).cycle().take(SIZE)));
+    });
+    GenericRuntime::block_on(&runtime, task).unwrap();
+}
+
 /// Runs `test`, which must end.
 fn in_time(test: impl FnOnce() + Send + 'static) {
     let (done, is_done) = std::sync::mpsc::channel();

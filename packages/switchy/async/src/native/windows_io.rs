@@ -37,6 +37,11 @@ use crate::shared::io::ReadBuf;
 
 const READ_SIZE: usize = 64 * 1024;
 
+/// The most of a write that a socket takes at once. The system takes any number of bytes while it
+/// holds few, however slowly the other side reads: without a limit all of them would count as
+/// written at once, and be copied.
+const SOCKET_WRITE_SIZE: usize = 64 * 1024;
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -428,6 +433,12 @@ impl OverlappedIo {
                 if data.is_empty() {
                     return Poll::Ready(Ok(0));
                 }
+                // (Not of a pipe, where a write may be a message.)
+                let data = if self.shared.is_socket() {
+                    &data[..data.len().min(SOCKET_WRITE_SIZE)]
+                } else {
+                    data
+                };
                 *side = WriteSide::Pending(None);
                 match start_write(&self.shared, data.to_vec()) {
                     Ok(()) => Poll::Ready(Ok(data.len())),

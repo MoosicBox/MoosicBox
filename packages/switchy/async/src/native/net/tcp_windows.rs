@@ -1,7 +1,7 @@
 //! TCP sockets on Windows.
 //!
-//! Reads and writes are overlapped operations on the runtime's completion port. Connecting runs the
-//! `std` call on the blocking pool (one thread per connect in flight). A listener does not block:
+//! Reads and writes are overlapped operations on the runtime's completion port. Connecting runs a
+//! blocking call on the blocking pool (one thread per connect in flight). A listener does not block:
 //! the system signals an event when a connection comes, and a wait of the thread pool on that event
 //! wakes who accepts. It holds no thread, and dropping it frees its port at once.
 
@@ -20,9 +20,13 @@ use std::{
     task::{Context, Poll, Waker, ready},
 };
 
+use socket2::{Domain, Protocol, Socket, Type};
 use windows_sys::Win32::{
     Foundation::HANDLE,
-    Networking::WinSock::{FD_ACCEPT, SOCKET, WSAEVENT, WSAEventSelect, WSAGetLastError},
+    Networking::WinSock::{
+        FD_ACCEPT, SIO_TCP_INITIAL_RTO, SOCKET, TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS,
+        TCP_INITIAL_RTO_PARAMETERS, WSAEVENT, WSAEventSelect, WSAGetLastError, WSAIoctl,
+    },
     System::Threading::{
         CloseThreadpoolWait, CreateEventW, CreateThreadpoolWait,
         DisassociateCurrentThreadFromCallback, PTP_CALLBACK_INSTANCE, PTP_WAIT, SetThreadpoolWait,
@@ -58,7 +62,7 @@ impl TcpStream {
     /// * The last connection error, or a resolution error
     pub async fn connect<A: ToSocketAddrs>(addr: A) -> io::Result<Self> {
         let addrs = resolve(addr).await?;
-        let stream = spawn_blocking(move || net::TcpStream::connect(&addrs[..]))
+        let stream = spawn_blocking(move || connect_first(&addrs))
             .await
             .map_err(io::Error::from)??;
         Self::from_std(stream)
@@ -270,6 +274,67 @@ impl AsyncWrite for OwnedWriteHalf {
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         self.inner.poll_shutdown_write(cx)
     }
+}
+
+/// Connects to the first of `addrs` that accepts.
+fn connect_first(addrs: &[SocketAddr]) -> io::Result<net::TcpStream> {
+    let mut error = None;
+    for addr in addrs {
+        let connected = if addr.ip().is_loopback() {
+            connect_loopback(*addr)
+        } else {
+            net::TcpStream::connect(addr)
+        };
+        match connected {
+            Ok(stream) => return Ok(stream),
+            Err(e) => error = Some(e),
+        }
+    }
+    Err(error.unwrap_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "could not resolve to any address",
+        )
+    }))
+}
+
+/// Connects to a port of this machine. That nobody listens there is known after the first attempt;
+/// by default the system tries again for two seconds.
+fn connect_loopback(addr: SocketAddr) -> io::Result<net::TcpStream> {
+    let socket = Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
+    connect_in_one_attempt(&socket)?;
+    socket.connect(&addr.into())?;
+    Ok(socket.into())
+}
+
+/// Has `socket` send its first packet only once. (Windows 10 has this since version 1709; older
+/// ones go on trying as usual.)
+fn connect_in_one_attempt(socket: &Socket) -> io::Result<()> {
+    let wanted = TCP_INITIAL_RTO_PARAMETERS {
+        // (The time to wait stays that of the system.)
+        Rtt: 0,
+        #[allow(clippy::cast_possible_truncation)] // The field is a byte, as in C.
+        MaxSynRetransmissions: TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS as u8,
+    };
+    let size = u32::try_from(size_of::<TCP_INITIAL_RTO_PARAMETERS>()).map_err(io::Error::other)?;
+    let socket = SOCKET::try_from(socket.as_raw_socket()).map_err(io::Error::other)?;
+    let mut written = 0;
+    // SAFETY: `socket` is live, `wanted` is as long as told, nothing but the number is written, and
+    // nothing goes on after the call.
+    unsafe {
+        WSAIoctl(
+            socket,
+            SIO_TCP_INITIAL_RTO,
+            (&raw const wanted).cast(),
+            size,
+            ptr::null_mut(),
+            0,
+            &raw mut written,
+            ptr::null_mut(),
+            None,
+        );
+    }
+    Ok(())
 }
 
 /// Has the system signal `event` for `events` of `socket`; none for no events.
