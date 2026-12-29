@@ -1643,7 +1643,8 @@ fn divergence(first: &RunOutcome, replayed: &Replayed) -> Option<String> {
 }
 
 /// Replay the successful run `first` alone in a fresh process of this program, started with
-/// the run's replay variables and `SIMULATOR_PERTURB`, and read back what it observed.
+/// this one's arguments (which may change what a run is), the run's replay variables and
+/// `SIMULATOR_PERTURB`, and read back what it observed.
 fn replay_in_fresh_process(first: &RunOutcome) -> Result<Replayed, String> {
     use std::sync::atomic::AtomicU64;
 
@@ -1661,6 +1662,7 @@ fn replay_in_fresh_process(first: &RunOutcome) -> Result<Replayed, String> {
     ));
     let mut command = std::process::Command::new(&program);
     command
+        .args(std::env::args_os().skip(1))
         .env("SIMULATOR_SEED", first.seed.to_string())
         .env("SIMULATOR_RUNS", "1")
         .env("SIMULATOR_MAX_PARALLEL", "1")

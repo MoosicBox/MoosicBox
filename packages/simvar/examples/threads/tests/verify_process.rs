@@ -3,7 +3,8 @@
 //!
 //! The replay runs this program again, as it would a simulation's own binary, so this test has
 //! its own `main` (`harness = false`): started by the job (`SIMULATOR_DIGEST_OUT` set), it runs
-//! the one run asked for and reports what it observed.
+//! the one run asked for and reports what it observed. Both have the same arguments, which may
+//! change what a simulation's run is; this test gives itself one.
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
@@ -13,10 +14,25 @@ mod common;
 use common::{Recorder, TracedBank, finished_runs, set_env};
 use simvar::observer::{SimEvent, Verification};
 
+const ARGUMENT: &str = "--an-argument-of-the-simulation";
+
 fn main() {
+    let given = std::env::args().any(|argument| argument == ARGUMENT);
     if std::env::var_os("SIMULATOR_DIGEST_OUT").is_some() {
         // The replay: the job set this run's seed and epoch offset.
+        assert!(
+            given,
+            "a replay has the arguments of the program it replays"
+        );
         simvar::run_simulation(TracedBank { racy: false }).unwrap();
+        return;
+    }
+    if !given {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg(ARGUMENT)
+            .status()
+            .unwrap();
+        assert!(status.success());
         return;
     }
     set_env(&[
