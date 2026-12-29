@@ -9,18 +9,46 @@ use std::fmt;
 
 pub use std::sync::atomic::{Ordering, compiler_fence};
 
-use super::super::{Object, Op, Scheduler, coverage, new_key, scheduler, touch};
+use super::super::{Object, Op, Scheduler, coverage, forget_atomic, new_key, scheduler, touch};
 
-/// A location id for the weak memory model, assigned on first weak access so that moving an
-/// atomic keeps its history and a freed atomic's memory never aliases a new one.
-fn location(id: &std::sync::atomic::AtomicU64) -> u64 {
-    match id.load(Ordering::Relaxed) {
-        0 => {
-            let fresh = new_key();
-            id.store(fresh, Ordering::Relaxed);
-            fresh
+/// An atomic's identity for the weak memory model, assigned on first use so that moving the
+/// atomic keeps its history and a freed atomic's memory never aliases a new one. Its history
+/// goes with it.
+#[derive(Default)]
+struct Location {
+    id: std::sync::atomic::AtomicU64,
+    /// The run it was assigned in: ids start over in each.
+    run: std::sync::atomic::AtomicU64,
+}
+
+impl Location {
+    const fn new() -> Self {
+        Self {
+            id: std::sync::atomic::AtomicU64::new(0),
+            run: std::sync::atomic::AtomicU64::new(0),
         }
-        existing => existing,
+    }
+
+    fn id(&self) -> u64 {
+        match self.id.load(Ordering::Relaxed) {
+            0 => {
+                let fresh = new_key();
+                self.run
+                    .store(switchy_simulation::current().id(), Ordering::Relaxed);
+                self.id.store(fresh, Ordering::Relaxed);
+                fresh
+            }
+            existing => existing,
+        }
+    }
+}
+
+impl Drop for Location {
+    fn drop(&mut self) {
+        let id = *self.id.get_mut();
+        if id != 0 {
+            forget_atomic(id, *self.run.get_mut());
+        }
     }
 }
 
@@ -40,12 +68,12 @@ fn switch(op: Op) {
     scheduler().switch_point(op);
 }
 
-/// Record, when tracing, that the calling thread read (or wrote) the atomic with `id`.
-fn touch_atomic(id: &std::sync::atomic::AtomicU64, write: bool) {
+/// Record, when tracing, that the calling thread read (or wrote) the atomic at `location`.
+fn touch_atomic(location: &Location, write: bool) {
     if std::thread::panicking() {
         return;
     }
-    touch(Object::Atomic(location(id)), write);
+    touch(Object::Atomic(location.id()), write);
 }
 
 /// A memory fence; a switch point. With weak memory, a full fence whatever `order` says
@@ -63,7 +91,7 @@ macro_rules! atomic_common {
         #[derive(Default)]
         pub struct $name {
             inner: $std,
-            id: std::sync::atomic::AtomicU64,
+            location: Location,
         }
 
         impl fmt::Debug for $name {
@@ -89,7 +117,7 @@ macro_rules! atomic_common {
             pub const fn new(value: $value) -> Self {
                 Self {
                     inner: <$std>::new(value),
-                    id: std::sync::atomic::AtomicU64::new(0),
+                    location: Location::new(),
                 }
             }
 
@@ -110,11 +138,11 @@ macro_rules! atomic_common {
             ) -> Result<$value, $value> {
                 let _site = coverage::enter();
                 switch(Op::AtomicUpdate);
-                touch_atomic(&self.id, true);
+                touch_atomic(&self.location, true);
                 if let Some(scheduler) = weak() {
                     let current = Self::bits(self.inner.load(Ordering::SeqCst));
                     let mut stored = None;
-                    let old = scheduler.atomic_update(location(&self.id), current, order, |old| {
+                    let old = scheduler.atomic_update(self.location.id(), current, order, |old| {
                         let new = update(Self::value(old))?;
                         stored = Some(new);
                         Some(Self::bits(new))
@@ -138,10 +166,10 @@ macro_rules! atomic_common {
             pub fn load(&self, order: Ordering) -> $value {
                 let _site = coverage::enter();
                 switch(Op::AtomicLoad);
-                touch_atomic(&self.id, false);
+                touch_atomic(&self.location, false);
                 if let Some(scheduler) = weak() {
                     let current = Self::bits(self.inner.load(Ordering::SeqCst));
-                    return Self::value(scheduler.atomic_load(location(&self.id), current, order));
+                    return Self::value(scheduler.atomic_load(self.location.id(), current, order));
                 }
                 self.inner.load(order)
             }
@@ -151,10 +179,10 @@ macro_rules! atomic_common {
             pub fn store(&self, value: $value, order: Ordering) {
                 let _site = coverage::enter();
                 switch(Op::AtomicStore);
-                touch_atomic(&self.id, true);
+                touch_atomic(&self.location, true);
                 if let Some(scheduler) = weak() {
                     let current = Self::bits(self.inner.load(Ordering::SeqCst));
-                    scheduler.atomic_store(location(&self.id), current, Self::bits(value), order);
+                    scheduler.atomic_store(self.location.id(), current, Self::bits(value), order);
                     self.inner.store(value, Ordering::SeqCst);
                     return;
                 }
@@ -233,7 +261,7 @@ macro_rules! atomic_common {
             }
 
             /// The value, consuming the atomic.
-            pub const fn into_inner(self) -> $value {
+            pub fn into_inner(self) -> $value {
                 self.inner.into_inner()
             }
 

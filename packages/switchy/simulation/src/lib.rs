@@ -68,7 +68,12 @@ impl Slots {
     fn get_or_init<T: Any + Send + Sync>(&self, init: impl FnOnce() -> T) -> Arc<T> {
         self.get().unwrap_or_else(|| {
             let value: Slot = Arc::new(init());
-            let slot = Arc::clone(lock(&self.0).entry(TypeId::of::<T>()).or_insert(value));
+            // One that comes too late is dropped with no lock held: it may look for state.
+            let slot = Arc::clone(
+                lock(&self.0)
+                    .entry(TypeId::of::<T>())
+                    .or_insert_with(|| Arc::clone(&value)),
+            );
             typed(slot)
         })
     }
@@ -328,6 +333,17 @@ pub fn with_context<R>(context: Arc<Context>, f: impl FnOnce() -> R) -> R {
 /// Mark the current thread's context as a simulation run's; see [`Context::begin_run`].
 pub fn begin_run() {
     current().begin_run();
+}
+
+/// The current thread's context, if it has one.
+///
+/// Never creates a context, and never panics, also while the thread ends or its context is
+/// being set.
+#[must_use]
+pub fn try_current() -> Option<Arc<Context>> {
+    CURRENT
+        .try_with(|current| current.try_borrow().ok()?.clone())
+        .ok()?
 }
 
 /// Whether the current thread is taking part in a simulation run.

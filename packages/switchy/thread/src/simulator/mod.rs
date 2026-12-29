@@ -1183,10 +1183,9 @@ impl Scheduler {
     ) -> u64 {
         let me = self.me();
         let mut inner = lock(&self.inner);
-        let location = usize::try_from(id).unwrap_or(usize::MAX);
-        inner.memory.load(me, location, current, order, |count| {
-            self.choose_store(count)
-        })
+        inner
+            .memory
+            .load(me, id, current, order, |count| self.choose_store(count))
     }
 
     /// A weak-memory store to location `id`.
@@ -1198,10 +1197,7 @@ impl Scheduler {
         order: std::sync::atomic::Ordering,
     ) {
         let me = self.me();
-        let location = usize::try_from(id).unwrap_or(usize::MAX);
-        lock(&self.inner)
-            .memory
-            .store(me, location, current, bits, order);
+        lock(&self.inner).memory.store(me, id, current, bits, order);
     }
 
     /// A weak-memory read-modify-write of location `id`; returns the value read.
@@ -1213,10 +1209,18 @@ impl Scheduler {
         update: impl FnOnce(u64) -> Option<u64>,
     ) -> u64 {
         let me = self.me();
-        let location = usize::try_from(id).unwrap_or(usize::MAX);
         lock(&self.inner)
             .memory
-            .update(me, location, current, order, update)
+            .update(me, id, current, order, update)
+    }
+
+    /// The atomic of location `id` is dropped: nothing reads it again. Neither a switch point
+    /// nor anything a run could observe.
+    fn forget_atomic(&self, id: u64) {
+        // Something dropped by the scheduler itself, with its lock held, leaves its history.
+        if let Ok(mut inner) = self.inner.try_lock() {
+            inner.memory.forget(id);
+        }
     }
 
     /// Make every thread blocked on `key` runnable. They run when picked.
@@ -1438,6 +1442,7 @@ impl Scheduler {
                 inner.threads[victim].fate = Fate::Abandoned;
                 inner.threads[victim].state = ThreadState::Finished;
                 inner.threads[victim].op = Op::Exit;
+                inner.memory.finished(victim);
             }
         }
     }
@@ -1472,6 +1477,7 @@ impl Scheduler {
         inner.threads[me].fate = Fate::Abandoned;
         inner.threads[me].state = ThreadState::Finished;
         inner.threads[me].op = Op::Exit;
+        inner.memory.finished(me);
         self.return_to_killer(&mut inner, me);
         drop(inner);
         loop {
@@ -1678,6 +1684,7 @@ impl Scheduler {
         let mut inner = lock(&self.inner);
         if inner.config.weak_memory {
             inner.memory.fence(me);
+            inner.memory.finished(me);
         }
         inner.threads[me].state = ThreadState::Finished;
         inner.threads[me].panicked = panicked;
@@ -1856,6 +1863,16 @@ pub fn try_scheduler() -> Option<Arc<Scheduler>> {
     let (context_id, _) = IDENTITY.get()?;
     let context = switchy_simulation::current();
     (context.id() == context_id).then(Scheduler::current)
+}
+
+/// The atomic of location `id`, assigned in the run of context `run`, is dropped.
+fn forget_atomic(id: u64, run: u64) {
+    if let Some(context) = switchy_simulation::try_current()
+        && context.id() == run
+        && let Some(scheduler) = context.existing_state::<Scheduler>()
+    {
+        scheduler.forget_atomic(id);
+    }
 }
 
 /// Observe every decision of the current run; see [`Scheduler::set_decision_hook`].
