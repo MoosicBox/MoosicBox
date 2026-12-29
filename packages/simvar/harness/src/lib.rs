@@ -1144,6 +1144,13 @@ impl<'a, B: SimBootstrap> Simulation<'a, B> {
         // A fresh context, made explicitly (see `switchy_simulation::require_contexts`). The
         // thread keeps it after the run: the harness reads the run's state (its epoch offset,
         // trace) once `run_once` returns.
+        //
+        // The run before it on this thread ends here: a thread it left parked, or a value a
+        // killed thread could not drop, may keep its context, but not the state in it. (The
+        // state goes while its context is current, so what it touches is not the next run's.)
+        if switchy::simulation::has_current() {
+            switchy::simulation::current().clear();
+        }
         switchy::simulation::set_current(Some(switchy::simulation::Context::new(
             switchy::simulation::initial_seed(),
         )));

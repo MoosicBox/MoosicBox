@@ -1787,6 +1787,10 @@ impl Scheduler {
                 thread.unpark();
             }
             let handles = std::mem::take(&mut inner.os_handles);
+            // What a killed or blocked thread still holds keeps this scheduler, and with it all
+            // it knows of the run's memory: megabytes nobody asks for again.
+            inner.memory = memory::Memory::default();
+            inner.recent = std::collections::VecDeque::new();
             drop(inner);
             (handles, report)
         };

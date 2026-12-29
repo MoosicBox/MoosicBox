@@ -217,8 +217,11 @@ impl Context {
 
     /// Drop every simulator's state, so each starts fresh on next use. The seed is kept and
     /// named streams restart from it.
+    ///
+    /// The state is dropped with no lock held, as it may itself look for state of the run.
     pub fn clear(&self) {
-        lock(&self.slots.0).clear();
+        let slots = std::mem::take(&mut *lock(&self.slots.0));
+        drop(slots);
         self.reset_streams();
     }
 }
@@ -627,5 +630,26 @@ mod tests {
         .join()
         .unwrap();
         assert_eq!(*context.state::<Counter>().0.lock().unwrap(), 5);
+    }
+
+    #[test]
+    fn a_cleared_context_drops_state_that_looks_for_state() {
+        #[derive(Default)]
+        struct Looks(Option<Arc<AtomicU64>>);
+        impl Drop for Looks {
+            fn drop(&mut self) {
+                let _ = state::<Counter>();
+                if let Some(dropped) = &self.0 {
+                    dropped.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+        let dropped = Arc::new(AtomicU64::new(0));
+        let context = Context::new(3);
+        with_context(Arc::clone(&context), || {
+            let _ = state_with(|| Looks(Some(Arc::clone(&dropped))));
+            context.clear();
+        });
+        assert_eq!(dropped.load(Ordering::Relaxed), 1);
     }
 }
