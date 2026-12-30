@@ -157,8 +157,9 @@ impl DetectorCounts {
         } else {
             FieldOrder::BottomFirst
         };
-        // Pulldown combs two frames of five and repeats each field once in five. True
-        // interlaced video repeats neither.
+        // Pulldown combs two frames of five and repeats each field once in five; a third one
+        // can look combed, because it pairs with the frame before as well as with itself.
+        // True interlaced video repeats neither field.
         let repeats = self.repeated_top * 10 >= moving && self.repeated_bottom * 10 >= moving;
         if repeats && combed * 4 <= moving * 3 {
             return Some(ContentKind::Telecine(order));
