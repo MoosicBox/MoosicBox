@@ -41,17 +41,53 @@ See `architecture.md` V1-V11. Resolved with the user (2026-12-22):
 - bdvd depends on these crates through a git dependency on MoosicBox
   `master` (local `[patch]` paths during development)
 
-## Phase 0: Fixtures, References, Baseline 🔴 **NOT STARTED**
+## Phase 0: Fixtures, References, Baseline ✅ **COMPLETE** (2026-12-30)
 
-- [ ] Fixture script `packages/video_pipeline/test_fixtures/generate.sh`
+- [x] Fixture script `packages/video_pipeline/test_fixtures/generate.sh`
       (external tools allowed here only): MPEG-2 480i NTSC with telecine and
       true-interlaced clips, 576i PAL, H.264 720p/1080p (CAVLC and CABAC,
       B-frames), Matroska wrappers like bdvd's archives (MPEG-2 + AC-3 2.0/5.1,
       H.264 + AC-3/DTS/TrueHD/LPCM), bitmap subtitle tracks; reference decoded
       frames (raw YUV + per-frame checksums) and PCM
-- [ ] Tests skip cleanly when fixtures are absent
-- [ ] Baseline: bdvd's current libav transcode speed for one DVD and one
+    - `generate.sh` (15 s on 4 cores) and `make_pgs.py` (PGS bitmaps) write to
+      `test_fixtures/generated/` (gitignored, 620 MB; 70 MB with `--no-raw`):
+      5 MPEG-2, 4 H.264, 8 audio, 2 subtitle and 9 Matroska files, two of them by
+      `mkvmerge` with lacing and compressed subtitles. `README.md` there documents
+      each file, the commands and the list formats
+    - References next to each file: `.yuv` + `.frames` (type, field flags, MD5 per
+      frame), `.f32le`/`.s16le`/`.s24le` + `.pcm`, `.packets` (every Matroska
+      packet), `.rgba` + `.events` (subtitle pictures)
+    - Beyond the list, for later phases: hard telecine (Phase 6 IVTC), dual-prime
+      prediction (Phase 5), LPCM packets with DVD and Blu-ray headers (Phase 4)
+    - Checked: two runs are byte-identical; every Matroska file decodes to its
+      elementary stream's frames and holds its audio bytes; TrueHD equals its
+      source; libmpeg2 agrees with the MPEG-2 references to 59 dB PSNR per frame
+      or better, with no sample off by more than 3 (the IDCT's rounding is open)
+    - Gap: no MPEG-2 field pictures. ffmpeg can't write them and `mpeg2enc -I 2`
+      (mjpegtools 2.1.0) crashes. Phase 5 needs another source for them; the
+      README names public candidates
+- [x] Tests skip cleanly when fixtures are absent
+    - The rule and the path convention, with a Rust snippet, are in
+      `test_fixtures/README.md`: skip when `generated/` is absent, fail when it is
+      there and a file is missing. `generated/` only ever appears complete. No test
+      uses the fixtures yet; each later phase applies the rule in its own tests
+- [x] Baseline: bdvd's current libav transcode speed for one DVD and one
       Blu-ray title per rung, recorded here as the targets' reference
+    - Deviation: measured with ffmpeg/libav on two fixtures, not with bdvd and
+      disc titles, which this machine doesn't have. The clips are synthetic, so
+      real titles will differ
+    - `test_fixtures/baseline.sh`, ffmpeg 6.1.1, 4-core AMD EPYC VM, no GPU.
+      Frames per second (× real time), one rung at a time, video only, libx264
+      `veryfast` CRF 23; 480i through `bwdif` at one frame per frame, 4:3 with square
+      pixels. A second run was within 11%
+
+        | Source                  | Decode only   | 1080p      | 720p       | 480p        | 360p        |
+        | ----------------------- | ------------- | ---------- | ---------- | ----------- | ----------- |
+        | MPEG-2 480i, 29.97 fps  | 4697 (156.7×) | 122 (4.1×) | 250 (8.3×) | 379 (12.6×) | 612 (20.4×) |
+        | H.264 1080p, 23.976 fps | 256 (10.7×)   | 85 (3.5×)  | 131 (5.5×) | 166 (6.9×)  | 187 (7.8×)  |
+
+    - 480i at 1080p and 720p is upscaled, which the ladder never does (Phase 6);
+      those two are here only for comparison
 
 ## Phase 1: `moosicbox_video_pipeline_models` ✅ **COMPLETE** (2026-12-29)
 
