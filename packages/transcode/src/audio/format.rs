@@ -66,10 +66,14 @@ fn codec_of(id: &str, bits: Option<u32>) -> Codec {
         ("A_VORBIS", _) => Codec::Vorbis,
         ("A_ALAC", _) => Codec::Alac,
         ("A_AC3", _) => Codec::Ac3,
+        ("A_EAC3", _) => Codec::Eac3,
+        ("A_TRUEHD", _) => Codec::TrueHd,
         // Old files name the profile, as in A_AAC/MPEG4/LC, and the bitstream, as in
         // A_AC3/BSID9.
         _ if id.starts_with("A_AAC") => Codec::Aac,
         _ if id.starts_with("A_AC3/") => Codec::Ac3,
+        // A_DTS, and the DTS-HD names A_DTS/EXPRESS and A_DTS/LOSSLESS
+        _ if id == "A_DTS" || id.starts_with("A_DTS/") => Codec::Dts,
         _ => Codec::Other,
     }
 }
@@ -85,12 +89,15 @@ mod tests {
         for (id, bits, codec) in [
             ("A_AC3", None, Codec::Ac3),
             ("A_AC3/BSID9", None, Codec::Ac3),
-            ("A_EAC3", None, Codec::Other),
+            ("A_EAC3", None, Codec::Eac3),
+            ("A_DTS", None, Codec::Dts),
+            ("A_DTS/LOSSLESS", None, Codec::Dts),
+            ("A_DTSX", None, Codec::Other),
             ("A_AAC/MPEG4/LC", None, Codec::Aac),
             ("A_PCM/INT/LIT", Some(24), Codec::Pcm(SampleFormat::S24)),
             ("A_PCM/INT/LIT", Some(20), Codec::Other),
             ("A_PCM/INT/BIG", Some(16), Codec::Other),
-            ("A_TRUEHD", Some(24), Codec::Other),
+            ("A_TRUEHD", Some(24), Codec::TrueHd),
         ] {
             assert_eq!(codec_of(id, bits), codec, "{id}");
         }
