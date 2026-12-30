@@ -1,4 +1,5 @@
-//! Gapless Ogg Opus stream encoding on the native Rust encoder.
+//! Gapless Opus stream encoding on the native Rust encoder: as packets
+//! ([`OpusPacketStream`]), and as an Ogg stream of them ([`OpusStreamEncoder`]).
 
 use moosicbox_ogg_opus::{OggOpusWriter, OpusHead, OpusTags};
 pub use moosicbox_opus_native::encoder::{EncoderControl, EncoderMode};
@@ -113,31 +114,36 @@ enum Backend {
     Native(Box<moosicbox_opus_native::encoder::Encoder>),
 }
 
-/// Streaming encoder retaining partial PCM until finalization.
-/// The final Ogg granule excludes both encoder delay and zero-padded tail samples.
-pub struct OpusStreamEncoder<W: Write> {
-    config: OpusEncodeConfig,
-    backend: Backend,
-    writer: Option<OggOpusWriter<W>>,
-    pending: Vec<f32>,
-    audible: u64,
-    encoded: u64,
-    lookahead: u64,
-    failure: Option<(io::ErrorKind, String)>,
-}
-
 fn invalid(message: impl std::fmt::Display) -> io::Error {
     io::Error::other(message.to_string())
 }
 
-impl<W: Write> OpusStreamEncoder<W> {
-    /// Construct an encoder and write the Ogg identification/comment headers.
+/// Opus packets from arbitrary chunks of PCM, without a container.
+///
+/// Partial packets are kept until [`Self::finish`], which pads the tail and drains the
+/// codec delay. Whoever frames the packets drops [`OpusHead::pre_skip`] samples from the
+/// start of the decoded stream and everything past the audible samples from its end.
+pub struct OpusPacketStream {
+    config: OpusEncodeConfig,
+    backend: Backend,
+    head: OpusHead,
+    pending: Vec<f32>,
+    audible: u64,
+    encoded: u64,
+    finished: bool,
+}
+
+impl OpusPacketStream {
+    /// A mono or stereo encoder.
     ///
     /// # Errors
     /// * Rejects unsupported configurations or unavailable implementations.
-    /// * Propagates codec initialization, header, and output errors.
-    #[allow(clippy::too_many_lines)] // Keep backend initialization and header validation atomic.
-    pub fn new(sink: W, config: OpusEncodeConfig) -> io::Result<Self> {
+    /// * Propagates codec initialization errors.
+    pub fn new(config: OpusEncodeConfig) -> io::Result<Self> {
+        use moosicbox_opus_native::{
+            Channels, SampleRate,
+            encoder::{Encoder, EncoderConfig},
+        };
         // Legal Opus durations in tenths of a millisecond.
         let tenths = [25, 50, 100, 200, 400, 600, 800, 1000, 1200];
         if ![8_000, 12_000, 16_000, 24_000, 48_000].contains(&config.sample_rate)
@@ -150,67 +156,41 @@ impl<W: Write> OpusStreamEncoder<W> {
                 "Opus stream requires 8/12/16/24/48 kHz, mono/stereo, and 2.5/5/10/20/40/60/80/100/120 ms frames",
             ));
         }
-        let clock_ratio = u64::from(48_000 / config.sample_rate);
-        let (backend, lookahead) = {
-            use moosicbox_opus_native::{
-                Channels, SampleRate,
-                encoder::{Encoder, EncoderConfig},
-            };
-            let codec_config = EncoderConfig {
-                sample_rate: SampleRate::from_hz(config.sample_rate).map_err(invalid)?,
-                channels: if config.channels == 1 {
-                    Channels::Mono
-                } else {
-                    Channels::Stereo
-                },
-                bitrate: config.bitrate,
-                frame_size: config.frame_size,
-            };
-            let encoder = match config.mode {
-                OpusEncodeMode::Default | OpusEncodeMode::Celt => Encoder::new(codec_config),
-                OpusEncodeMode::Auto => Encoder::new_auto(codec_config),
-                OpusEncodeMode::Silk => Encoder::new_silk(codec_config),
-                OpusEncodeMode::Hybrid => Encoder::new_hybrid(codec_config),
-            }
-            .map_err(invalid)?;
-            let lookahead = encoder.lookahead();
-            (Backend::Native(Box::new(encoder)), lookahead)
-        };
-        let lookahead = u64::try_from(lookahead)
-            .map_err(invalid)?
-            .checked_mul(clock_ratio)
-            .ok_or_else(|| invalid("Opus lookahead overflow"))?;
-        let head = OpusHead::new(
-            config.channels,
-            u16::try_from(lookahead).map_err(invalid)?,
-            config.sample_rate,
-        )?;
-        let writer = OggOpusWriter::new(
-            sink,
-            head,
-            &OpusTags {
-                vendor: b"MoosicBox".to_vec(),
-                comments: Vec::new(),
+        let codec_config = EncoderConfig {
+            sample_rate: SampleRate::from_hz(config.sample_rate).map_err(invalid)?,
+            channels: if config.channels == 1 {
+                Channels::Mono
+            } else {
+                Channels::Stereo
             },
-            1,
-        )?;
+            bitrate: config.bitrate,
+            frame_size: config.frame_size,
+        };
+        let encoder = match config.mode {
+            OpusEncodeMode::Default | OpusEncodeMode::Celt => Encoder::new(codec_config),
+            OpusEncodeMode::Auto => Encoder::new_auto(codec_config),
+            OpusEncodeMode::Silk => Encoder::new_silk(codec_config),
+            OpusEncodeMode::Hybrid => Encoder::new_hybrid(codec_config),
+        }
+        .map_err(invalid)?;
+        let pre_skip = pre_skip(encoder.lookahead(), config.sample_rate)?;
         Ok(Self {
+            head: OpusHead::new(config.channels, pre_skip, config.sample_rate)?,
             config,
-            backend,
-            writer: Some(writer),
+            backend: Backend::Native(Box::new(encoder)),
             pending: Vec::new(),
             audible: 0,
             encoded: 0,
-            lookahead,
-            failure: None,
+            finished: false,
         })
     }
-    /// Construct a native CELT multistream encoder with an explicit Ogg mapping.
+
+    /// A CELT multistream encoder with an explicit channel mapping.
     ///
     /// # Errors
-    /// * Rejects invalid family/layout, stream bitrates, rates, frames or delays before headers.
-    /// * Propagates native initialization and output errors. No C fallback is used.
-    pub fn new_multistream(sink: W, config: OpusMultistreamEncodeConfig) -> io::Result<Self> {
+    /// * Rejects invalid family/layout, stream bitrates, rates, frames or delays.
+    /// * Propagates native initialization errors. No C fallback is used.
+    pub fn new_multistream(config: OpusMultistreamEncodeConfig) -> io::Result<Self> {
         use moosicbox_opus_native::{
             Channels, SampleRate, encoder::EncoderConfig, multistream::MultistreamEncoder,
         };
@@ -235,34 +215,23 @@ impl<W: Write> OpusStreamEncoder<W> {
         let coupled_count = config.layout.coupled_streams();
         let channel_mapping = config.layout.mapping().to_vec();
         let encoder = MultistreamEncoder::new(config.layout, configs).map_err(invalid)?;
-        let lookahead = u64::try_from(encoder.lookahead()).map_err(invalid)?
-            * u64::from(48_000 / config.sample_rate);
         let channels = u8::try_from(channel_mapping.len()).map_err(invalid)?;
         let bitrate = config
             .bitrates
             .iter()
             .try_fold(0u32, |total, &rate| total.checked_add(rate))
             .ok_or_else(|| invalid("multistream total bitrate overflow"))?;
-        let head = OpusHead {
-            channels,
-            pre_skip: u16::try_from(lookahead).map_err(invalid)?,
-            input_sample_rate: config.sample_rate,
-            output_gain: 0,
-            mapping_family: config.mapping_family,
-            stream_count,
-            coupled_count,
-            channel_mapping,
-        };
-        let writer = OggOpusWriter::new(
-            sink,
-            head,
-            &OpusTags {
-                vendor: b"MoosicBox".to_vec(),
-                comments: Vec::new(),
-            },
-            1,
-        )?;
         Ok(Self {
+            head: OpusHead {
+                channels,
+                pre_skip: pre_skip(encoder.lookahead(), config.sample_rate)?,
+                input_sample_rate: config.sample_rate,
+                output_gain: 0,
+                mapping_family: config.mapping_family,
+                stream_count,
+                coupled_count,
+                channel_mapping,
+            },
             config: OpusEncodeConfig {
                 mode: OpusEncodeMode::Celt,
                 sample_rate: config.sample_rate,
@@ -271,31 +240,50 @@ impl<W: Write> OpusStreamEncoder<W> {
                 frame_size: config.frame_size,
             },
             backend: Backend::Multistream(encoder),
-            writer: Some(writer),
             pending: Vec::new(),
             audible: 0,
             encoded: 0,
-            lookahead,
-            failure: None,
+            finished: false,
         })
     }
 
-    /// Return the input configuration.
+    /// The input configuration.
     #[must_use]
     pub const fn config(&self) -> OpusEncodeConfig {
         self.config
     }
+
+    /// The identification header describing the packets, with the exact pre-skip.
+    #[must_use]
+    pub const fn head(&self) -> &OpusHead {
+        &self.head
+    }
+
+    /// Samples per channel written so far, on the 48 kHz clock.
+    #[must_use]
+    pub const fn audible_samples(&self) -> u64 {
+        self.audible
+    }
+
+    /// Samples per channel the packets emitted so far decode to, on the 48 kHz clock.
+    #[must_use]
+    pub const fn encoded_samples(&self) -> u64 {
+        self.encoded
+    }
+
+    /// Whether [`Self::finish`] was called.
+    #[must_use]
+    pub const fn is_finished(&self) -> bool {
+        self.finished
+    }
+
     /// Apply native runtime controls only between complete PCM frames.
     ///
     /// # Errors
-    /// * Rejects finished/failed streams, partial PCM frames, and multistream encoders.
+    /// * Rejects finished streams, partial PCM frames, and multistream encoders.
     /// * Propagates unsupported native controls without consuming PCM.
-    pub fn set_control(
-        &mut self,
-        control: moosicbox_opus_native::encoder::EncoderControl,
-    ) -> io::Result<()> {
-        self.check_failure()?;
-        if self.writer.is_none() || !self.pending.is_empty() {
+    pub fn set_control(&mut self, control: EncoderControl) -> io::Result<()> {
+        if self.finished || !self.pending.is_empty() {
             return Err(invalid(
                 "Opus controls require an open stream at a frame boundary",
             ));
@@ -311,22 +299,40 @@ impl<W: Write> OpusStreamEncoder<W> {
     }
 
     /// The requested controls (`None` for a multistream encoder).
-    pub fn control(&self) -> Option<moosicbox_opus_native::encoder::EncoderControl> {
+    #[must_use]
+    pub const fn control(&self) -> Option<EncoderControl> {
         match &self.backend {
             Backend::Multistream(_) => None,
-            Backend::Native(encoder) => Some(encoder.control()),
+            Backend::Native(encoder) => Some((**encoder).control()),
         }
     }
 
     /// The mode of the last packet encoded.
-    pub const fn active_mode(&self) -> Option<moosicbox_opus_native::encoder::EncoderMode> {
+    #[must_use]
+    pub const fn active_mode(&self) -> EncoderMode {
         match &self.backend {
-            Backend::Multistream(_) => Some(moosicbox_opus_native::encoder::EncoderMode::Celt),
-            Backend::Native(encoder) => Some((**encoder).active_mode()),
+            Backend::Multistream(_) => EncoderMode::Celt,
+            Backend::Native(encoder) => (**encoder).active_mode(),
         }
     }
 
-    fn frame(&mut self, pcm: &[f32]) -> io::Result<()> {
+    /// Frames (per channel) to write before the next packet boundary, where controls
+    /// may change; 0 at a boundary.
+    #[must_use]
+    pub fn frames_to_boundary(&self) -> usize {
+        let channels = usize::from(self.config.channels);
+        if self.pending.is_empty() {
+            0
+        } else {
+            self.config.frame_size - self.pending.len() / channels
+        }
+    }
+
+    fn frame(
+        &mut self,
+        pcm: &[f32],
+        emit: &mut impl FnMut(Vec<u8>) -> io::Result<()>,
+    ) -> io::Result<()> {
         let packet = match &mut self.backend {
             Backend::Multistream(encoder) => encoder.encode(pcm).map_err(invalid)?,
             Backend::Native(encoder) => encoder.encode(pcm).map_err(|error| {
@@ -341,38 +347,22 @@ impl<W: Write> OpusStreamEncoder<W> {
             })?,
         };
         self.encoded += u64::from(moosicbox_ogg_opus::packet_duration(&packet)?);
-        self.writer
-            .as_mut()
-            .ok_or_else(|| invalid("Opus encoder already finished"))?
-            .write_packet(&packet)
-    }
-    /// Frames (per channel) to write before the next packet boundary, where controls
-    /// may change; 0 at a boundary.
-    #[must_use]
-    pub fn frames_to_boundary(&self) -> usize {
-        let channels = usize::from(self.config.channels);
-        if self.pending.is_empty() {
-            0
-        } else {
-            self.config.frame_size - self.pending.len() / channels
-        }
+        emit(packet)
     }
 
-    /// Append normalized interleaved PCM. Arbitrary whole-channel chunks are accepted.
+    /// Append normalized interleaved PCM, passing every packet completed to `emit`.
+    /// Arbitrary whole-channel chunks are accepted.
     ///
     /// # Errors
-    /// * Rejects incomplete channel frames, nonfinite PCM, and writes after finish.
-    /// * Propagates codec and output failures.
-    pub fn write(&mut self, pcm: &[f32]) -> io::Result<()> {
-        self.check_failure()?;
-        if self.writer.is_none() {
-            return Err(invalid("Opus encoder already finished"));
-        }
-        if !pcm.len().is_multiple_of(usize::from(self.config.channels))
-            || pcm.iter().any(|x| !x.is_finite())
-        {
-            return Err(invalid("invalid interleaved Opus PCM"));
-        }
+    /// * Rejects incomplete channel frames, nonfinite PCM, and writes after finish,
+    ///   consuming nothing.
+    /// * Propagates codec failures and those of `emit`; the stream cannot go on after one.
+    pub fn write(
+        &mut self,
+        pcm: &[f32],
+        mut emit: impl FnMut(Vec<u8>) -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.check_input(pcm)?;
         self.audible = self
             .audible
             .checked_add(
@@ -389,23 +379,172 @@ impl<W: Write> OpusStreamEncoder<W> {
             self.pending.extend_from_slice(&remaining[..count]);
             remaining = &remaining[count..];
             if self.pending.len() == frame {
-                let input = std::mem::take(&mut self.pending);
-                if let Err(error) = self.frame(&input) {
-                    self.failure = Some((error.kind(), error.to_string()));
-                    return Err(error);
-                }
+                let mut input = std::mem::take(&mut self.pending);
+                self.frame(&input, &mut emit)?;
+                input.clear();
+                self.pending = input;
             }
         }
         let mut chunks = remaining.chunks_exact(frame);
         for input in &mut chunks {
-            if let Err(error) = self.frame(input) {
-                self.failure = Some((error.kind(), error.to_string()));
-                return Err(error);
-            }
+            self.frame(input, &mut emit)?;
         }
         self.pending.extend_from_slice(chunks.remainder());
         Ok(())
     }
+
+    fn check_input(&self, pcm: &[f32]) -> io::Result<()> {
+        if self.finished {
+            return Err(invalid("Opus encoder already finished"));
+        }
+        if !pcm.len().is_multiple_of(usize::from(self.config.channels))
+            || pcm.iter().any(|x| !x.is_finite())
+        {
+            return Err(invalid("invalid interleaved Opus PCM"));
+        }
+        Ok(())
+    }
+
+    /// Pad the tail and drain the codec delay, passing the last packets to `emit`. They
+    /// decode to at least the pre-skip and the audible samples; what is past those is
+    /// padding, always less than one packet. A second call does nothing.
+    ///
+    /// # Errors
+    /// * Propagates codec drain and packet validation failures and those of `emit`.
+    pub fn finish(&mut self, mut emit: impl FnMut(Vec<u8>) -> io::Result<()>) -> io::Result<()> {
+        if self.finished {
+            return Ok(());
+        }
+        let frame = self.config.frame_size * usize::from(self.config.channels);
+        if !self.pending.is_empty() {
+            let mut input = std::mem::take(&mut self.pending);
+            input.resize(frame, 0.0);
+            self.frame(&input, &mut emit)?;
+        }
+        // Even an empty stream needs one packet to carry pre-skip and its end.
+        if self.encoded == 0 {
+            self.frame(&vec![0.0; frame], &mut emit)?;
+        }
+        let drained = match &mut self.backend {
+            Backend::Multistream(encoder) => encoder.finish(),
+            Backend::Native(encoder) => encoder.finish(),
+        }
+        .map_err(invalid)?;
+        for packet in drained {
+            if self.encoded < self.audible + u64::from(self.head.pre_skip) {
+                self.encoded += u64::from(moosicbox_ogg_opus::packet_duration(&packet)?);
+                emit(packet)?;
+            }
+        }
+        self.finished = true;
+        Ok(())
+    }
+}
+
+/// The encoder's delay (in input samples) on the 48 kHz clock.
+fn pre_skip(lookahead: usize, sample_rate: u32) -> io::Result<u16> {
+    u64::try_from(lookahead)
+        .map_err(invalid)?
+        .checked_mul(u64::from(48_000 / sample_rate))
+        .and_then(|samples| u16::try_from(samples).ok())
+        .ok_or_else(|| invalid("Opus lookahead overflow"))
+}
+
+/// Streaming encoder retaining partial PCM until finalization.
+/// The final Ogg granule excludes both encoder delay and zero-padded tail samples.
+pub struct OpusStreamEncoder<W: Write> {
+    stream: OpusPacketStream,
+    writer: Option<OggOpusWriter<W>>,
+    failure: Option<(io::ErrorKind, String)>,
+}
+
+impl<W: Write> OpusStreamEncoder<W> {
+    /// Construct an encoder and write the Ogg identification/comment headers.
+    ///
+    /// # Errors
+    /// * Rejects unsupported configurations or unavailable implementations.
+    /// * Propagates codec initialization, header, and output errors.
+    pub fn new(sink: W, config: OpusEncodeConfig) -> io::Result<Self> {
+        Self::framing(sink, OpusPacketStream::new(config)?)
+    }
+
+    /// Construct a native CELT multistream encoder with an explicit Ogg mapping.
+    ///
+    /// # Errors
+    /// * Rejects invalid family/layout, stream bitrates, rates, frames or delays before headers.
+    /// * Propagates native initialization and output errors. No C fallback is used.
+    pub fn new_multistream(sink: W, config: OpusMultistreamEncodeConfig) -> io::Result<Self> {
+        Self::framing(sink, OpusPacketStream::new_multistream(config)?)
+    }
+
+    fn framing(sink: W, stream: OpusPacketStream) -> io::Result<Self> {
+        let writer = OggOpusWriter::new(
+            sink,
+            stream.head().clone(),
+            &OpusTags {
+                vendor: b"MoosicBox".to_vec(),
+                comments: Vec::new(),
+            },
+            1,
+        )?;
+        Ok(Self {
+            stream,
+            writer: Some(writer),
+            failure: None,
+        })
+    }
+
+    /// Return the input configuration.
+    #[must_use]
+    pub const fn config(&self) -> OpusEncodeConfig {
+        self.stream.config()
+    }
+
+    /// Apply native runtime controls only between complete PCM frames.
+    ///
+    /// # Errors
+    /// * Rejects finished/failed streams, partial PCM frames, and multistream encoders.
+    /// * Propagates unsupported native controls without consuming PCM.
+    pub fn set_control(&mut self, control: EncoderControl) -> io::Result<()> {
+        self.check_failure()?;
+        self.stream.set_control(control)
+    }
+
+    /// The requested controls (`None` for a multistream encoder).
+    pub const fn control(&self) -> Option<EncoderControl> {
+        self.stream.control()
+    }
+
+    /// The mode of the last packet encoded.
+    pub const fn active_mode(&self) -> Option<EncoderMode> {
+        Some(self.stream.active_mode())
+    }
+
+    /// Frames (per channel) to write before the next packet boundary, where controls
+    /// may change; 0 at a boundary.
+    #[must_use]
+    pub fn frames_to_boundary(&self) -> usize {
+        self.stream.frames_to_boundary()
+    }
+
+    /// Append normalized interleaved PCM. Arbitrary whole-channel chunks are accepted.
+    ///
+    /// # Errors
+    /// * Rejects incomplete channel frames, nonfinite PCM, and writes after finish.
+    /// * Propagates codec and output failures.
+    pub fn write(&mut self, pcm: &[f32]) -> io::Result<()> {
+        self.check_failure()?;
+        // What is refused before anything is consumed doesn't fail the stream.
+        self.stream.check_input(pcm)?;
+        let Some(writer) = &mut self.writer else {
+            return Err(invalid("Opus encoder already finished"));
+        };
+        let result = self
+            .stream
+            .write(pcm, |packet| writer.write_packet(&packet));
+        self.record(result)
+    }
+
     /// Drain codec delay and close the stream with its exact audible sample count.
     /// Subsequent calls return `None` without emitting a second EOS.
     ///
@@ -414,7 +553,18 @@ impl<W: Write> OpusStreamEncoder<W> {
     /// * A codec or output failure permanently closes the stream to further work.
     pub fn finish(&mut self) -> io::Result<Option<W>> {
         self.check_failure()?;
-        let result = self.finish_inner();
+        let Some(mut writer) = self.writer.take() else {
+            return Ok(None);
+        };
+        let result = self
+            .stream
+            .finish(|packet| writer.write_packet(&packet))
+            .and_then(|()| writer.finish(self.stream.audible_samples()))
+            .map(Some);
+        self.record(result)
+    }
+
+    fn record<T>(&mut self, result: io::Result<T>) -> io::Result<T> {
         if let Err(error) = &result {
             self.failure = Some((error.kind(), error.to_string()));
         }
@@ -426,57 +576,5 @@ impl<W: Write> OpusStreamEncoder<W> {
             Some((kind, message)) => Err(io::Error::new(*kind, message.clone())),
             None => Ok(()),
         }
-    }
-
-    fn finish_inner(&mut self) -> io::Result<Option<W>> {
-        if self.writer.is_none() {
-            return Ok(None);
-        }
-        if !self.pending.is_empty() {
-            let mut input = std::mem::take(&mut self.pending);
-            input.resize(
-                self.config.frame_size * usize::from(self.config.channels),
-                0.0,
-            );
-            self.frame(&input)?;
-        }
-        // Even an empty stream needs one packet to carry pre-skip and EOS.
-        // The final granule trims this priming packet to zero audible samples.
-        if self.encoded == 0 {
-            self.frame(&vec![
-                0.0;
-                self.config.frame_size
-                    * usize::from(self.config.channels)
-            ])?;
-        }
-        match &mut self.backend {
-            Backend::Multistream(encoder) => {
-                for packet in encoder.finish().map_err(invalid)? {
-                    if self.encoded < self.audible + self.lookahead {
-                        self.encoded += u64::from(moosicbox_ogg_opus::packet_duration(&packet)?);
-                        self.writer
-                            .as_mut()
-                            .ok_or_else(|| invalid("Opus writer unavailable during drain"))?
-                            .write_packet(&packet)?;
-                    }
-                }
-            }
-            Backend::Native(encoder) => {
-                for packet in encoder.finish().map_err(invalid)? {
-                    if self.encoded < self.audible + self.lookahead {
-                        self.encoded += u64::from(moosicbox_ogg_opus::packet_duration(&packet)?);
-                        self.writer
-                            .as_mut()
-                            .ok_or_else(|| invalid("Opus writer unavailable during drain"))?
-                            .write_packet(&packet)?;
-                    }
-                }
-            }
-        }
-        self.writer
-            .take()
-            .ok_or_else(|| invalid("Opus writer unavailable during finish"))?
-            .finish(self.audible)
-            .map(Some)
     }
 }

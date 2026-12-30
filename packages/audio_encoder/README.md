@@ -7,6 +7,11 @@ and WAV.
 
 * `pipeline::encoder(&OutputFormat)` - the encoder node for an output format; converters for
   the rates and layouts a codec needs are inserted by the pipeline
+* `pipeline::packet_encoder(&OutputFormat)` - the encoder node that emits packets for a muxer
+  instead of a stream: `OpusPacketEncoder` (raw Opus packets, mono to 7.1) and
+  `AacPacketEncoder` (AAC-LC access units, mono and stereo). Packets carry their position,
+  duration, and exact trims; the announced format carries the codec's configuration
+  (`OpusHead` or AudioSpecificConfig bytes, `AudioCodecConfig`)
 * `pipeline::range` - exact byte ranges of formats with a fixed byte layout (WAV, and MP3 at
   48 kHz CBR without the bit reservoir), encoded from the frames that produce them
 * `pipeline::opus` - the Opus node: `OpusSettings` (coding mode, packet duration, bitrate,
@@ -14,7 +19,10 @@ and WAV.
   layout with `OpusEncoder::multistream`), and `OpusControls` to change bitrate,
   bandwidth, and mode at the next packet boundary while it runs
 * `opus_stream::OpusStreamEncoder` - the gapless Ogg Opus stream encoder behind the node:
-  exact pre-skip and end trim on the 48 kHz granule clock, and an end-of-stream page
+  exact pre-skip and end trim on the 48 kHz granule clock, and an end-of-stream page.
+  `OpusPacketStream` is the same without Ogg
+
+A surround bitrate is split over the streams as libopus splits it.
 
 ## Installation
 
@@ -25,8 +33,8 @@ moosicbox_audio_encoder = { version = "0.5.0", default-features = false, feature
 
 ### Features
 
-* `aac` - fdk-aac; `mp3` - LAME; `flac` - flacenc; `opus` - the native Rust Opus encoder
-  (`moosicbox_opus_native`)
+* `aac` - fdk-aac, behind its adapter crate `moosicbox_audio_encoder_aac_fdk`; `mp3` - LAME;
+  `flac` - flacenc; `opus` - the native Rust Opus encoder (`moosicbox_opus_native`)
 
 All are enabled by default. WAV needs no feature.
 
@@ -69,5 +77,6 @@ error.
 
 ## See Also
 
+* [MoosicBox Audio Encoder: fdk-aac](aac_fdk/README.md)
 * [MoosicBox Audio Pipeline](../audio_pipeline/README.md)
 * [MoosicBox Opus Native](../opus_native/README.md)

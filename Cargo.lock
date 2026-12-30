@@ -11878,10 +11878,10 @@ name = "moosicbox_audio_encoder"
 version = "0.6.0"
 dependencies = [
  "bytes",
- "fdk-aac",
  "flacenc",
  "libc",
  "moosicbox_audio_decoder",
+ "moosicbox_audio_encoder_aac_fdk",
  "moosicbox_audio_pipeline",
  "moosicbox_ogg_opus",
  "moosicbox_opus_native",

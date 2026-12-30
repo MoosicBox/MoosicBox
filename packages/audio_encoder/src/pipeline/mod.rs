@@ -8,8 +8,11 @@
 //! assumes 44.1 kHz stereo itself, K6). Every failure is an [`ErrorKind::Encode`] error,
 //! never a panic (K7).
 //!
-//! [`encoder`] is the one place codec features are consulted: it builds the node for an
-//! [`OutputFormat`], or reports the format as unsupported.
+//! For audio next to video in one container, [`packet_encoder`] builds encoders that emit
+//! packets instead, with the codec's configuration for the muxer.
+//!
+//! [`encoder`] and [`packet_encoder`] are the one place codec features are consulted: they
+//! build the node for an [`OutputFormat`], or report the format as unsupported.
 
 use std::collections::BTreeSet;
 
@@ -168,6 +171,31 @@ pub fn encoder(format: &OutputFormat) -> Result<Box<dyn Processor>> {
     }
 }
 
+/// Builds the encoder node that emits `format`'s codec as packets, for a muxer to frame.
+///
+/// The node's output format carries the codec's
+/// [`AudioCodecConfig`](moosicbox_audio_pipeline::models::AudioCodecConfig) as private data.
+/// The container of `format` is the muxer's business and is not looked at.
+///
+/// # Errors
+///
+/// * If the codec has no packet encoder, or its feature is not enabled
+/// * If the codec's settings are invalid
+pub fn packet_encoder(format: &OutputFormat) -> Result<Box<dyn Processor>> {
+    match format.codec {
+        #[cfg(feature = "aac")]
+        Codec::Aac => Ok(Box::new(AacPacketEncoder::new(bitrate(format)))),
+        #[cfg(feature = "opus")]
+        Codec::Opus => Ok(Box::new(OpusPacketEncoder::new(
+            opus::OpusSettings::from_format(format)?,
+        ))),
+        codec => Err(PipelineError::new(
+            ErrorKind::Unsupported,
+            format!("encoding {codec:?} to packets is not supported by this build"),
+        )),
+    }
+}
+
 /// How many priming samples (per channel) the encoder for `format` puts before the audio.
 ///
 /// For a stream at `sample_rate` with `channels`, the decoded stream starts with that many
@@ -202,6 +230,9 @@ pub mod range;
 #[cfg(feature = "aac")]
 mod aac;
 
+#[cfg(feature = "aac")]
+pub use aac::AacPacketEncoder;
+
 #[cfg(feature = "mp3")]
 mod mp3;
 
@@ -210,5 +241,14 @@ mod flac;
 
 #[cfg(feature = "opus")]
 pub mod opus;
+
+#[cfg(feature = "opus")]
+mod opus_packet;
+
+#[cfg(feature = "opus")]
+pub use opus_packet::OpusPacketEncoder;
+
+#[cfg(any(feature = "aac", feature = "opus"))]
+mod packets;
 
 mod wav;
