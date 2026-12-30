@@ -1,10 +1,10 @@
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
-//! Two small streams with a tone in every channel, decoded in a pipeline: levels, places,
+//! Three small streams with a tone in every channel, decoded in a pipeline: levels, places,
 //! timing, down-mixes, and damage.
 //!
 //! `data/` was made by ffmpeg's encoder from tones: 440 Hz at 0.5 and 3 kHz at 0.25
 //! (`tones_2_0`, 44.1 kHz), and those of [`SURROUND`] (`tones_5_1`, 48 kHz, with levels of
-//! -6 dB for the centre and -3 dB for the surrounds).
+//! -6 dB for the centre and -3 dB for the surrounds; and the same as E-AC-3).
 
 use moosicbox_audio_codec_ac3::{
     Ac3Decoder, Ac3DecoderFactory, Ac3Header, Ac3Options, Downmix, FRAMES,
@@ -21,6 +21,7 @@ use pretty_assertions::assert_eq;
 
 const STEREO: &[u8] = include_bytes!("data/tones_2_0.ac3");
 const SURROUND: &[u8] = include_bytes!("data/tones_5_1.ac3");
+const ENHANCED: &[u8] = include_bytes!("data/tones_5_1.eac3");
 
 /// The frequency and level in every channel of the 5.1 stream, in the order of the layout.
 const TONES: [(f64, f64); 6] = [
@@ -65,8 +66,10 @@ fn chain(packets: &[Vec<u8>], options: Ac3Options) -> (Chain, usize) {
         })
         .collect();
     let count = packets.len();
+    // The version, which is in the same place in both.
+    let enhanced = packets[0].data[5] >> 3 > 10;
     let format = FormatInfo::new(Format::Packets(PacketFormat {
-        codec: Codec::Ac3,
+        codec: if enhanced { Codec::Eac3 } else { Codec::Ac3 },
         spec: header.spec(),
         frames_per_packet: Some(FRAMES),
     }));
@@ -151,12 +154,14 @@ fn every_channel_is_in_its_place_at_its_level_and_time() {
     assert_level(&planes[1], 440.0, 44_100.0, 0.0);
     assert_level(&planes[1], 3_000.0, 44_100.0, 0.25);
 
-    let (layout, planes) = decode(SURROUND, Ac3Options::default());
-    assert_eq!(layout, ChannelLayout::Surround5_1);
-    for (channel, plane) in planes.iter().enumerate() {
-        for (tone, (frequency, level)) in TONES.into_iter().enumerate() {
-            let expected = if tone == channel { level } else { 0.0 };
-            assert_level(plane, frequency, 48_000.0, expected);
+    for stream in [SURROUND, ENHANCED] {
+        let (layout, planes) = decode(stream, Ac3Options::default());
+        assert_eq!(layout, ChannelLayout::Surround5_1);
+        for (channel, plane) in planes.iter().enumerate() {
+            for (tone, (frequency, level)) in TONES.into_iter().enumerate() {
+                let expected = if tone == channel { level } else { 0.0 };
+                assert_level(plane, frequency, 48_000.0, expected);
+            }
         }
     }
 }
@@ -176,15 +181,17 @@ fn down_mixes_have_the_streams_levels() {
         }
     };
 
-    let (layout, planes) = decode(SURROUND, mixed(Downmix::Stereo));
-    assert_eq!(layout, ChannelLayout::Stereo);
-    check(
-        &planes,
-        &[
-            [1.0, 0.0, CENTER, 0.0, SURROUNDS, 0.0],
-            [0.0, 1.0, CENTER, 0.0, 0.0, SURROUNDS],
-        ],
-    );
+    for stream in [SURROUND, ENHANCED] {
+        let (layout, planes) = decode(stream, mixed(Downmix::Stereo));
+        assert_eq!(layout, ChannelLayout::Stereo);
+        check(
+            &planes,
+            &[
+                [1.0, 0.0, CENTER, 0.0, SURROUNDS, 0.0],
+                [0.0, 1.0, CENTER, 0.0, 0.0, SURROUNDS],
+            ],
+        );
+    }
     let (layout, planes) = decode(SURROUND, mixed(Downmix::MatrixStereo));
     assert_eq!(layout, ChannelLayout::Stereo);
     check(
@@ -287,17 +294,16 @@ fn a_packet_may_hold_several_syncframes_and_padding() {
 }
 
 #[test]
-fn other_codecs_are_refused_at_the_start_only() {
-    // E-AC-3 has its version in the same place.
-    let mut enhanced = packets(STEREO)[0].clone();
-    enhanced[5] = 16 << 3;
+fn other_versions_are_refused_at_the_start_only() {
+    let mut later = packets(STEREO)[0].clone();
+    later[5] = 17 << 3;
     let mut output = DecodedAudio::new();
     let mut decoder = Ac3Decoder::new(Ac3Options::default());
-    let error = decoder.decode(&enhanced, &mut output).unwrap_err();
+    let error = decoder.decode(&later, &mut output).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Unsupported);
     decoder.decode(STEREO, &mut output).unwrap();
     output.clear();
-    let error = decoder.decode(&enhanced, &mut output).unwrap_err();
+    let error = decoder.decode(&later, &mut output).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Decode);
 
     let factory = Ac3DecoderFactory::default();
@@ -307,6 +313,7 @@ fn other_codecs_are_refused_at_the_start_only() {
         frames_per_packet: Some(FRAMES),
     };
     assert!(factory.supports(&format(Codec::Ac3)));
+    assert!(factory.supports(&format(Codec::Eac3)));
     assert!(!factory.supports(&format(Codec::DvdLpcm)));
     let error = factory.open(&format(Codec::Aac), None).err().unwrap();
     assert_eq!(error.kind, ErrorKind::Unsupported);

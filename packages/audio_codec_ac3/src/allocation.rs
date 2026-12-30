@@ -5,7 +5,10 @@ use moosicbox_audio_pipeline::Result;
 
 use crate::{
     corrupt,
-    tables::{BAND_EDGES, BAND_OF_BIN, BANDS, BINS, HEARING_THRESHOLD, LOG_ADDITION, POINTERS},
+    tables::{
+        BAND_EDGES, BAND_OF_BIN, BANDS, BINS, HEARING_THRESHOLD, HYBRID_POINTERS, LOG_ADDITION,
+        POINTERS,
+    },
 };
 
 /// The parameters all channels share.
@@ -67,6 +70,8 @@ pub struct Channel<'a> {
     /// The fast and the slow leak of the coupling channel, `None` for the others.
     pub leaks: Option<(i32, i32)>,
     pub delta: &'a Delta,
+    /// Whether the pointers are those of the adaptive hybrid transform.
+    pub hybrid: bool,
 }
 
 impl Channel<'_> {
@@ -105,12 +110,17 @@ impl Channel<'_> {
             }
         }
 
+        let table = if self.hybrid {
+            &HYBRID_POINTERS
+        } else {
+            &POINTERS
+        };
         let floor = self.parameters.floor;
         for band in first..=last {
             let mask = ((mask[band] - self.snr_offset - floor).max(0) & 0x1fe0) + floor;
             for bin in bins(band) {
                 let distance = ((density[bin] - mask) >> 5).clamp(0, 63);
-                pointers[bin] = POINTERS[usize::try_from(distance).unwrap_or(0)];
+                pointers[bin] = table[usize::try_from(distance).unwrap_or(0)];
             }
         }
     }
@@ -206,6 +216,7 @@ mod tests {
             snr_offset,
             leaks: None,
             delta,
+            hybrid: false,
         }
         .allocate(&mut pointers);
         pointers.to_vec()

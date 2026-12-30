@@ -1,9 +1,9 @@
 [package]
 authors     = { workspace = true }
 categories  = ["multimedia::audio"]
-description = "MoosicBox AC-3 (Dolby Digital) audio decoder"
+description = "MoosicBox AC-3 and E-AC-3 (Dolby Digital and Dolby Digital Plus) audio decoder"
 edition     = { workspace = true }
-keywords    = ["ac3", "audio", "codec", "decode", "dvd"]
+keywords    = ["ac3", "audio", "codec", "decode", "eac3"]
 license     = { workspace = true }
 name        = "moosicbox_audio_codec_ac3"
 readme      = "README.md"

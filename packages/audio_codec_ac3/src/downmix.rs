@@ -1,14 +1,19 @@
 //! Mixing to fewer channels with the levels the stream asks for (clause 6.8).
 
-use moosicbox_audio_pipeline::models::{ChannelLayout, ChannelMask};
+use moosicbox_audio_pipeline::models::ChannelLayout;
 
-use crate::{header::Ac3Header, syncframe::AUDIBLE};
+use crate::{
+    header::{Ac3Header, MixLevels},
+    speakers::Speaker,
+    syncframe::{AUDIBLE, LFE},
+};
 
-/// What the decoder mixes a programme down to. The LFE channel is left out.
+/// What the decoder mixes a programme down to. The LFE channel is left out, unless an E-AC-3
+/// stream gives it a level (clause E.2.9).
 ///
 /// The levels are the ones the programme's maker chose for its centre and surround channels,
 /// which is what a decoder's own down-mix has over a later one. They are lowered together as
-/// far as needed for full-scale channels to add up to full scale.
+/// far as needed for full-scale channels, not counting the LFE, to add up to full scale.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Downmix {
     /// Plain stereo (Lo/Ro).
@@ -40,24 +45,30 @@ impl Matrix {
     /// The levels of `downmix` for streams like `header`.
     pub fn new(header: &Ac3Header, downmix: Downmix) -> Self {
         const HALF_POWER: f64 = 0.707;
-        let (center, surround) = match downmix {
-            Downmix::MatrixStereo => (HALF_POWER, HALF_POWER),
-            _ => (header.center_mix_level, header.surround_mix_level),
+        let MixLevels { center, surround } = match downmix {
+            Downmix::MatrixStereo => header.matrix_levels,
+            _ => MixLevels {
+                center: header.center_mix_level,
+                surround: header.surround_mix_level,
+            },
         };
         let mut left = [0.0; AUDIBLE];
         let mut right = [0.0; AUDIBLE];
-        let speakers = header.coded_speakers();
-        for (channel, speaker) in speakers.iter().enumerate() {
-            (left[channel], right[channel]) = match (*speaker, downmix) {
-                (ChannelMask::FRONT_LEFT, _) => (1.0, 0.0),
-                (ChannelMask::FRONT_RIGHT, _) => (0.0, 1.0),
+        let alone = header.full_bandwidth() == 1;
+        for (channel, speaker) in header.coded_speakers().into_iter().enumerate() {
+            let Some(speaker) = speaker.filter(|_| channel != LFE) else {
+                continue;
+            };
+            (left[channel], right[channel]) = match (speaker, downmix) {
+                (Speaker::Left, _) => (1.0, 0.0),
+                (Speaker::Right, _) => (0.0, 1.0),
                 // A programme in mono is as loud from two speakers as from one.
-                (ChannelMask::FRONT_CENTER, _) if speakers.len() == 1 => (HALF_POWER, HALF_POWER),
-                (ChannelMask::FRONT_CENTER, _) => (center, center),
+                (Speaker::Center, _) if alone => (HALF_POWER, HALF_POWER),
+                (Speaker::Center, _) => (center, center),
                 // The surrounds of a matrix are out of phase.
                 (_, Downmix::MatrixStereo) => (-surround, surround),
-                (ChannelMask::BACK_LEFT, _) => (surround, 0.0),
-                (ChannelMask::BACK_RIGHT, _) => (0.0, surround),
+                (Speaker::LeftSurround, _) => (surround, 0.0),
+                (Speaker::RightSurround, _) => (0.0, surround),
                 _ => (HALF_POWER * surround, HALF_POWER * surround),
             };
         }
@@ -69,6 +80,15 @@ impl Matrix {
         };
         let total = |row: &[f64; AUDIBLE]| row.iter().map(|level| level.abs()).sum::<f64>();
         let loudest = rows.iter().map(total).fold(1.0, f64::max);
+        if let Some(level) = header.lfe_mix_level.filter(|_| header.lfe) {
+            for row in &mut rows {
+                row[LFE] = if downmix == Downmix::Mono {
+                    2.0 * level
+                } else {
+                    level
+                };
+            }
+        }
         for level in rows.iter_mut().flatten() {
             *level /= loudest;
         }
@@ -175,5 +195,31 @@ mod tests {
         assert_rows(&header(0, 0, 0), Downmix::Mono, &[&[0.5, 0.5]]);
         assert_rows(&header(1, 0, 0), Downmix::Stereo, &[&[0.707], &[0.707]]);
         assert_rows(&header(1, 0, 0), Downmix::Mono, &[&[1.0]]);
+    }
+
+    #[test]
+    fn enhanced_streams_have_more_levels() {
+        let mut header = header(7, 0, 0);
+        header.lfe = true;
+        header.matrix_levels = MixLevels {
+            center: 0.5,
+            surround: 0.0,
+        };
+        header.lfe_mix_level = Some(0.6);
+        let total = 1.5;
+        assert_rows(
+            &header,
+            Downmix::MatrixStereo,
+            &[
+                &[1.0 / total, 0.5 / total, 0.0, 0.0, 0.0, 0.6 / total],
+                &[0.0, 0.5 / total, 1.0 / total, 0.0, 0.0, 0.6 / total],
+            ],
+        );
+        // Both sides have the LFE channel, so one that is their sum has twice as much.
+        let mono = Matrix::new(&header, Downmix::Mono);
+        assert!((mono.rows[0][LFE] / mono.rows[0][0] - 1.2).abs() < 1e-9);
+        header.lfe_mix_level = None;
+        let silent = Matrix::new(&header, Downmix::MatrixStereo);
+        assert!(silent.rows.iter().all(|row| row[LFE].abs() <= 0.0));
     }
 }

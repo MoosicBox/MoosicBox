@@ -95,8 +95,18 @@ impl Dither {
 
     /// Uniform between -0.707 and 0.707.
     pub fn next(&mut self) -> f64 {
+        self.uniform() * 0.707
+    }
+
+    /// Noise with a power of 1.
+    pub fn unit(&mut self) -> f64 {
+        self.uniform() * 3.0_f64.sqrt()
+    }
+
+    /// Uniform between -1 and 1.
+    fn uniform(&mut self) -> f64 {
         self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        f64::from(self.0.cast_signed() >> 8) * (0.707 / f64::from(1_u32 << 23))
+        f64::from(self.0.cast_signed() >> 8) / f64::from(1_u32 << 23)
     }
 }
 

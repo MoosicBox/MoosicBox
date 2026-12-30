@@ -77,6 +77,13 @@ pub const POINTERS: [u8; 64] = [
     15, 15, 15, 15, 15, 15, 15, 15, 15,
 ];
 
+/// The same for the adaptive hybrid transform (table E.2.1).
+pub const HYBRID_POINTERS: [u8; 64] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 8, 8, 9, 9, 9, 10, 10, 10, 10, 11, 11, 11, 11, 12, 12, 12, 12,
+    13, 13, 13, 13, 14, 14, 14, 14, 15, 15, 15, 15, 16, 16, 16, 16, 17, 17, 17, 17, 18, 18, 18, 18,
+    18, 18, 18, 18, 19, 19, 19, 19, 19, 19, 19, 19, 19,
+];
+
 /// Table 6.6.
 pub const SLOW_DECAY: [i32; 4] = [0x0f, 0x11, 0x13, 0x15];
 /// Table 6.7.
@@ -97,3 +104,10 @@ pub const BIT_RATES: [u16; 19] = [
 
 /// The first bin of every rematrixing band, and the end of the last (tables 6.25 to 6.28).
 pub const REMATRIX_EDGES: [usize; 5] = [13, 25, 37, 61, BINS];
+
+/// The first bin of every sub-band of enhanced coupling, and the end of the last (table
+/// E.2.9).
+pub const ENHANCED_COUPLING_EDGES: [usize; 23] = [
+    13, 19, 25, 31, 37, 49, 61, 73, 85, 97, 109, 121, 133, 145, 157, 169, 181, 193, 205, 217, 229,
+    241, 253,
+];

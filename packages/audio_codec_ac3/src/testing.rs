@@ -1,6 +1,8 @@
 //! Writes syncframes for tests: random but valid ones that use every part of the syntax, with
 //! the coefficients they stand for. No encoder at hand uses all of it.
 
+pub mod enhanced;
+
 use crate::{
     allocation::{Channel, Delta, Parameters},
     bits::crc,
@@ -482,6 +484,7 @@ pub fn syncframe(shape: Shape, random: &mut Random) -> Option<Syncframe> {
                 } else {
                     &Delta::NONE
                 },
+                hybrid: false,
             }
             .allocate(&mut pointers[channel]);
         }
@@ -552,7 +555,7 @@ pub fn syncframe(shape: Shape, random: &mut Random) -> Option<Syncframe> {
     Some(Syncframe { data, blocks })
 }
 
-/// Sets both CRCs of a syncframe.
+/// Sets both CRCs of an AC-3 syncframe.
 pub fn seal(data: &mut [u8]) {
     let words = data.len() / 2;
     let (first, second) = data.split_at_mut((words / 2 + words / 8) * 2);

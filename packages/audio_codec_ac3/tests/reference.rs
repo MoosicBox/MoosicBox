@@ -4,9 +4,10 @@
 //! The streams come from two scripts, and tests are skipped where theirs was not run:
 //! `packages/video_pipeline/test_fixtures/generate.sh` and this crate's
 //! `test_fixtures/generate.sh`. Every decoder fills bands without bits with noise of its own,
-//! so audio is compared by its signal-to-noise ratio.
+//! so audio is compared by its signal-to-noise ratio. Commercial encoders leave much more to
+//! that noise, and to spectral extension, which adds its own; [`FATE`] says how much.
 //!
-//! `AC3_FIXTURES` can name another directory of `NAME.ac3` streams with `NAME.f32le`
+//! `AC3_FIXTURES` can name another directory of `NAME.ac3` or `NAME.eac3` streams with `NAME.f32le`
 //! references (decoded without dynamic range control); their ratios are printed.
 
 use std::{
@@ -15,20 +16,34 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use moosicbox_audio_codec_ac3::{Ac3Decoder, Ac3Header, Ac3Options, Downmix};
+use moosicbox_audio_codec_ac3::{Ac3Decoder, Ac3Header, Ac3Options, Downmix, Substream};
 use moosicbox_audio_pipeline::nodes::{AudioPacketDecoder, DecodedAudio};
 
 /// The least ratio in dB. The noise of two decoders in the same bands is about 50 dB below
 /// these streams' tones, and less at low bit rates.
 const LEAST: f64 = 30.0;
 
-/// Every `.ac3` file in `directory`, sorted.
+/// The E-AC-3 streams of FFmpeg's FATE suite: channels, and the least ratio over all of them
+/// together. The last but one is next to silent.
+const FATE: [(&str, usize, f64); 6] = [
+    ("coupling_aht", 6, 60.0),
+    ("csi_miami_5.1_256_spx_small", 6, 28.0),
+    ("csi_miami_stereo_128_spx_small", 2, 30.0),
+    ("matrix2_commentary1_stereo_192_small", 2, 38.0),
+    ("serenity_english_5.1_1536_small", 6, 10.0),
+    ("the_great_wall_7.1", 8, 40.0),
+];
+
+/// Every `.ac3` and `.eac3` file in `directory`, sorted.
 fn streams(directory: &Path) -> Vec<PathBuf> {
     let mut found: Vec<_> = fs::read_dir(directory)
         .into_iter()
         .flatten()
         .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension() == Some(OsStr::new("ac3")))
+        .filter(|path| {
+            let extension = path.extension();
+            [Some(OsStr::new("ac3")), Some(OsStr::new("eac3"))].contains(&extension)
+        })
         .collect();
     found.sort();
     found
@@ -43,7 +58,16 @@ fn decode(stream: &[u8], downmix: Option<Downmix>) -> Vec<Vec<f32>> {
     let mut planes: Vec<Vec<f32>> = vec![];
     let mut rest = stream;
     while !rest.is_empty() {
-        let (packet, after) = rest.split_at(Ac3Header::parse(rest).unwrap().frame_size);
+        // A syncframe, with all that depend on it.
+        let mut size = 0;
+        while let Some(next) = rest.get(size..).filter(|next| !next.is_empty()) {
+            let header = Ac3Header::parse(next).unwrap();
+            if size > 0 && matches!(header.substream, Substream::Independent(_)) {
+                break;
+            }
+            size += header.frame_size;
+        }
+        let (packet, after) = rest.split_at(size);
         rest = after;
         let mut audio = DecodedAudio::new();
         decoder.decode(packet, &mut audio).unwrap();
@@ -55,12 +79,15 @@ fn decode(stream: &[u8], downmix: Option<Downmix>) -> Vec<Vec<f32>> {
     planes
 }
 
-/// The signal-to-noise ratio of `stream`'s worst channel against the reference with
-/// `extension`, in dB.
+/// The powers of a channel of the reference, of its difference to the decoded one, and of the
+/// decoded one.
+type Powers = (f64, f64, f64);
+
+/// Compares every channel of `stream` with the reference with `extension`.
 ///
 /// ffmpeg mixes the two channels of a stereo down-mix into one with 3 dB less attenuation than
 /// it takes to never clip, which the standard asks for (clause 6.8.2).
-fn compare(stream: &Path, extension: &str, downmix: Option<Downmix>) -> f64 {
+fn powers(stream: &Path, extension: &str, downmix: Option<Downmix>) -> Vec<Powers> {
     let planes = decode(&fs::read(stream).unwrap(), downmix);
     let reference = fs::read(stream.with_extension(extension)).unwrap();
     let gain = match downmix {
@@ -80,18 +107,28 @@ fn compare(stream: &Path, extension: &str, downmix: Option<Downmix>) -> f64 {
         "{}",
         stream.display()
     );
-    let ratio = |(channel, plane): (usize, &Vec<f32>)| {
-        let (mut signal, mut noise) = (0.0, 0.0);
+    let compare = |(channel, plane): (usize, &Vec<f32>)| {
+        let (mut signal, mut noise, mut decoded) = (0.0, 0.0, 0.0);
         for (sample, frame) in plane.iter().zip(reference.chunks_exact(channels)) {
             signal += f64::from(frame[channel]).powi(2);
             noise += f64::from(frame[channel] - sample).powi(2);
+            decoded += f64::from(*sample).powi(2);
         }
-        10.0 * (signal / noise).log10()
+        (signal, noise, decoded)
     };
-    planes
+    planes.iter().enumerate().map(compare).collect()
+}
+
+fn decibels(ratio: f64) -> f64 {
+    10.0 * ratio.log10()
+}
+
+/// The signal-to-noise ratio of `stream`'s worst channel against the reference with
+/// `extension`, in dB.
+fn compare(stream: &Path, extension: &str, downmix: Option<Downmix>) -> f64 {
+    powers(stream, extension, downmix)
         .iter()
-        .enumerate()
-        .map(ratio)
+        .map(|(signal, noise, _)| decibels(signal / noise))
         .fold(f64::INFINITY, f64::min)
 }
 
@@ -103,7 +140,7 @@ fn every_layout_and_rate_matches_an_independent_decoder() {
         return;
     }
     let streams = streams(&directory);
-    assert!(streams.len() >= 14, "{} streams", streams.len());
+    assert!(streams.len() >= 28, "{} streams", streams.len());
     for stream in streams {
         let channels = decode(&fs::read(&stream).unwrap(), None).len();
         let check = |extension, downmix| {
@@ -117,6 +154,32 @@ fn every_layout_and_rate_matches_an_independent_decoder() {
         }
         if channels > 1 {
             check("mono.f32le", Some(Downmix::Mono));
+        }
+    }
+}
+
+#[test]
+fn commercial_enhanced_streams_match_an_independent_decoder() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("test_fixtures/generated/fate");
+    if !directory.exists() {
+        eprintln!("skipped: run test_fixtures/generate.sh");
+        return;
+    }
+    for (name, channels, least) in FATE {
+        let stream = directory.join(format!("{name}.eac3"));
+        let powers = powers(&stream, "f32le", None);
+        assert_eq!(powers.len(), channels, "{name}");
+        let sum = |part: fn(&Powers) -> f64| powers.iter().map(part).sum::<f64>();
+        let ratio = decibels(sum(|powers| powers.0) / sum(|powers| powers.1));
+        println!("{name}: {ratio:.1} dB");
+        assert!(ratio > least, "{name}: {ratio}");
+        // Whatever is noise has the right level, in every channel that can be heard.
+        let loudest = powers.iter().map(|powers| powers.0).fold(0.0, f64::max);
+        for (channel, (signal, _, decoded)) in powers.iter().enumerate() {
+            if *signal > loudest * 1e-6 {
+                let level = decibels(decoded / signal);
+                assert!(level.abs() < 0.5, "{name}, channel {channel}: {level} dB");
+            }
         }
     }
 }
