@@ -609,6 +609,20 @@ Tracked in bdvd's `docs/PLAN.md`; listed here for the APIs it needs.
       coefficients too many
     - Not decoded: DTS Express (LBR), more than 8 channels, replacement channel sets,
       14-bit and little-endian streams, `DTS:X` objects (the 7.1 base plays)
+    - TrueHD/MLP: done. `packages/audio_codec_truehd/`, own code: major sync and
+      presentations (`src/sync.rs`, `speakers.rs`), restart headers, code books, filters,
+      matrices and noise (`substream.rs`, `huffman.rs`, `noise.rs`);
+      `TrueHdDecoderFactory` (`src/pipeline.rs`) takes `Codec::TrueHd` for both
+    - Bit-exact against FFmpeg for all 34 streams of `tests/reference.rs`: three TrueHD
+      (one Atmos) and one MLP stream of its FATE suite, and 30 it encodes, in every
+      layout to 5.1 and rate to 192 kHz (`test_fixtures/generate.sh`, skipped when
+      absent). No check of the audio that the streams hold failed
+    - 9 unit, 11 synthetic-stream (`tests/synthetic.rs`, with a small encoder for noise
+      channels, checked blocks and the like) and 4 reference/pipeline tests
+    - Deviations: there is no public specification; field layouts and the noise table
+      are from the source of the `truehd` crate (Apache-2.0)
+    - Not decoded: Atmos objects and the 16-channel presentation (7.1 plays), MLP with
+      two sampling rates; AC-3 frames interleaved on Blu-rays are the demuxer's
 - [x] VC-1 decoder
     - `packages/video_codec_vc1/`, written from SMPTE ST 421 (no pure-Rust decoder
       exists): the Advanced profile with progressive, interlaced-frame and field
