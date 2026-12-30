@@ -1,0 +1,26 @@
+[package]
+authors     = { workspace = true }
+categories  = ["multimedia::audio"]
+description = "MoosicBox AC-3 (Dolby Digital) audio decoder"
+edition     = { workspace = true }
+keywords    = ["ac3", "audio", "codec", "decode", "dvd"]
+license     = { workspace = true }
+name        = "moosicbox_audio_codec_ac3"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.6.0"
+
+[package.metadata]
+examples = false
+
+[dependencies]
+moosicbox_audio_pipeline = { workspace = true }
+moosicbox_fft            = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+
+[features]
+default = []
+
+fail-on-warnings = ["moosicbox_audio_pipeline/fail-on-warnings"]
