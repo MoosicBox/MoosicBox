@@ -1,0 +1,30 @@
+[package]
+authors     = { workspace = true }
+categories  = ["data-structures", "multimedia::video"]
+description = "MoosicBox video pipeline models package"
+edition     = { workspace = true }
+keywords    = ["models", "pipeline", "stream", "transcode", "video"]
+license     = { workspace = true }
+name        = "moosicbox_video_pipeline_models"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.6.0"
+
+[package.metadata]
+examples = false
+
+[dependencies]
+moosicbox_media_models = { workspace = true, optional = true }
+serde                  = { workspace = true, features = ["alloc"], optional = true }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+serde_json        = { workspace = true, features = ["std"] }
+
+[features]
+default = ["serde"]
+
+fail-on-warnings = ["moosicbox_media_models?/fail-on-warnings"]
+
+media-models = ["dep:moosicbox_media_models"]
+serde        = ["dep:serde"]

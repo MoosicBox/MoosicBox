@@ -13570,6 +13570,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "moosicbox_video_pipeline_models"
+version = "0.6.0"
+dependencies = [
+ "moosicbox_media_models",
+ "pretty_assertions",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "moosicbox_ws"
 version = "0.6.0"
 dependencies = [

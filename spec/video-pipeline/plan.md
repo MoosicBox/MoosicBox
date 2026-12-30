@@ -14,9 +14,9 @@ Order follows the first consumer (bdvd, remote streaming with less data):
 4. Hardware decode, native rewrites of quarantined crates, MoosicBox's own
    segmented audio on the new writers (Phase 11)
 
-**Current Status:** 🔴 **Not started** - spec written (2026-12-22)
+**Current Status:** 🟡 **In progress** - Phase 1 complete (2026-12-29)
 
-**Completion Estimate:** 0% complete
+**Completion Estimate:** ~5% complete
 
 ## Status Legend
 
@@ -53,18 +53,37 @@ See `architecture.md` V1-V11. Resolved with the user (2026-12-22):
 - [ ] Baseline: bdvd's current libav transcode speed for one DVD and one
       Blu-ray title per rung, recorded here as the targets' reference
 
-## Phase 1: `moosicbox_video_pipeline_models` 🔴 **NOT STARTED**
+## Phase 1: `moosicbox_video_pipeline_models` ✅ **COMPLETE** (2026-12-29)
 
-- [ ] Package: clippy header, `fail-on-warnings`, `serde` feature, no I/O,
+- [x] Package: clippy header, `fail-on-warnings`, `serde` feature, no I/O,
       workspace member and dependency entry
-- [ ] `Rational`, `Timestamp` (exact rescale, ordering across bases)
-- [ ] `PixelFormat`, `ColorInfo`, `FrameSpec`, `FieldInfo` (progressive,
+    - `packages/video_pipeline/models/` (`Cargo.toml`, `README.md`, `src/lib.rs`);
+      `no_std` + `alloc` unless `media-models` is on; root `Cargo.toml` lists it in
+      both member lists and `[workspace.dependencies]`
+- [x] `Rational`, `Timestamp` (exact rescale, ordering across bases)
+    - `src/time.rs`: `i128` intermediates, `Rounding::{Nearest, Down, Up}`
+      (`rescale_with`), `from_duration`, `from_seconds` (segment boundaries per
+      track), `checked_add`/`checked_sub`; `Eq`/`Ord`/`Hash` by value across bases
+- [x] `PixelFormat`, `ColorInfo`, `FrameSpec`, `FieldInfo` (progressive,
       top/bottom first, repeat-field flags)
-- [ ] `VideoCodec`, `VideoStreamSpec`, `CodecConfig`, `EncoderSettings`
+    - `src/frame.rs`: 8/10-bit planar and semi-planar formats with `plane_size`;
+      H.273 code mappings; `ColorInfo::resolved_for_height` (NTSC/PAL/BT.709
+      defaults); `FrameSpec::display_aspect`/`square_pixel_width`
+- [x] `VideoCodec`, `VideoStreamSpec`, `CodecConfig`, `EncoderSettings`
       (rate control CQ/VBR/CBR, max rate, buffer, GOP/keyframe policy,
       profile/level), `Capabilities`
-- [ ] `media-models` feature: conversions to `moosicbox_media_models::VideoCodec`
-- [ ] Tests: rescale exactness and overflow, serde round trips
+    - `src/codec.rs` (Matroska codec IDs, `CodecConfig` per codec),
+      `src/encoder.rs` (`RateControl` with capped CQ, `KeyframePolicy::for_segments`,
+      `EncoderSettings::validate` → `InvalidSettings`),
+      `src/capabilities.rs` (`BackendKind`, `check_decode`/`check_encode` →
+      `Unsupported` "why not" reasons)
+- [x] `media-models` feature: conversions to `moosicbox_media_models::VideoCodec`
+    - `src/codec.rs`: `From<VideoCodec>` (MPEG-2/VC-1 → `Unknown`) and `TryFrom`
+      back (VP8/VP9/unknown refused)
+- [x] Tests: rescale exactness and overflow, serde round trips
+    - 36 unit tests (`cargo test -p moosicbox_video_pipeline_models --all-features`);
+      clippy clean with `fail-on-warnings` under `--all-features` and
+      `--no-default-features`
 
 ## Phase 2: `moosicbox_video_pipeline` Runtime 🔴 **NOT STARTED**
 
