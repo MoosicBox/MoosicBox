@@ -17,6 +17,7 @@ default-members = [
     "packages/arb",
     "packages/assert",
     "packages/async_service",
+    "packages/audio_codec_dts",
     "packages/audio_codec_lpcm",
     "packages/audio_decoder",
     "packages/audio_encoder",
@@ -278,6 +279,7 @@ members = [
     "packages/arb",
     "packages/assert",
     "packages/async_service",
+    "packages/audio_codec_dts",
     "packages/audio_codec_lpcm",
     "packages/audio_decoder",
     "packages/audio_encoder",
@@ -606,6 +608,7 @@ moosicbox_app_ws                   = { version = "0.6.0", default-features = fal
 moosicbox_arb                      = { version = "0.6.0", default-features = false, path = "packages/arb" }
 moosicbox_assert                   = { version = "0.6.0", default-features = false, path = "packages/assert" }
 moosicbox_async_service            = { version = "0.6.0", default-features = false, path = "packages/async_service" }
+moosicbox_audio_codec_dts          = { version = "0.6.0", default-features = false, path = "packages/audio_codec_dts" }
 moosicbox_audio_codec_lpcm         = { version = "0.6.0", default-features = false, path = "packages/audio_codec_lpcm" }
 moosicbox_audio_decoder            = { version = "0.6.0", default-features = false, path = "packages/audio_decoder" }
 moosicbox_audio_encoder            = { version = "0.6.0", default-features = false, path = "packages/audio_encoder" }

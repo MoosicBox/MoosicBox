@@ -1,0 +1,28 @@
+[package]
+authors     = { workspace = true }
+categories  = ["multimedia::audio"]
+description = "MoosicBox DTS and DTS-HD Master Audio decoder"
+edition     = { workspace = true }
+keywords    = ["audio", "codec", "decoder", "dts", "lossless"]
+license     = { workspace = true }
+name        = "moosicbox_audio_codec_dts"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.6.0"
+
+[package.metadata]
+examples = false
+
+[dependencies]
+moosicbox_audio_pipeline = { workspace = true }
+
+log       = { workspace = true }
+thiserror = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+
+[features]
+default = []
+
+fail-on-warnings = ["moosicbox_audio_pipeline/fail-on-warnings"]
