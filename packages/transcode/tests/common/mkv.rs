@@ -29,6 +29,12 @@ pub fn numbers(id: u32, children: &[(u32, u64)]) -> Vec<u8> {
     master(id, &children)
 }
 
+/// A `VobSub` track with the text of its `.idx` file.
+pub fn vobsub(number_: u64, idx: &str) -> Vec<u8> {
+    let private = element(0x63A2, idx.as_bytes());
+    track(number_, 17, "S_VOBSUB", 0, &[private])
+}
+
 /// A frame of a track.
 #[derive(Debug, Clone)]
 pub struct Block {

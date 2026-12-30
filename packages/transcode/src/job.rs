@@ -36,6 +36,7 @@ use crate::{
     segmenter::{Finished, FramePlan, OnSegment, Segmenter},
     sink::{InitSegment, MediaSegment, SegmentSink},
     source::VideoPackets,
+    subtitles::{DrawSubtitles, Subtitles},
     title::{Title, TitleVideo, demux},
 };
 
@@ -154,6 +155,7 @@ struct Rungs {
     converters: Arc<ConverterRegistry>,
     /// The threads a rung filters its frames with.
     threads: Threads,
+    subtitles: Option<Subtitles>,
     sink: Arc<dyn SegmentSink>,
     plan: FramePlan,
     video: TitleVideo,
@@ -241,6 +243,10 @@ impl Rungs {
         );
         let mut chain = Chain::from_tee(output).with_converters(Arc::clone(&self.converters));
         chain.push(ScaleNode::to_height(height).with_threads(self.threads));
+        if let Some(subtitles) = &self.subtitles {
+            // After scaling, so that they are sharp at every size.
+            chain.push(DrawSubtitles::new(subtitles.clone(), self.plan.timeline));
+        }
         let pipeline = chain.start(sink)?;
         Ok(Active {
             output: id,
@@ -366,6 +372,8 @@ impl Job {
     /// * [`Error::Timeline`] if the title cannot be cut into segments
     /// * [`Error::NoSuchSegments`] if `segments` is empty or goes past the title's last one
     /// * [`Error::NoAudioTrack`] if an audio rendition is of a track the title does not have
+    /// * [`Error::NoSubtitleTrack`] if the subtitles to draw are of a track the title does not
+    ///   have, or no PGS or `VobSub` bitmaps
     /// * [`Error::NoVideo`] if the plan has rungs and the title no video
     /// * [`Error::Input`] or [`Error::Container`] if the input cannot be read any more
     /// * [`Error::Video`] if the pipeline cannot be started
@@ -587,17 +595,30 @@ fn start_video(
             .ok_or_else(too_long)?,
         source: video.frame,
     };
+    let subtitles = plan
+        .subtitles
+        .map(|burn_in| {
+            title
+                .track(burn_in.track)
+                .and_then(|track| Subtitles::new(burn_in, track))
+                .ok_or(Error::NoSubtitleTrack(burn_in.track))
+        })
+        .transpose()?;
     let from: Timestamp = frames.window_start(segments.start).ok_or_else(too_long)?;
 
     let codecs = Arc::new(backends.video.clone());
     let finished = Arc::new(Finished::default());
-    let source = VideoPackets::new(
+    let mut source = VideoPackets::new(
         demux(title.input())?,
         video.track,
         video.stream.clone(),
         from,
         Arc::clone(&finished),
     );
+    if let Some(subtitles) = &subtitles {
+        let start = timeline.start(segments.start).ok_or_else(too_long)?;
+        source = source.with_subtitles(subtitles.clone(), start);
+    }
     let threads = rung_threads(plan.rungs.len());
     let (tee, outputs) = Tee::new(PortKind::Frames);
     let rungs = Arc::new(Rungs {
@@ -607,6 +628,7 @@ fn start_video(
         preference: backends.encoders.clone(),
         converters: Arc::new(converters(threads)),
         threads,
+        subtitles,
         sink,
         plan: frames,
         video,

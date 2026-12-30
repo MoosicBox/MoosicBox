@@ -12,6 +12,7 @@
 //!   enough, filters and encoders start afresh for every segment, and every frame has its
 //!   place on a grid that starts at the title's beginning (V5).
 //! * **Fields**: [`Title::detect_fields`] judges a whole title once; its plans keep the answer.
+//! * **Subtitles**: a bitmap track can be drawn into every rung, after scaling.
 //! * **Aligned**: all renditions are cut at the multiples of one segment length.
 //!
 //! See `spec/video-pipeline/architecture.md`.
@@ -34,6 +35,7 @@ mod rung;
 mod segmenter;
 mod sink;
 mod source;
+mod subtitles;
 mod title;
 
 pub use moosicbox_transcode_models as models;

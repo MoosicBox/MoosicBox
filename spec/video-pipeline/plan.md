@@ -447,9 +447,15 @@ Crates `packages/transcode/` (`moosicbox_transcode`) and `packages/transcode/mod
       call it; segments that are not whole are not delivered
 - [x] Decode once, tee to rungs; add/drop rungs at boundaries
     - `src/job.rs`: demux → decode → `src/segmenter.rs` (field filter, frames on a
-      constant-rate grid) → `Tee` → per rung scaling, `src/rung.rs` (encoder, fMP4).
+      constant-rate grid) → `Tee` → per rung `ScaleNode`, subtitles, `src/rung.rs`
+      (encoder, fMP4). `src/source.rs` is the Matroska source node.
       `Job::add_rung`/`drop_rung` take effect at the next segment; a rung that fails is
       detached and the others go on
+    - `src/detect.rs`: `Title::detect_fields` runs `ContentDetector` over the whole title,
+      for the plan's `FieldProcessing`; filters never judge for themselves
+    - `src/subtitles.rs`: `LadderPlan::subtitles` (`BurnIn`: track, forced only) draws a PGS or
+      VobSub track into all rungs after scaling. The source reads 1 s ahead, so a subtitle is
+      there before its frames even if it is stored after them
     - Audio renditions (`src/audio/`): each on a thread of its own, through chains of the audio
       pipeline (`DecodeNode` → `ChannelMap` → `Resample` → packet encoder)
 - [x] Start at any segment (seek, preroll, drop); deterministic boundaries
@@ -461,13 +467,15 @@ Crates `packages/transcode/` (`moosicbox_transcode`) and `packages/transcode/mod
       milliseconds; encoders are fed ahead by their delay, so no edit list is needed
 - [x] Tests: resumed and fresh runs byte-identical on overlap; all rungs share
       boundaries; audio renditions align
-    - `moosicbox_transcode_models`: 13 unit tests. `moosicbox_transcode`: 12 unit tests;
-      `tests/video.rs` (13) and `tests/audio.rs` (8) with toy codecs whose output shows any
+    - `moosicbox_transcode_models`: 13 unit tests. `moosicbox_transcode`: 13 unit tests;
+      `tests/video.rs` (15), `tests/subtitles.rs` (3) and `tests/audio.rs` (8) with toy codecs whose output shows any
       difference in what they were given, on threads and, with `simulator`, under 8 schedules
       of the deterministic simulator
-    - `tests/software.rs` (3, skipped without the Phase 0 fixtures): telecined and interlaced
+    - `tests/software.rs` (7, skipped without the Phase 0 fixtures): telecined and interlaced
       NTSC and PAL files through the MPEG-2 decoder and the software H.264 encoder, decoded
-      again: every picture is the source's of its time, and resumed runs are byte-identical
+      again: the right field processing is detected, every picture is the source's of its time,
+      DVD and Blu-ray subtitles (all, forced only) show when they should, and resumed runs are
+      byte-identical
     - `tests/sound.rs`: Opus and AAC decoded again are the source sample for sample, also where
       segments meet (at most 0.013 RMS off in any 10 ms of a sweep of amplitude 0.4). ffmpeg,
       by hand, plays the same files without a warning and with the same result
@@ -490,8 +498,11 @@ Notes and deviations:
   (features `aac`, `opus`).
 - A rung that is dropped and added again may send its new header before the last segment of its
   first run; the header is the same.
-- Open: only Matroska input; subtitle overlay (V6 has it optional, `SubtitleNode` exists);
-  audio renditions cannot join a running job; sample rates that are no multiple of 25 Hz are
+- Subtitles are the ladder's, not each rung's, so that switching rungs changes nothing. They do
+  not go through `SubtitleNode`, whose feed starts over at a seek and not at each segment. One
+  that appeared over 10 s before a segment is missing from it; one stored over 1 s after its
+  picture is left out.
+- Open: only Matroska input; audio renditions cannot join a running job; sample rates that are no multiple of 25 Hz are
   refused, and so is a rate that changes within a segment; AC-3 is wired (`Codec::Ac3`) but
   untested end to end until Phase 4 has its decoder; hardware encoders are untested here (no
   device); speed of a whole ladder is not measured.

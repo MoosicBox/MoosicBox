@@ -39,8 +39,8 @@ mod progress;
 mod timeline;
 
 pub use plan::{
-    AudioRendition, AudioRenditionCodec, FieldProcessing, InvalidPlan, LadderPlan, RenditionId,
-    VideoRung,
+    AudioRendition, AudioRenditionCodec, BurnIn, FieldProcessing, InvalidPlan, LadderPlan,
+    RenditionId, VideoRung,
 };
 pub use progress::Progress;
 pub use timeline::{InvalidTimeline, SegmentTimeline, UnitGrid};

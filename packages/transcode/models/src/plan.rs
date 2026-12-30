@@ -245,6 +245,18 @@ pub struct AudioRendition {
     pub kbps: NonZeroU32,
 }
 
+/// A subtitle track drawn into the video, for players that cannot draw its bitmaps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "SCREAMING_SNAKE_CASE"))]
+pub struct BurnIn {
+    /// The source's track, by the number its container gives it.
+    pub track: u64,
+    /// Whether to draw only what is marked to be shown even when subtitles are off (foreign
+    /// dialogue, signs).
+    pub forced_only: bool,
+}
+
 /// What to make of one source.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -254,6 +266,8 @@ pub struct LadderPlan {
     pub segment_seconds: NonZeroU8,
     /// What to do about interlacing, once for all rungs.
     pub fields: FieldProcessing,
+    /// The subtitles to draw into every rung: all show the same, so that players can switch.
+    pub subtitles: Option<BurnIn>,
     /// The video rungs.
     pub rungs: Vec<VideoRung>,
     /// The audio renditions.
@@ -267,6 +281,7 @@ impl LadderPlan {
         Self {
             segment_seconds,
             fields: FieldProcessing::Progressive,
+            subtitles: None,
             rungs: Vec::new(),
             audio: Vec::new(),
         }

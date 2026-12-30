@@ -12,14 +12,14 @@ use std::{
 };
 
 use common::{Store, plan, rung};
-use moosicbox_matroska::Demuxer;
+use moosicbox_matroska::{Demuxer, TrackKind};
 use moosicbox_mp4::{InitSegment, SampleEntry};
 use moosicbox_transcode::{
     Backends, Job, MediaRead, Title,
-    models::{FieldProcessing, LadderPlan},
+    models::{BurnIn, FieldProcessing, LadderPlan},
 };
 use moosicbox_video_codec_mpeg2::{Mpeg2Decoder, Mpeg2DecoderFactory};
-use moosicbox_video_decoder_h264_soft::{DecoderOptions, H264Decoder, Packet};
+use moosicbox_video_decoder_h264_soft::{DecoderOptions, H264Decoder, H264DecoderFactory, Packet};
 use moosicbox_video_encoder_h264_soft::H264EncoderFactory;
 use moosicbox_video_pipeline::{
     CodecRegistry,
@@ -42,6 +42,7 @@ fn fixture(name: &str) -> Option<PathBuf> {
 fn backends() -> Backends {
     let mut video = CodecRegistry::new();
     video.register_decoder(Mpeg2DecoderFactory::default());
+    video.register_decoder(H264DecoderFactory::default());
     video.register_encoder(H264EncoderFactory::default());
     Backends {
         video,
@@ -215,4 +216,84 @@ fn interlaced_ntsc() {
 fn interlaced_pal() {
     let video = FieldProcessing::Deinterlace;
     check_ladder("mkv_mpeg2_pal_ac3.mkv", video, 50, 400);
+}
+
+/// Draws the subtitles of `file` and checks when they show. The fixtures have one from 0.25 s
+/// to 1 s and a forced one from 1.25 s to 1.75 s, both below the middle.
+fn check_subtitles(file: &str, forced_only: bool) {
+    let Some(path) = fixture(file) else {
+        return;
+    };
+    let input = move || Ok(Box::new(File::open(&path)?) as Box<dyn MediaRead>);
+    let backends = backends();
+    let title = Title::open(Arc::new(input), &backends.video, &backends.decoders).unwrap();
+    let subtitle = |x: &&moosicbox_matroska::Track| x.kind == TrackKind::Subtitle;
+    let track = title.tracks().iter().find(subtitle).unwrap().number;
+    let mut plan = plan(&[rung("a", 240)]);
+    plan.rungs[0].rate_control = RateControl::Vbr {
+        target_kbps: NonZeroU32::new(3_000).unwrap(),
+        max_kbps: NonZeroU32::new(5_000).unwrap(),
+    };
+    let count = title.timeline(&plan).unwrap().segment_count();
+    let plain = played(&make(&title, &plan, 0..count), "a", 0..count);
+    let clock = 1_000 * i64::try_from(plain.len()).unwrap() / title_millis(&title);
+    // How much the cells of `rows` differ the most, across the middle.
+    let most = |a: &[f64], b: &[f64], rows: Range<usize>| {
+        rows.flat_map(|row| (14..18).map(move |column| row * GRID.0 + column))
+            .map(|cell| (a[cell] - b[cell]).abs())
+            .fold(0.0, f64::max)
+    };
+    let shown = if forced_only {
+        &[1_250..1_750][..]
+    } else {
+        &[250..1_000, 1_250..1_750]
+    };
+    plan.subtitles = Some(BurnIn { track, forced_only });
+    let whole = make(&title, &plan, 0..count);
+    if !forced_only {
+        let resumed = make(&title, &plan, 1..count);
+        assert!(resumed.segment("a", 1) == whole.segment("a", 1));
+    }
+    let burnt = played(&whole, "a", 0..count);
+    assert_eq!(burnt.len(), plain.len());
+    for (index, ((_, plain), (_, burnt))) in plain.iter().zip(&burnt).enumerate() {
+        let millis = i64::try_from(index).unwrap() * 1_000 / clock;
+        // Not where the rounding of times decides.
+        let near = |x: &Range<i64>| (millis - x.start).abs() < 50 || (millis - x.end).abs() < 50;
+        if shown.iter().any(near) {
+            continue;
+        }
+        let visible = shown.iter().any(|x| x.contains(&millis));
+        let (inside, above) = (most(plain, burnt, 20..23), most(plain, burnt, 0..19));
+        assert_eq!(inside > 5.0, visible, "at {millis} ms: {inside}");
+        assert!(above < 2.0, "at {millis} ms: {above}");
+    }
+}
+
+fn title_millis(title: &Title) -> i64 {
+    let duration = title.duration().unwrap();
+    duration
+        .rescale(moosicbox_video_pipeline::models::Rational::MILLISECONDS)
+        .unwrap()
+        .ticks()
+}
+
+#[test]
+fn dvd_subtitles_are_drawn() {
+    check_subtitles("mkv_mpeg2_telecine_ac3.mkv", false);
+}
+
+#[test]
+fn forced_dvd_subtitles_are_drawn() {
+    check_subtitles("mkv_mpeg2_telecine_ac3.mkv", true);
+}
+
+#[test]
+fn bluray_subtitles_are_drawn() {
+    check_subtitles("mkv_h264_ac3.mkv", false);
+}
+
+#[test]
+fn forced_bluray_subtitles_are_drawn() {
+    check_subtitles("mkv_h264_ac3.mkv", true);
 }

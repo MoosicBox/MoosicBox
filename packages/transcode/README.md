@@ -13,6 +13,8 @@ of any tracks in Opus or AAC.
   when the container rounds times
 - `Title::detect_fields` looks at the whole title once to tell whether its plans must
   deinterlace or restore film
+- A PGS (Blu-ray) or VobSub (DVD) subtitle track can be drawn into the video, sharp at
+  every size, all of it or only its forced pictures
 - The host gives the input and takes the segments (`SegmentSink`); caching and
   sharing jobs are its business
 

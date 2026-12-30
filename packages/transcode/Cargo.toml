@@ -18,6 +18,8 @@ moosicbox_audio_encoder    = { workspace = true, optional = true }
 moosicbox_audio_pipeline   = { workspace = true, features = ["resample"] }
 moosicbox_matroska         = { workspace = true }
 moosicbox_mp4              = { workspace = true }
+moosicbox_subtitle_pgs     = { workspace = true }
+moosicbox_subtitle_vobsub  = { workspace = true }
 moosicbox_transcode_models = { workspace = true }
 moosicbox_video_filters    = { workspace = true }
 moosicbox_video_pipeline   = { workspace = true }
@@ -49,6 +51,8 @@ fail-on-warnings = [
     "moosicbox_audio_pipeline/fail-on-warnings",
     "moosicbox_matroska/fail-on-warnings",
     "moosicbox_mp4/fail-on-warnings",
+    "moosicbox_subtitle_pgs/fail-on-warnings",
+    "moosicbox_subtitle_vobsub/fail-on-warnings",
     "moosicbox_transcode_models/fail-on-warnings",
     "moosicbox_video_filters/fail-on-warnings",
     "moosicbox_video_pipeline/fail-on-warnings",

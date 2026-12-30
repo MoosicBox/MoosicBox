@@ -33,6 +33,9 @@ pub enum Error {
     /// The title has no audio track of this number.
     #[error("the title has no audio track {0}")]
     NoAudioTrack(u64),
+    /// The title has no subtitle track of this number whose bitmaps can be drawn.
+    #[error("the title has no bitmap subtitle track {0}")]
+    NoSubtitleTrack(u64),
     /// The job starts after it ends, or past the title's last segment.
     #[error("segments {from} to {until} are not in a title of {count}")]
     NoSuchSegments {
