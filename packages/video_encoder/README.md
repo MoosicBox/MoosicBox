@@ -3,6 +3,8 @@
 What the video encoder backends of the MoosicBox video pipeline share, so that
 each backend holds only what is particular to it. See `spec/video-pipeline/`.
 
+- `Encoder`: what a backend implements, and `PipelineEncoder`, which makes the
+  pipeline's `VideoEncoder` of it
 - `InputFrame`: borrowed planar or semi-planar pictures, copied row by row into
   whatever layout and pitch a backend wants
 - `EncodedPacket` and `EncodeError`: what comes out

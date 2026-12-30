@@ -13636,6 +13636,7 @@ name = "moosicbox_video_encoder"
 version = "0.6.0"
 dependencies = [
  "moosicbox_video_codec_config",
+ "moosicbox_video_pipeline",
  "moosicbox_video_pipeline_models",
  "pretty_assertions",
  "thiserror 2.0.21",
@@ -13648,6 +13649,7 @@ dependencies = [
  "moosicbox_video_codec_config",
  "moosicbox_video_decoder_h264_soft",
  "moosicbox_video_encoder",
+ "moosicbox_video_pipeline",
  "moosicbox_video_pipeline_models",
  "oxideav-h264",
  "pretty_assertions",
@@ -13659,6 +13661,7 @@ version = "0.6.0"
 dependencies = [
  "moosicbox_video_codec_config",
  "moosicbox_video_encoder",
+ "moosicbox_video_pipeline",
  "moosicbox_video_pipeline_models",
  "pretty_assertions",
  "rav1e",

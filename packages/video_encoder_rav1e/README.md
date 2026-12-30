@@ -27,8 +27,10 @@ several times as fast. A build that has `nasm` turns them on with
 
 ## Usage
 
+In a pipeline, register `Av1EncoderFactory` with the `CodecRegistry`. On its own:
+
 ```rust
-use moosicbox_video_encoder::{EncodeError, InputFrame};
+use moosicbox_video_encoder::{EncodeError, Encoder, InputFrame};
 use moosicbox_video_encoder_rav1e::{Av1Encoder, EncoderOptions};
 use moosicbox_video_pipeline_models::EncoderSettings;
 

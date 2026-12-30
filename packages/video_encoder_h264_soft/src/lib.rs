@@ -17,5 +17,5 @@ mod encoder;
 mod settings;
 mod slice;
 
-pub use encoder::{EncoderOptions, H264Encoder};
+pub use encoder::{EncoderOptions, H264Encoder, H264EncoderFactory};
 pub use settings::{BACKEND_NAME, capabilities};

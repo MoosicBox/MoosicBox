@@ -4,11 +4,12 @@ use std::num::{NonZeroU32, NonZeroUsize};
 
 use moosicbox_video_codec_config::avc::{AvcConfig, SpsInfo};
 use moosicbox_video_decoder_h264_soft::{DecoderOptions, H264Decoder, Packet};
-use moosicbox_video_encoder::{EncodeError, EncodedPacket, synthetic};
-use moosicbox_video_encoder_h264_soft::{EncoderOptions, H264Encoder};
+use moosicbox_video_encoder::{EncodeError, EncodedPacket, Encoder, synthetic};
+use moosicbox_video_encoder_h264_soft::{EncoderOptions, H264Encoder, H264EncoderFactory};
+use moosicbox_video_pipeline::{BackendPreference, CodecRegistry, FramePool};
 use moosicbox_video_pipeline_models::{
     CodecConfig, CodecProfile, ColorInfo, EncoderSettings, EncoderSpeed, FrameSpec, KeyframePolicy,
-    PixelFormat, RateControl, Rational, VideoCodec,
+    PixelFormat, RateControl, Rational, Timestamp, VideoCodec,
 };
 use pretty_assertions::assert_eq;
 
@@ -248,4 +249,35 @@ fn misuse_is_an_error() {
     assert_eq!(encoder.send(&frame, false), Err(EncodeError::Flushed));
     assert!(encoder.receive().unwrap().key);
     assert_eq!(encoder.receive(), None);
+}
+
+#[test]
+fn the_registry_opens_it_for_the_pipeline() {
+    let settings = settings(0);
+    let mut registry = CodecRegistry::new();
+    registry.register_encoder(H264EncoderFactory::default());
+    let mut encoder = registry
+        .open_encoder(&settings, &BackendPreference::any())
+        .unwrap()
+        .codec;
+    let pool = FramePool::default();
+    let mut keys = Vec::new();
+    for index in 0..6 {
+        let pts = Timestamp::new(index, settings.frame_rate.inverse());
+        let frame = pool.black_frame(settings.frame, pts).unwrap();
+        encoder.send(frame, index == 4).unwrap();
+    }
+    encoder.flush().unwrap();
+    while let Some(packet) = encoder.receive().unwrap() {
+        keys.push(packet.keyframe);
+    }
+    assert_eq!(keys, [true, false, false, false, true, false]);
+
+    let mut other = settings;
+    other.frame.format = PixelFormat::Yuv444p;
+    assert!(
+        registry
+            .open_encoder(&other, &BackendPreference::any())
+            .is_err()
+    );
 }

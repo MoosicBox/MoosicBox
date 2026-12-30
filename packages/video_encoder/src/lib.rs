@@ -1,20 +1,21 @@
 //! What the video encoder backends of the `MoosicBox` video pipeline share: the frames they
 //! take, the packets they give, where keyframes go, and how timestamps survive reordering.
 //!
-//! A backend offers `open(&EncoderSettings)`, `config()`, `send(&InputFrame, force_key)`,
-//! `receive()` and `flush()`, all in terms of these types, so the pipeline's encoder trait is
-//! a thin layer over any of them.
+//! A backend implements [`Encoder`] in terms of these types, and [`PipelineEncoder`] makes the
+//! pipeline's `VideoEncoder` of it.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
 mod frame;
+mod pipeline;
 mod schedule;
 #[cfg(feature = "synthetic")]
 pub mod synthetic;
 
 pub use frame::{InputFrame, Plane};
+pub use pipeline::{Encoder, PipelineEncoder};
 pub use schedule::{KeySchedule, PacketTimes, Timeline};
 
 use moosicbox_video_codec_config::{ConfigError, level};

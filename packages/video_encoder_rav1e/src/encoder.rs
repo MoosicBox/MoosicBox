@@ -3,13 +3,16 @@
 use std::{collections::VecDeque, fmt, num::NonZeroUsize};
 
 use moosicbox_video_codec_config::av1::{self, Av1Config};
-use moosicbox_video_encoder::{EncodeError, EncodedPacket, InputFrame, Timeline};
-use moosicbox_video_pipeline_models::{CodecConfig, EncoderSettings, PixelFormat};
+use moosicbox_video_encoder::{
+    EncodeError, EncodedPacket, Encoder, InputFrame, PipelineEncoder, Timeline,
+};
+use moosicbox_video_pipeline::{EncoderFactory, Result as PipelineResult, VideoEncoder};
+use moosicbox_video_pipeline_models::{Capabilities, CodecConfig, EncoderSettings, PixelFormat};
 use rav1e::prelude::Config;
 
 use crate::{
     coder::{Coder, Unit, start},
-    settings::encoder_config,
+    settings::{BACKEND_NAME, capabilities, encoder_config},
 };
 
 /// How the encoder runs.
@@ -102,22 +105,14 @@ impl Av1Encoder {
             flushed: false,
         })
     }
+}
 
-    /// The `av1C` record for the init segment.
-    #[must_use]
-    pub const fn config(&self) -> &CodecConfig {
+impl Encoder for Av1Encoder {
+    fn config(&self) -> &CodecConfig {
         &self.config
     }
 
-    /// Encodes `frame`, as a key frame if `force_key`.
-    ///
-    /// # Errors
-    ///
-    /// * [`EncodeError::Flushed`] after [`Self::flush`]
-    /// * [`EncodeError::Frame`] if the frame has another shape than the settings say, or its
-    ///   time does not follow the frame before
-    /// * [`EncodeError::Backend`] if the crate fails
-    pub fn send(&mut self, frame: &InputFrame<'_>, force_key: bool) -> Result<(), EncodeError> {
+    fn send(&mut self, frame: &InputFrame<'_>, force_key: bool) -> Result<(), EncodeError> {
         if self.flushed {
             return Err(EncodeError::Flushed);
         }
@@ -138,21 +133,17 @@ impl Av1Encoder {
         self.keep()
     }
 
-    /// The next packet, if one is ready.
-    pub fn receive(&mut self) -> Option<EncodedPacket> {
+    fn receive(&mut self) -> Option<EncodedPacket> {
         self.packets.pop_front()
     }
 
-    /// Ends the stream: the frames held back for looking ahead become packets.
-    ///
-    /// # Errors
-    ///
-    /// * [`EncodeError::Backend`] if the crate fails
-    pub fn flush(&mut self) -> Result<(), EncodeError> {
+    fn flush(&mut self) -> Result<(), EncodeError> {
         self.flushed = true;
         self.end_run()
     }
+}
 
+impl Av1Encoder {
     fn end_run(&mut self) -> Result<(), EncodeError> {
         if let Some(mut coder) = self.coder.take() {
             coder.finish(&mut self.units)?;
@@ -173,5 +164,34 @@ impl Av1Encoder {
             });
         }
         Ok(())
+    }
+}
+
+/// Opens [`Av1Encoder`]s for the pipeline's codec registry.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Av1EncoderFactory {
+    options: EncoderOptions,
+}
+
+impl Av1EncoderFactory {
+    /// A factory whose encoders run with `options`.
+    #[must_use]
+    pub const fn new(options: EncoderOptions) -> Self {
+        Self { options }
+    }
+}
+
+impl EncoderFactory for Av1EncoderFactory {
+    fn name(&self) -> &'static str {
+        BACKEND_NAME
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        capabilities()
+    }
+
+    fn open(&self, settings: &EncoderSettings) -> PipelineResult<Box<dyn VideoEncoder>> {
+        let encoder = Av1Encoder::open(settings, self.options)?;
+        Ok(Box::new(PipelineEncoder::new(encoder, settings.frame_rate)))
     }
 }

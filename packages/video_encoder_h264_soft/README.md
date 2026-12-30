@@ -21,8 +21,10 @@ moosicbox_video_encoder_h264_soft = "0.6.0"
 
 ## Usage
 
+In a pipeline, register `H264EncoderFactory` with the `CodecRegistry`. On its own:
+
 ```rust
-use moosicbox_video_encoder::{EncodeError, InputFrame};
+use moosicbox_video_encoder::{EncodeError, Encoder, InputFrame};
 use moosicbox_video_encoder_h264_soft::{EncoderOptions, H264Encoder};
 use moosicbox_video_pipeline_models::EncoderSettings;
 

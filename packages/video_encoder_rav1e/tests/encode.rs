@@ -5,11 +5,12 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use moosicbox_video_codec_config::av1::{
     Av1Config, OBU_SEQUENCE_HEADER, OBU_TEMPORAL_DELIMITER, obus,
 };
-use moosicbox_video_encoder::{EncodeError, EncodedPacket, synthetic};
-use moosicbox_video_encoder_rav1e::{Av1Encoder, EncoderOptions};
+use moosicbox_video_encoder::{EncodeError, EncodedPacket, Encoder, synthetic};
+use moosicbox_video_encoder_rav1e::{Av1Encoder, Av1EncoderFactory, EncoderOptions};
+use moosicbox_video_pipeline::{BackendPreference, CodecRegistry, FramePool};
 use moosicbox_video_pipeline_models::{
     CodecConfig, ColorInfo, EncoderSettings, EncoderSpeed, FrameSpec, KeyframePolicy, PixelFormat,
-    RateControl, Rational, VideoCodec,
+    RateControl, Rational, Timestamp, VideoCodec,
 };
 use pretty_assertions::assert_eq;
 
@@ -181,4 +182,35 @@ fn misuse_is_an_error() {
         Av1Encoder::open(&low, EncoderOptions::default()),
         Err(EncodeError::Backend(_))
     ));
+}
+
+#[test]
+fn the_registry_opens_it_for_the_pipeline() {
+    let settings = settings(0);
+    let mut registry = CodecRegistry::new();
+    registry.register_encoder(Av1EncoderFactory::default());
+    let mut encoder = registry
+        .open_encoder(&settings, &BackendPreference::any())
+        .unwrap()
+        .codec;
+    let pool = FramePool::default();
+    let mut keys = Vec::new();
+    for index in 0..6 {
+        let pts = Timestamp::new(index, settings.frame_rate.inverse());
+        let frame = pool.black_frame(settings.frame, pts).unwrap();
+        encoder.send(frame, index == 4).unwrap();
+    }
+    encoder.flush().unwrap();
+    while let Some(packet) = encoder.receive().unwrap() {
+        keys.push(packet.keyframe);
+    }
+    assert_eq!(keys, [true, false, false, false, true, false]);
+
+    let mut other = settings;
+    other.frame.format = PixelFormat::Yuv444p;
+    assert!(
+        registry
+            .open_encoder(&other, &BackendPreference::any())
+            .is_err()
+    );
 }

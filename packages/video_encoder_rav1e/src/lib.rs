@@ -16,5 +16,5 @@ mod coder;
 mod encoder;
 mod settings;
 
-pub use encoder::{Av1Encoder, EncoderOptions};
+pub use encoder::{Av1Encoder, Av1EncoderFactory, EncoderOptions};
 pub use settings::{BACKEND_NAME, capabilities};

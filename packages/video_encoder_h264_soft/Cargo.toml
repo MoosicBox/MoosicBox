@@ -16,6 +16,7 @@ examples = false
 [dependencies]
 moosicbox_video_codec_config    = { workspace = true }
 moosicbox_video_encoder         = { workspace = true }
+moosicbox_video_pipeline        = { workspace = true }
 moosicbox_video_pipeline_models = { workspace = true }
 
 oxideav-h264 = { workspace = true }
@@ -32,5 +33,6 @@ default = []
 fail-on-warnings = [
     "moosicbox_video_codec_config/fail-on-warnings",
     "moosicbox_video_encoder/fail-on-warnings",
+    "moosicbox_video_pipeline/fail-on-warnings",
     "moosicbox_video_pipeline_models/fail-on-warnings",
 ]

@@ -3,12 +3,15 @@
 use std::{collections::VecDeque, fmt, num::NonZeroUsize, thread};
 
 use moosicbox_video_codec_config::avc::{self, AvcConfig, SpsInfo};
-use moosicbox_video_encoder::{EncodeError, EncodedPacket, InputFrame, Timeline};
-use moosicbox_video_pipeline_models::{CodecConfig, EncoderSettings};
+use moosicbox_video_encoder::{
+    EncodeError, EncodedPacket, Encoder, InputFrame, PipelineEncoder, Timeline,
+};
+use moosicbox_video_pipeline::{EncoderFactory, Result as PipelineResult, VideoEncoder};
+use moosicbox_video_pipeline_models::{Capabilities, CodecConfig, EncoderSettings};
 use oxideav_h264::encoder::session::{EncoderSession, SessionConfig, SessionFrame};
 
 use crate::{
-    settings::{codec_config, session_config},
+    settings::{BACKEND_NAME, capabilities, codec_config, session_config},
     slice::{idr_pic_id, with_idr_pic_id},
 };
 
@@ -98,22 +101,14 @@ impl H264Encoder {
             flushed: false,
         })
     }
+}
 
-    /// The `avcC` record for the init segment.
-    #[must_use]
-    pub const fn config(&self) -> &CodecConfig {
+impl Encoder for H264Encoder {
+    fn config(&self) -> &CodecConfig {
         &self.config
     }
 
-    /// Encodes `frame`, as a keyframe if `force_key`.
-    ///
-    /// # Errors
-    ///
-    /// * [`EncodeError::Flushed`] after [`Self::flush`]
-    /// * [`EncodeError::Frame`] if the frame has another shape than the settings say, or its
-    ///   time does not follow the frame before
-    /// * [`EncodeError::Output`] if the crate produced a stream that cannot be read
-    pub fn send(&mut self, frame: &InputFrame<'_>, force_key: bool) -> Result<(), EncodeError> {
+    fn send(&mut self, frame: &InputFrame<'_>, force_key: bool) -> Result<(), EncodeError> {
         if self.flushed {
             return Err(EncodeError::Flushed);
         }
@@ -131,17 +126,11 @@ impl H264Encoder {
         self.keep(coded)
     }
 
-    /// The next packet, if one is ready.
-    pub fn receive(&mut self) -> Option<EncodedPacket> {
+    fn receive(&mut self) -> Option<EncodedPacket> {
         self.packets.pop_front()
     }
 
-    /// Ends the stream: the frames held back for reordering become packets.
-    ///
-    /// # Errors
-    ///
-    /// * [`EncodeError::Output`] if the crate produced a stream that cannot be read
-    pub fn flush(&mut self) -> Result<(), EncodeError> {
+    fn flush(&mut self) -> Result<(), EncodeError> {
         if self.flushed {
             return Ok(());
         }
@@ -149,7 +138,9 @@ impl H264Encoder {
         let rest = self.session.finish();
         self.keep(rest)
     }
+}
 
+impl H264Encoder {
     fn keep(&mut self, coded: Vec<SessionFrame>) -> Result<(), EncodeError> {
         for picture in coded {
             let mut stream = picture.annex_b;
@@ -174,5 +165,34 @@ impl H264Encoder {
             });
         }
         Ok(())
+    }
+}
+
+/// Opens [`H264Encoder`]s for the pipeline's codec registry.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct H264EncoderFactory {
+    options: EncoderOptions,
+}
+
+impl H264EncoderFactory {
+    /// A factory whose encoders run with `options`.
+    #[must_use]
+    pub const fn new(options: EncoderOptions) -> Self {
+        Self { options }
+    }
+}
+
+impl EncoderFactory for H264EncoderFactory {
+    fn name(&self) -> &'static str {
+        BACKEND_NAME
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        capabilities()
+    }
+
+    fn open(&self, settings: &EncoderSettings) -> PipelineResult<Box<dyn VideoEncoder>> {
+        let encoder = H264Encoder::open(settings, self.options)?;
+        Ok(Box::new(PipelineEncoder::new(encoder, settings.frame_rate)))
     }
 }
