@@ -142,20 +142,61 @@ Deviations and additions to the architecture:
 - Not carried over from the audio runtime, as nothing here needs them yet: async sources,
   taps, live graph edits, pausing, and the process-wide pipeline registry.
 
-## Phase 3: Containers 🔴 **NOT STARTED**
+## Phase 3: Containers ✅ **COMPLETE** (2026-12-30)
 
-- [ ] `moosicbox_matroska`: EBML reader (vint, sizes, unknown-size clusters),
+- [x] `moosicbox_matroska`: EBML reader (vint, sizes, unknown-size clusters),
       Segment/Info/Tracks/Cues/Clusters, SimpleBlock/BlockGroup, Xiph/EBML/fixed
       lacing, codec private per track, seek by Cues; pipeline source per track;
       fuzz target
-- [ ] `moosicbox_mp4`: fMP4 writer — `ftyp`/`moov` (`mvhd`, `trak`, `mvex`/`trex`),
+    - `packages/matroska/src/ebml.rs` (vints, element headers, a buffered stream that checks
+      bounds before allocating), `src/track.rs` (`Track`: `CodecConfig`, exact frame rates,
+      sample aspect, colour, field order, codec delay; zlib through `switchy_deflate`, and
+      header stripping), `src/block.rs` (lacing), `src/demuxer.rs` (`Demuxer::next_packet`/
+      `packets`/`select_tracks`/`seek`/`rewind`, timestamps in the file's `TimestampScale`)
+    - `seek` lands on the last keyframe at or before a time. Cues that the seek head does not
+      announce are looked for behind the clusters; files without Cues for the track are
+      scanned by block headers
+    - Fuzzing: `tests/fuzz.rs` (see the deviations)
+- [x] `moosicbox_mp4`: fMP4 writer — `ftyp`/`moov` (`mvhd`, `trak`, `mvex`/`trex`),
       sample entries `avc1`/`hvc1`/`av01`/`mp4a`(`esds`)/`Opus`(`dOps`),
       `moof`(`mfhd`, `tfhd`, absolute `tfdt`, `trun` with sizes/durations/flags/
       composition offsets) + `mdat`; a reader for tests
-- [ ] `moosicbox_hls`: master and VOD media playlists; RFC 6381 codec strings
+    - `packages/mp4/src/init.rs` (`InitSegment`, `Track`, `Edit` for encoder priming),
+      `src/entry.rs` (sample entries, `colr`, `pasp`; `OpusConfig::from_opus_head`),
+      `src/fragment.rs` (`Fragment`; `TrackFragment::from_timed` rounds every decoding time on
+      its own, so a frame has one time in whichever run it is, V5), `src/reader.rs` and
+      `src/boxes.rs` (`InitSegment::from_bytes`, `Fragment::read_all`, `Boxes`)
+- [x] `moosicbox_hls`: master and VOD media playlists; RFC 6381 codec strings
       (`avc1.PPCCLL`, `hvc1.…`, `av01.P.LLT.DD`, `mp4a.40.2`, `opus`)
-- [ ] Tests: MKV fixtures demuxed to the reference packet list; fMP4 box-level
+    - `packages/hls/src/master.rs` (`MasterPlaylist`, `Variant`, `AudioRendition`),
+      `src/media.rs` (`MediaPlaylist`), `src/codecs.rs`; contradictions and texts that would
+      break out of their attribute are refused
+- [x] Tests: MKV fixtures demuxed to the reference packet list; fMP4 box-level
       checks and mux→read round trip; playlist golden files
+    - `matroska`: 12 unit tests, 19 in `tests/demux.rs` on files from the writer in
+      `tests/common`, 3 fuzz properties, 1 over the generated fixtures, 1 doc test
+    - `mp4`: 14 tests in `tests/write.rs` (box level, round trip, refusals), 7 in
+      `tests/read.rs` (2 fuzz properties), 1 doc test
+    - `hls`: 5 unit tests of codec strings, 5 in `tests/playlists.rs` (golden texts,
+      refusals), 1 doc test
+    - Checked once by hand with FFmpeg 6.1: packets of eight MKV files (MPEG-2, H.264, HEVC,
+      AV1, AC-3, FLAC, AAC, Opus; live and unseekable layouts) equal ffprobe's; three of them
+      written as fMP4 (H.264, HEVC and AV1, with Opus or AAC) decode to the same pictures
+
+Deviations and what is open:
+
+- No pipeline source node: the container crates do not depend on the runtime. A source per
+  track is one `Demuxer` with `select_tracks`; the node around it belongs to the crate that
+  uses both (`moosicbox_transcode`, Phase 8).
+- The fuzz targets are `proptest` properties (as in `moosicbox_opus_native`), as the workspace
+  has no `cargo fuzz` setup; `PROPTEST_CASES` makes them run longer.
+- Phase 0's fixtures do not exist yet, so `packages/matroska/tests/fixtures.rs` skips. The
+  script should put the output of `ffprobe -v error -show_entries
+  packet=stream_index,pts,size,flags -of csv=p=0` next to each file, as
+  `<file>.packets.csv`; the test compares it with the demuxer's packets.
+- Matroska stores no decoding times, so whoever muxes its video as it is has to derive them.
+- Chapters, block additions (Dolby Vision layers) and HDR mastering metadata are not read, and
+  `av01` strings leave out the optional colour fields, which players take for BT.709.
 
 ## Phase 4: Audio for A/V 🔴 **NOT STARTED**
 
