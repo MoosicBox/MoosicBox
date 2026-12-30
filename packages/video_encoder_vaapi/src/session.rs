@@ -117,9 +117,6 @@ impl Session {
             },
         };
         session.create_config(offer, rate_control)?;
-        let mut surfaces = [INVALID_ID; PICTURES + 1];
-        session.create_surfaces(&mut surfaces)?;
-        [session.input, session.pictures[0], session.pictures[1]] = surfaces;
         session.create_image()?;
         session.start()?;
         Ok(session)
@@ -156,7 +153,8 @@ impl Session {
         self.display.check(status, "configuring the encoder")
     }
 
-    fn create_surfaces(&self, surfaces: &mut [Id; PICTURES + 1]) -> Result<(), EncodeError> {
+    fn create_surfaces(&mut self) -> Result<(), EncodeError> {
+        let mut surfaces = [INVALID_ID; PICTURES + 1];
         let mut attribute = SurfaceAttrib::zeroed();
         attribute.kind = SURFACE_PIXEL_FORMAT;
         attribute.flags = SURFACE_ATTRIB_SETTABLE;
@@ -175,7 +173,25 @@ impl Session {
                 1,
             )
         };
-        self.display.check(status, "allocating surfaces")
+        self.display.check(status, "allocating surfaces")?;
+        [self.input, self.pictures[0], self.pictures[1]] = surfaces;
+        Ok(())
+    }
+
+    fn destroy_surfaces(&mut self) {
+        if self.input == INVALID_ID {
+            return;
+        }
+        let mut surfaces = [self.input, self.pictures[0], self.pictures[1]];
+        let count = c_int::try_from(surfaces.len()).unwrap_or(0);
+        // SAFETY: made by the session together, destroyed once, and the context that used them
+        // is gone.
+        let status = unsafe {
+            (self.display.va().destroy_surfaces)(self.display.raw(), surfaces.as_mut_ptr(), count)
+        };
+        self.display.freed(status, "surfaces");
+        self.input = INVALID_ID;
+        self.pictures = [INVALID_ID; PICTURES];
     }
 
     fn create_image(&mut self) -> Result<(), EncodeError> {
@@ -199,8 +215,15 @@ impl Session {
         self.display.check(status, "allocating an image")
     }
 
-    /// Makes the context, which holds the state of the stream, and the buffer for its output.
+    /// Makes the surfaces, the context, which holds the state of the stream, and the buffer
+    /// for its output.
+    ///
+    /// The surfaces are made anew with each context: drivers keep state of their own in a
+    /// surface that held a reconstructed picture, which outlives the context. Mesa never
+    /// forgets that it was in a context's picture buffer, and refuses it as the picture of the
+    /// next context.
     fn start(&mut self) -> Result<(), EncodeError> {
+        self.create_surfaces()?;
         let mut targets = [self.input, self.pictures[0], self.pictures[1]];
         // SAFETY: the configuration and surfaces are the session's; the driver reads the
         // surfaces, as many as there are, and writes one id.
@@ -223,7 +246,8 @@ impl Session {
         Ok(())
     }
 
-    /// Forgets the stream so far, the rate control's state included.
+    /// Forgets the stream so far, the rate control's state and the reconstructed pictures
+    /// included.
     ///
     /// # Errors
     ///
@@ -243,6 +267,7 @@ impl Session {
             self.display.freed(status, "context");
             self.context = INVALID_ID;
         }
+        self.destroy_surfaces();
     }
 
     /// Makes a buffer of `size` bytes, holding a copy of what `data` points to.
@@ -398,10 +423,13 @@ impl Session {
         let rendered = unsafe {
             (va.render_picture)(raw, self.context, parameters.buffers.as_mut_ptr(), count)
         };
-        // SAFETY: the picture is begun. It is ended even if a parameter was refused, as the
-        // context is good for nothing before that.
-        let ended = unsafe { (va.end_picture)(raw, self.context) };
+        // A refused parameter leaves the picture half described, and ending it then is not
+        // safe: Mesa stops at the first refused buffer and, if that came before the picture's
+        // parameters, ends the picture with no coded buffer and crashes. The next
+        // `vaBeginPicture` starts afresh, as the drivers allow.
         self.display.check(rendered, "describing a picture")?;
+        // SAFETY: the picture is begun and every parameter was taken.
+        let ended = unsafe { (va.end_picture)(raw, self.context) };
         self.display.check(ended, "encoding a picture")?;
         // SAFETY: the surface is the session's.
         let status = unsafe { (va.sync_surface)(raw, self.input) };
@@ -447,14 +475,6 @@ impl Drop for Session {
             // SAFETY: made by the session, destroyed once, and not mapped.
             let status = unsafe { (va.destroy_image)(raw, self.image.id) };
             self.display.freed(status, "image");
-        }
-        let mut surfaces = [self.input, self.pictures[0], self.pictures[1]];
-        if self.input != INVALID_ID {
-            let count = c_int::try_from(surfaces.len()).unwrap_or(0);
-            // SAFETY: made by the session together, destroyed once, and the context that used
-            // them is gone.
-            let status = unsafe { (va.destroy_surfaces)(raw, surfaces.as_mut_ptr(), count) };
-            self.display.freed(status, "surfaces");
         }
         if self.config != INVALID_ID {
             // SAFETY: made by the session, destroyed once, and the context that used it is

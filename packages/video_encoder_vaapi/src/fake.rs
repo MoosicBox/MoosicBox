@@ -51,6 +51,8 @@ pub enum Device {
     Stubborn,
     /// Fails on the fourth picture.
     Broken,
+    /// Refuses the parameters of the fourth picture.
+    Refusing,
     /// Marks what it codes as bad.
     Garbage,
 }
@@ -80,11 +82,19 @@ thread_local! {
     static DEVICE: Cell<Device> = const { Cell::new(Device::Full) };
     /// Displays alive on this thread, and objects that displays ended with.
     static LEAKED: Cell<usize> = const { Cell::new(0) };
+    /// Pictures ended on this thread after their parameters were refused.
+    static HALF_ENDED: Cell<usize> = const { Cell::new(0) };
 }
 
 /// What tests on this thread left behind.
 pub fn leaked() -> usize {
     LEAKED.get()
+}
+
+/// How many pictures tests on this thread ended after their parameters were refused, which
+/// crashes Mesa.
+pub fn half_ended() -> usize {
+    HALF_ENDED.get()
 }
 
 struct Buffer {
@@ -99,6 +109,9 @@ struct Surface {
     size: (u32, u32),
     /// The first sample's high byte, once there is one.
     sample: Option<u8>,
+    /// The context it first held a reconstructed picture of. Like Mesa, the stand-in never
+    /// forgets it, and refuses the surface as another context's picture.
+    reconstructed_in: Option<Id>,
 }
 
 /// The picture between its begin and its end.
@@ -111,6 +124,8 @@ struct Open {
     has_slice_header: bool,
     picture: Option<Vec<u8>>,
     has_slice: bool,
+    /// A parameter was refused, which leaves the picture good for nothing but beginning anew.
+    refused: bool,
 }
 
 struct State {
@@ -480,6 +495,7 @@ unsafe extern "C" fn create_surfaces(
         let made = Surface {
             size: (width, height),
             sample: None,
+            reconstructed_in: None,
         };
         state.surfaces.insert(*surface, made);
     }
@@ -537,7 +553,11 @@ unsafe extern "C" fn create_context(
 unsafe extern "C" fn destroy_context(display: RawDisplay, context: Id) -> Status {
     // SAFETY: the display is one of these.
     let state = unsafe { state(display) };
-    if state.open.is_some() || state.contexts.remove(&context).is_none() {
+    if state.open.as_ref().is_some_and(|open| !open.refused) {
+        return ERR_INVALID_CONTEXT;
+    }
+    state.open = None;
+    if state.contexts.remove(&context).is_none() {
         return ERR_INVALID_CONTEXT;
     }
     SUCCESS
@@ -644,7 +664,9 @@ unsafe extern "C" fn destroy_buffer(display: RawDisplay, buffer: Id) -> Status {
 unsafe extern "C" fn begin_picture(display: RawDisplay, context: Id, target: Id) -> Status {
     // SAFETY: the display is one of these.
     let state = unsafe { state(display) };
-    if !state.contexts.contains_key(&context) || state.open.is_some() {
+    // A picture whose parameters were refused is forgotten, as drivers do.
+    let busy = state.open.as_ref().is_some_and(|open| !open.refused);
+    if !state.contexts.contains_key(&context) || busy {
         return ERR_INVALID_CONTEXT;
     }
     let uploaded = state.surfaces.get(&target).and_then(|target| target.sample);
@@ -690,7 +712,14 @@ unsafe extern "C" fn render_picture(
             }
             BUFFER_ENC_PICTURE => {
                 open.picture = Some(buffer.bytes.clone());
+                let refusing = state.device == Device::Refusing && state.pictures == 3;
+                let surface = described(profile, &buffer.bytes)
+                    .and_then(|picture| state.surfaces.get_mut(&picture.surface));
                 state.sequence_seen
+                    && !refusing
+                    && surface.is_some_and(|surface| {
+                        *surface.reconstructed_in.get_or_insert(context) == context
+                    })
             }
             BUFFER_ENC_SLICE => {
                 open.has_slice = true;
@@ -718,6 +747,7 @@ unsafe extern "C" fn render_picture(
             _ => false,
         };
         if !fine {
+            open.refused = true;
             return ERR_INVALID_PARAMETER;
         }
     }
@@ -790,6 +820,11 @@ unsafe extern "C" fn end_picture(display: RawDisplay, context: Id) -> Status {
     let Some(open) = state.open.take() else {
         return ERR_INVALID_CONTEXT;
     };
+    if open.refused {
+        // Where Mesa crashes.
+        HALF_ENDED.set(HALF_ENDED.get() + 1);
+        return ERR_INVALID_CONTEXT;
+    }
     state.pictures += 1;
     if state.device == Device::Broken && state.pictures == 4 {
         return ERR_ENCODING;
@@ -1109,6 +1144,21 @@ mod tests {
             open(Device::Garbage, &settings),
             Err(EncodeError::Backend(_))
         ));
+        assert_eq!(leaked(), 0);
+    }
+
+    #[test]
+    fn refused_parameters_end_no_picture() {
+        let settings = settings(VideoCodec::H264);
+        let mut encoder = open(Device::Refusing, &settings).unwrap();
+        assert_eq!(
+            encode(&mut encoder, &settings, 8, &[]),
+            Err(EncodeError::Backend(
+                "describing a picture failed: misuse, so says the stand-in".into()
+            ))
+        );
+        assert_eq!(half_ended(), 0);
+        drop(encoder);
         assert_eq!(leaked(), 0);
     }
 
