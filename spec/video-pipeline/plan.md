@@ -85,18 +85,62 @@ See `architecture.md` V1-V11. Resolved with the user (2026-12-22):
       clippy clean with `fail-on-warnings` under `--all-features` and
       `--no-default-features`
 
-## Phase 2: `moosicbox_video_pipeline` Runtime 🔴 **NOT STARTED**
+## Phase 2: `moosicbox_video_pipeline` Runtime ✅ **COMPLETE** (2026-12-30)
 
-- [ ] `VideoFrame`, `FramePool` (planar, aligned strides, reuse), `DeviceFrame`
-- [ ] `EncodedVideoPacket` (data, pts, dts, duration, keyframe, epoch)
-- [ ] Items, events, errors; `Source`/`Processor`/`Sink`; `Chain`/`Segment`
+- [x] `VideoFrame`, `FramePool` (planar, aligned strides, reuse), `DeviceFrame`
+    - `packages/video_pipeline/src/frame.rs`: planes and strides aligned to 64 bytes
+      without unsafe code; memory returns to the pool on drop; clones share samples and
+      copy on write (`planes_mut`), so a tee copies nothing; `MAX_DIMENSION` bounds
+      allocations from stream headers; `DeviceFrame` (`backend`, `download`, `as_any`) and
+      `VideoFrame::to_cpu`
+- [x] `EncodedVideoPacket` (data, pts, dts, duration, keyframe, epoch)
+    - `src/packet.rs`; `dts` and `duration` are optional (Matroska stores no `dts`),
+      encoders always set `dts`
+- [x] Items, events, errors; `Source`/`Processor`/`Sink`; `Chain`/`Segment`
       (inline and `switchy_thread`), bounded queues, `Tee` with dynamic outputs
-- [ ] Negotiation: `Requires(FrameConstraint)` auto-inserts format conversion
+    - `src/item.rs`, `src/error.rs`, `src/node.rs`, `src/segment.rs` (`Emitter`, `Segment`),
+      `src/pipeline.rs` (`Chain::queue`/`into_segment`/`start`, `PipelineHandle` with
+      `seek`/`stop`/`finished`, async and blocking), `src/queue.rs` (capacity in packets or
+      frames), `src/tee.rs` (`TeeHandle::add`/`remove`/`remove_at`, `TeeOptions::from` for
+      segment boundaries, blocking or drop-oldest, detach on failure)
+    - `Processor::drain` (not in the audio runtime): held pictures leave a node before a
+      format change and before the end of the stream
+- [x] Negotiation: `Requires(FrameConstraint)` auto-inserts format conversion
       and scaling (Phase 6 nodes registered later)
-- [ ] `VideoDecoder`/`VideoEncoder` traits, factories, `CodecRegistry` with
+    - `src/node.rs` (`FrameConstraint`: pixel formats, exact size, largest size;
+      `target` picks the closest format and keeps the display aspect), `src/convert.rs`
+      (`ConverterFactory`, `FrameConverter`, `ConverterRegistry::plan`: fewest steps, no
+      detour through less depth or chroma, shrinks first); given to a chain with
+      `Chain::with_converters`
+- [x] `VideoDecoder`/`VideoEncoder` traits, factories, `CodecRegistry` with
       preference order and "why not" reasons per rejected backend
-- [ ] Tests: synthetic source → processors → capture sink; seek epochs;
+    - `src/codec.rs`, `src/registry.rs` (`BackendPreference::{any, first, only}`,
+      `Selected::rejected`, `SelectError::NoBackend`); a backend that fails to open falls
+      through like one that refuses; `src/nodes/{decode,encode}.rs` wrap both as nodes
+      (`segment_starts` forces keyframes at segment boundaries, V5)
+- [x] Tests: synthetic source → processors → capture sink; seek epochs;
       tee backpressure; registry selection and fallback
+    - 28 unit tests, 46 integration tests (`tests/{segment,negotiation,codecs,pipeline,tee}.rs`,
+      toy codecs and converters in `tests/common`), 3 doc tests. The threaded ones run on
+      real threads by default and under 100 seeded schedules each with the `simulator`
+      feature (`--all-features`)
+
+Deviations and additions to the architecture:
+
+- `Epoch`, `NodeId`, `QueueId`, `NodeKind`, and `PipelineState` come from
+  `moosicbox_audio_pipeline_models` (a `no_std` leaf crate) instead of being defined again,
+  so the muxer sees one epoch type for both kinds of packet. Port kinds, formats, and
+  descriptors are the video crate's own: the audio ones name audio types.
+- `DecoderFactory`/`EncoderFactory` have an `availability()` besides `capabilities()`:
+  empty capabilities alone could only say "does not handle the codec", not "the driver is
+  not loaded".
+- `VideoEncoder` has no reset: after a seek `EncodeNode` opens a new encoder from the same
+  factory with the same settings, so runs splice.
+- `CodecRegistry::open_encoder_any_layout` also accepts a backend that wants the same
+  samples in another plane layout (NV12 for planar 4:2:0); the conversion is then
+  negotiated. Otherwise hardware encoders would be passed over for planar input.
+- Not carried over from the audio runtime, as nothing here needs them yet: async sources,
+  taps, live graph edits, pausing, and the process-wide pipeline registry.
 
 ## Phase 3: Containers 🔴 **NOT STARTED**
 
