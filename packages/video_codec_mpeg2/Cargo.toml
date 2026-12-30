@@ -14,12 +14,15 @@ version     = "0.6.0"
 examples = true
 
 [dependencies]
+moosicbox_video_pipeline        = { workspace = true }
 moosicbox_video_pipeline_models = { workspace = true }
 switchy_thread                  = { workspace = true, features = ["std"] }
 
 thiserror = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
+moosicbox_matroska = { workspace = true }
+
 pretty_assertions = { workspace = true }
 switchy_time      = { workspace = true, features = ["std"] }
 
@@ -27,9 +30,10 @@ switchy_time      = { workspace = true, features = ["std"] }
 default = []
 
 fail-on-warnings = [
+    "moosicbox_video_pipeline/fail-on-warnings",
     "moosicbox_video_pipeline_models/fail-on-warnings",
     "switchy_thread/fail-on-warnings",
 ]
 
 # Run slice threads under switchy's deterministic simulator.
-simulator = ["switchy_thread/simulator"]
+simulator = ["moosicbox_video_pipeline/simulator", "switchy_thread/simulator"]

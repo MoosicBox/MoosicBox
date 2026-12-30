@@ -297,9 +297,20 @@ Notes and deviations:
 - MPEG-1 pictures decode on one thread, because their slices may span rows.
 - The crate's extra fixtures are in its own `test_fixtures/generated/`, because Phase 0's
   script replaces its directory as a whole and tests take it for complete.
-- Open: the `VideoDecoder`/`DecoderFactory` adapter to the runtime (Phase 2 landed in
-  parallel), a coverage-guided fuzz target, and a 4:4:4 reference stream (no encoder or
-  conformance stream at hand; 4:4:4 is untested).
+- The adapter to the runtime was added once Phase 2 had landed: `src/pipeline.rs`
+  (`Mpeg2DecoderFactory`, backend `mpeg2`, now also depending on `moosicbox_video_pipeline`).
+  Frames are copied into the pipeline's pool; durations stay exact, in field periods. The
+  sequence header overrides the container's frame spec, except for colours it leaves
+  unspecified; the container's frame rate wins, because the header's counts the frames 3:2
+  pulldown adds. A seek returns to the container's sequence header, for keyframes without
+  one of their own. Malformed headers are `Decode` errors, which `DecodeNode` may skip;
+  scalable and oversized streams are `Unsupported` and end the pipeline.
+    - `tests/pipeline.rs` (13 tests): registry and refusals, order, fields, seeks, header
+      changes and errors through a `DecodeNode`, and 4 of Phase 0's Matroska fixtures
+      (skipped when absent) against their references, whole and from a keyframe in the middle
+- Open: `VideoFrame` has no place for the count of concealed macroblocks, so a pipeline does
+  not report damaged slices; a coverage-guided fuzz target; and a 4:4:4 reference stream (no
+  encoder or conformance stream at hand; 4:4:4 is untested).
 
 ## Phase 6: Filters ✅ **COMPLETE** (2026-12-30)
 

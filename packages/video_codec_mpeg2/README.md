@@ -47,6 +47,19 @@ fn frames(stream: &[u8]) -> Result<usize, moosicbox_video_codec_mpeg2::DecodeErr
 }
 ```
 
+In a video pipeline, register the decoder as a backend and let a `DecodeNode` open it:
+
+```rust
+use std::sync::Arc;
+
+use moosicbox_video_codec_mpeg2::Mpeg2DecoderFactory;
+use moosicbox_video_pipeline::{BackendPreference, CodecRegistry, nodes::DecodeNode};
+
+let mut registry = CodecRegistry::new();
+registry.register_decoder(Mpeg2DecoderFactory::default());
+let decode = DecodeNode::new(Arc::new(registry), BackendPreference::any());
+```
+
 `examples/decode.rs` decodes a file to raw YUV and prints the speed:
 
 ```sh
@@ -56,6 +69,8 @@ cargo run --release -p moosicbox_video_codec_mpeg2 --example decode -- in.m2v ou
 ## Testing
 
 `tests/prediction.rs` and `tests/streams.rs` build their bitstreams by hand.
+`tests/pipeline.rs` runs the decoder in a pipeline's chain, on hand-built streams and on the
+pipeline's Matroska fixtures.
 `tests/reference.rs` compares frames with those of an independent decoder and needs fixtures,
 without which it is skipped:
 
@@ -67,4 +82,5 @@ packages/video_codec_mpeg2/test_fixtures/generate.sh --conformance  # and the IS
 
 ## Features
 
-* `simulator` - slice threads run under `switchy_thread`'s deterministic simulator
+* `simulator` - slice threads and the pipeline run under `switchy_thread`'s deterministic
+  simulator

@@ -13629,6 +13629,8 @@ dependencies = [
 name = "moosicbox_video_codec_mpeg2"
 version = "0.6.0"
 dependencies = [
+ "moosicbox_matroska",
+ "moosicbox_video_pipeline",
  "moosicbox_video_pipeline_models",
  "pretty_assertions",
  "switchy_thread",

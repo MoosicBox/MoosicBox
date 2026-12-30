@@ -4,6 +4,7 @@
 //! * [`Mpeg2Decoder`] - coded pictures in, [`DecodedFrame`]s out in display order
 //! * [`ElementaryStreamParser`] - cuts a raw elementary stream into the [`AccessUnit`]s the
 //!   decoder takes
+//! * [`Mpeg2DecoderFactory`] - the decoder as a backend of the video pipeline's registry
 //!
 //! It decodes frame and field pictures with every prediction mode of the main and 4:2:2
 //! profiles, in 4:2:0, 4:2:2 and 4:4:4, and spreads slices over threads. Scalable streams are
@@ -15,7 +16,8 @@
 //!
 //! # Features
 //!
-//! * `simulator` - slice threads run under `switchy_thread`'s deterministic simulator
+//! * `simulator` - slice threads and the pipeline run under `switchy_thread`'s deterministic
+//!   simulator
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
@@ -30,6 +32,7 @@ mod headers;
 mod idct;
 mod motion;
 mod parser;
+mod pipeline;
 mod slice;
 mod tables;
 
@@ -39,3 +42,4 @@ pub use frame::{DecodedFrame, PlanarBuffer};
 pub use headers::{PictureType, SequenceInfo};
 pub use moosicbox_video_pipeline_models as models;
 pub use parser::{AccessUnit, ElementaryStreamParser};
+pub use pipeline::Mpeg2DecoderFactory;
