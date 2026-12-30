@@ -14,6 +14,7 @@ version     = "0.6.0"
 examples = false
 
 [dependencies]
+moosicbox_audio_pipeline   = { workspace = true, features = ["resample"] }
 moosicbox_matroska         = { workspace = true }
 moosicbox_mp4              = { workspace = true }
 moosicbox_transcode_models = { workspace = true }
@@ -32,6 +33,7 @@ pretty_assertions = { workspace = true }
 default = []
 
 fail-on-warnings = [
+    "moosicbox_audio_pipeline/fail-on-warnings",
     "moosicbox_matroska/fail-on-warnings",
     "moosicbox_mp4/fail-on-warnings",
     "moosicbox_transcode_models/fail-on-warnings",
@@ -42,6 +44,7 @@ fail-on-warnings = [
 
 # Run under switchy's deterministic simulator: simulated threads and clock.
 simulator = [
+    "moosicbox_audio_pipeline/simulator",
     "moosicbox_video_filters/simulator",
     "moosicbox_video_pipeline/simulator",
     "switchy_thread/simulator",

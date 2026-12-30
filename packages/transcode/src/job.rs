@@ -2,7 +2,8 @@
 //!
 //! The rungs of a job share one decoder. Its frames go through a [`Tee`] to each rung's own
 //! pipeline (scaling, encoding, muxing), through a bounded queue. The segmenter asks before
-//! each segment who wants it, and that is when rungs come and go.
+//! each segment who wants it, and that is when rungs come and go. Audio renditions are cheap:
+//! each reads the title by itself, on a thread of its own.
 
 use std::{
     collections::BTreeMap,
@@ -11,6 +12,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+use moosicbox_matroska::TrackKind;
 use moosicbox_transcode_models::{
     InvalidPlan, LadderPlan, Progress, RenditionId, SegmentTimeline, VideoRung,
 };
@@ -25,6 +27,7 @@ use switchy_thread::{
 };
 
 use crate::{
+    audio::{AudioBackends, Work},
     error::{Error, Result, node_error},
     rung::{RungContext, RungSink},
     segmenter::{Finished, FramePlan, OnSegment, Segmenter},
@@ -54,6 +57,9 @@ pub struct Backends {
     /// Segments are the same in every run only with the same encoder: a host that keeps them
     /// must notice a change of backend ([`InitSegment::backend`]).
     pub encoders: BackendPreference,
+    /// The audio decoders and encoders there are. What is said of video encoders holds here
+    /// too.
+    pub audio: AudioBackends,
 }
 
 /// How a rendition ended.
@@ -101,6 +107,15 @@ impl SegmentSink for Counted {
 
     fn progress(&self, progress: Progress) {
         self.sink.progress(progress);
+    }
+}
+
+impl Counted {
+    fn new(sink: &Arc<dyn SegmentSink>) -> Arc<Self> {
+        Arc::new(Self {
+            sink: Arc::clone(sink),
+            segments: AtomicU64::new(0),
+        })
     }
 }
 
@@ -198,10 +213,7 @@ impl Rungs {
     }
 
     fn start(&self, rung: VideoRung, first: u64) -> Result<Active> {
-        let counted = Arc::new(Counted {
-            sink: Arc::clone(&self.sink),
-            segments: AtomicU64::new(0),
-        });
+        let counted = Counted::new(&self.sink);
         let output = self.tee.add(TeeOptions {
             detach_on_failure: true,
             ..TeeOptions::new(PER_RUNG)
@@ -265,10 +277,10 @@ impl Rungs {
 }
 
 /// How a rendition ended.
-pub struct End {
-    pub id: RenditionId,
-    pub segments: u64,
-    pub error: Option<Error>,
+struct End {
+    id: RenditionId,
+    segments: u64,
+    error: Option<Error>,
 }
 
 impl End {
@@ -298,7 +310,7 @@ impl Active {
     }
 }
 
-pub fn tell_end(sink: &dyn SegmentSink, end: &End) {
+fn tell_end(sink: &dyn SegmentSink, end: &End) {
     let rendition = end.id.clone();
     sink.progress(match &end.error {
         Some(error) => {
@@ -322,6 +334,8 @@ pub fn tell_end(sink: &dyn SegmentSink, end: &End) {
 pub struct Job {
     timeline: SegmentTimeline,
     rungs: Option<Arc<Rungs>>,
+    /// How the audio renditions ended; until then, that they have not.
+    audio: Arc<Mutex<BTreeMap<RenditionId, RenditionOutcome>>>,
     cancelled: Arc<Finished>,
     threads: Vec<JoinHandle<()>>,
 }
@@ -345,11 +359,13 @@ impl Job {
     /// * [`Error::Plan`] if the plan contradicts itself
     /// * [`Error::Timeline`] if the title cannot be cut into segments
     /// * [`Error::NoSuchSegments`] if `segments` is empty or goes past the title's last one
+    /// * [`Error::NoAudioTrack`] if an audio rendition is of a track the title does not have
     /// * [`Error::NoVideo`] if the plan has rungs and the title no video
     /// * [`Error::Input`] or [`Error::Container`] if the input cannot be read any more
     /// * [`Error::Video`] if the pipeline cannot be started
     ///
     /// What goes wrong later is in the [`JobSummary`].
+    #[allow(clippy::needless_pass_by_value)] // the job keeps it
     pub fn start(
         title: &Title,
         plan: &LadderPlan,
@@ -367,9 +383,22 @@ impl Job {
                 count,
             });
         }
+        let audio = plan
+            .audio
+            .iter()
+            .map(|rendition| {
+                let number = rendition.track;
+                let track = title
+                    .track(number)
+                    .filter(|x| x.kind == TrackKind::Audio)
+                    .ok_or(Error::NoAudioTrack(number))?;
+                Ok((rendition.clone(), track.clone(), demux(title.input())?))
+            })
+            .collect::<Result<Vec<_>>>()?;
         let mut job = Self {
             timeline,
             rungs: None,
+            audio: Arc::default(),
             cancelled: Arc::default(),
             threads: vec![],
         };
@@ -378,9 +407,9 @@ impl Job {
                 title,
                 plan,
                 timeline,
-                segments,
+                segments.clone(),
                 backends,
-                sink,
+                Arc::clone(&sink),
                 Arc::clone(&job.cancelled),
             )?;
             job.rungs = Some(Arc::clone(&rungs));
@@ -394,7 +423,52 @@ impl Job {
                 rungs.finish();
             }));
         }
+        for (rendition, track, demuxer) in audio {
+            job.start_audio(Work {
+                rendition,
+                track,
+                demuxer,
+                timeline,
+                segments: segments.clone(),
+                backends: backends.audio.clone(),
+                sink: Arc::clone(&sink),
+                cancelled: Arc::clone(&job.cancelled),
+            });
+        }
         Ok(job)
+    }
+
+    /// Makes an audio rendition on a thread of its own.
+    fn start_audio(&mut self, mut work: Work) {
+        let id = work.rendition.id.clone();
+        let outcomes = Arc::clone(&self.audio);
+        let unfinished = node_error(ErrorKind::Internal, "the rendition's thread panicked");
+        lock(&outcomes).insert(
+            id.clone(),
+            RenditionOutcome {
+                segments: 0,
+                error: Some(unfinished.into()),
+            },
+        );
+        let sink = Arc::clone(&work.sink);
+        let counted = Counted::new(&sink);
+        work.sink = Arc::clone(&counted) as _;
+        self.threads.push(switchy_thread::thread::spawn(move || {
+            let error = work.run().err().filter(|error| !error.is_cancelled());
+            let end = End {
+                id,
+                segments: counted.segments.load(Ordering::Relaxed),
+                error,
+            };
+            tell_end(&*sink, &end);
+            lock(&outcomes).insert(
+                end.id,
+                RenditionOutcome {
+                    segments: end.segments,
+                    error: end.error,
+                },
+            );
+        }));
     }
 
     /// The segments the title is cut into.
@@ -408,11 +482,15 @@ impl Job {
     ///
     /// # Errors
     ///
-    /// * [`Error::Plan`] if the rung contradicts itself, or one of its name is being made
+    /// * [`Error::Plan`] if the rung contradicts itself, or a rendition of its name is being
+    ///   made
     /// * [`Error::Over`] if the job makes no video or has started its last segment
     pub fn add_rung(&self, rung: VideoRung) -> Result<()> {
         rung.validate()?;
         let rungs = self.rungs.as_ref().ok_or(Error::Over)?;
+        if lock(&self.audio).contains_key(&rung.id) {
+            return Err(InvalidPlan::DuplicateId(rung.id).into());
+        }
         let mut state = lock(&rungs.state);
         let active = state.active.contains_key(&rung.id);
         let changes = state.changes.as_mut().ok_or(Error::Over)?;
@@ -428,8 +506,8 @@ impl Job {
         Ok(())
     }
 
-    /// Stops making the rung `id` once the segment being made is whole. The job ends when it
-    /// has no rung left. Whether there is still a segment for the rung to be left out of.
+    /// Stops making the rung `id` once the segment being made is whole. Once no rung is left,
+    /// no video is made any more; audio renditions go on. Whether there is still a segment for the rung to be left out of.
     #[allow(clippy::must_use_candidate)] // the answer rarely matters
     pub fn drop_rung(&self, id: &RenditionId) -> bool {
         self.rungs.as_ref().is_some_and(|rungs| {
@@ -454,11 +532,12 @@ impl Job {
     #[must_use]
     pub fn wait(mut self) -> JobSummary {
         self.join();
+        let mut renditions = lock(&self.audio).clone();
+        if let Some(rungs) = &self.rungs {
+            renditions.extend(lock(&rungs.state).outcomes.clone());
+        }
         JobSummary {
-            renditions: self
-                .rungs
-                .as_ref()
-                .map_or_else(BTreeMap::new, |rungs| lock(&rungs.state).outcomes.clone()),
+            renditions,
             cancelled: self.cancelled.is_set(),
         }
     }

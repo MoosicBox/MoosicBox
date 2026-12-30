@@ -1,13 +1,16 @@
 # MoosicBox Transcode
 
 Turns one source into a ladder of streams, cut into fMP4 segments for HLS: video
-rungs of several heights and bitrates that share one decoder.
+rungs of several heights and bitrates that share one decoder, and audio renditions
+of any tracks in Opus or AAC.
 
 - Any segment can be made on its own, and is byte for byte the segment of a run
   over the whole title (with the same encoder), so runs can be resumed, and
   segments from different runs played one after another
 - All renditions are cut at the same times
 - Rungs can be added to and dropped from a running job at segment boundaries
+- Audio packets sit exactly where their sound belongs, without an edit list, also
+  when the container rounds times
 - The host gives the input and takes the segments (`SegmentSink`); caching and
   sharing jobs are its business
 
@@ -56,6 +59,9 @@ fn from_minute_ten(backends: &Backends, plan: &LadderPlan) -> moosicbox_transcod
     Ok(())
 }
 ```
+
+The codecs come from the host: video ones in `Backends::video`, audio ones, which are
+nodes of `moosicbox_audio_pipeline`, in `Backends::audio`.
 
 ## Features
 

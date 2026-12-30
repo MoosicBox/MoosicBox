@@ -2,6 +2,7 @@
 //! difference between runs.
 #![allow(dead_code)] // each test binary uses a part of it
 
+pub mod audio;
 pub mod mkv;
 
 use std::{collections::BTreeMap, io::Cursor, num::NonZeroU32, ops::Range};
@@ -171,6 +172,7 @@ pub fn backends() -> Backends {
     video.register_encoder(Toy);
     Backends {
         video,
+        audio: audio::backends(),
         ..Backends::default()
     }
 }

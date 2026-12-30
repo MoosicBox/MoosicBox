@@ -53,7 +53,7 @@ impl std::fmt::Debug for Title {
 }
 
 #[allow(clippy::needless_pass_by_value)] // for `map_err`
-fn container_error(error: moosicbox_matroska::Error) -> Error {
+pub fn container_error(error: moosicbox_matroska::Error) -> Error {
     Error::Container(error.to_string())
 }
 

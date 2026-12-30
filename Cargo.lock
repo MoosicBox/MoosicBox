@@ -13412,6 +13412,7 @@ version = "0.6.0"
 dependencies = [
  "bytes",
  "log 0.4.34",
+ "moosicbox_audio_pipeline",
  "moosicbox_matroska",
  "moosicbox_mp4",
  "moosicbox_transcode_models",

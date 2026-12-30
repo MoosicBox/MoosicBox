@@ -23,6 +23,7 @@
 #[doc = include_str!("../README.md")]
 struct Readme;
 
+mod audio;
 mod error;
 mod input;
 mod job;
@@ -35,6 +36,9 @@ mod title;
 
 pub use moosicbox_transcode_models as models;
 
+pub use audio::{
+    AudioBackends, AudioDecoder, AudioDecoderFactory, AudioEncoder, AudioEncoderFactory,
+};
 pub use error::{Error, Result, SinkError};
 pub use input::{MediaInput, MediaRead};
 pub use job::{Backends, Job, JobSummary, RenditionOutcome};

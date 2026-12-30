@@ -1,6 +1,7 @@
 //! Where a job's output goes (architecture V11): the host's side.
 
 use bytes::Bytes;
+use moosicbox_mp4::SampleEntry;
 use moosicbox_transcode_models::{Progress, RenditionId};
 use moosicbox_video_pipeline::models::{CodecConfig, FrameSpec, Rational, Timestamp};
 
@@ -19,6 +20,15 @@ pub enum StreamInfo {
         frame_rate: Rational,
         /// The most kbit/s the stream should reach.
         peak_kbps: u32,
+    },
+    /// An audio rendition, at 48 kHz.
+    Audio {
+        /// The codec's configuration, from which the codec string follows.
+        entry: SampleEntry,
+        /// The channels.
+        channels: u16,
+        /// The stream's kbit/s.
+        kbps: u32,
     },
 }
 

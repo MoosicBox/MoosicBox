@@ -46,9 +46,26 @@ pub enum Error {
     /// The job makes no video, or its last segment has started: a rung cannot join it.
     #[error("the job has no segment left to join")]
     Over,
+    /// The host did not take a segment or header of an audio rendition.
+    #[error("the segment was not taken: {0}")]
+    Sink(String),
+    /// Decoding, mixing, or encoding audio failed.
+    #[error("audio: {0}")]
+    Audio(#[from] moosicbox_audio_pipeline::PipelineError),
     /// Decoding, filtering, or encoding video failed.
     #[error("video: {0}")]
     Video(#[from] PipelineError),
+}
+
+impl Error {
+    /// Whether it is no failure: the job was cancelled.
+    pub(crate) fn is_cancelled(&self) -> bool {
+        match self {
+            Self::Audio(error) => error.is_cancelled(),
+            Self::Video(error) => error.is_cancelled(),
+            _ => false,
+        }
+    }
 }
 
 /// An error of this crate's own nodes.

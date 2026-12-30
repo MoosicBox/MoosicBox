@@ -33,7 +33,8 @@ pub struct Block {
     pub data: Vec<u8>,
 }
 
-/// A track entry of `kind` (1 video, 2 audio) whose frames last `frame_nanos`.
+/// A track entry of `kind` (1 video, 2 audio) whose frames last `frame_nanos`,
+/// unless that is zero.
 pub fn track(number_: u64, kind: u64, codec: &str, frame_nanos: u64, more: &[Vec<u8>]) -> Vec<u8> {
     master(
         0xAE,
@@ -42,7 +43,11 @@ pub fn track(number_: u64, kind: u64, codec: &str, frame_nanos: u64, more: &[Vec
             number(0x73C5, number_ + 100),
             number(0x83, kind),
             element(0x86, codec.as_bytes()),
-            number(0x0023_E383, frame_nanos),
+            if frame_nanos > 0 {
+                number(0x0023_E383, frame_nanos)
+            } else {
+                vec![]
+            },
             more.concat(),
         ],
     )
@@ -51,6 +56,13 @@ pub fn track(number_: u64, kind: u64, codec: &str, frame_nanos: u64, more: &[Vec
 pub fn video(number_: u64, codec: &str, frame_nanos: u64, width: u32, height: u32) -> Vec<u8> {
     let picture = [number(0xB0, width.into()), number(0xBA, height.into())];
     track(number_, 1, codec, frame_nanos, &[master(0xE0, &picture)])
+}
+
+/// An audio track whose sound lags `delay_nanos` behind its packets' times.
+pub fn audio(number_: u64, codec: &str, rate: u32, channels: u64, delay_nanos: u64) -> Vec<u8> {
+    let sound = [float(0xB5, rate.into()), number(0x9F, channels)];
+    let more = [master(0xE1, &sound), number(0x56AA, delay_nanos)];
+    track(number_, 2, codec, 0, &more)
 }
 
 /// A file of `millis` milliseconds with `blocks` as they are to be stored, in clusters of half
