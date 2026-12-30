@@ -1,0 +1,26 @@
+[package]
+authors     = { workspace = true }
+categories  = ["multimedia::encoding", "multimedia::video"]
+description = "MoosicBox video codec configuration package"
+edition     = { workspace = true }
+keywords    = ["av1", "avc", "hevc", "mp4", "video"]
+license     = { workspace = true }
+name        = "moosicbox_video_codec_config"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.6.0"
+
+[package.metadata]
+examples = false
+
+[dependencies]
+moosicbox_video_pipeline_models = { workspace = true }
+thiserror                       = { workspace = true }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+
+[features]
+default = []
+
+fail-on-warnings = ["moosicbox_video_pipeline_models/fail-on-warnings"]
