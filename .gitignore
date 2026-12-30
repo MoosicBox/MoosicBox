@@ -35,3 +35,6 @@ __pycache__/
 rust_out
 *.rlib
 
+# video pipeline test fixtures (test_fixtures/generate.sh)
+packages/video_pipeline/test_fixtures/generated/
+packages/video_pipeline/test_fixtures/generated.tmp.*/
