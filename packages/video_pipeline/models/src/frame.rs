@@ -32,6 +32,18 @@ pub enum PixelFormat {
 }
 
 impl PixelFormat {
+    /// Every format, in declaration order.
+    pub const ALL: [Self; 8] = [
+        Self::Yuv420p,
+        Self::Yuv422p,
+        Self::Yuv444p,
+        Self::Nv12,
+        Self::Yuv420p10,
+        Self::Yuv422p10,
+        Self::Yuv444p10,
+        Self::P010,
+    ];
+
     /// Bits of each sample's value.
     #[must_use]
     pub const fn bit_depth(self) -> u8 {
@@ -534,6 +546,24 @@ mod tests {
         assert_eq!(PixelFormat::Yuv444p.plane_size(1, 3, 3), Some((3, 3)));
         // Odd sizes keep their last chroma column and row.
         assert_eq!(PixelFormat::Yuv420p.plane_size(2, 5, 3), Some((3, 2)));
+    }
+
+    #[test]
+    fn all_lists_each_format_once() {
+        assert!(PixelFormat::ALL.is_sorted_by(|a, b| a < b));
+        // Fails to compile when a format is added, as a reminder to list it.
+        for format in PixelFormat::ALL {
+            match format {
+                PixelFormat::Yuv420p
+                | PixelFormat::Yuv422p
+                | PixelFormat::Yuv444p
+                | PixelFormat::Nv12
+                | PixelFormat::Yuv420p10
+                | PixelFormat::Yuv422p10
+                | PixelFormat::Yuv444p10
+                | PixelFormat::P010 => {}
+            }
+        }
     }
 
     #[test]
