@@ -526,3 +526,60 @@ fn audio_that_is_not_a_number_is_an_error() {
     let error = chain.into_segment(sink).unwrap().run_to_end().unwrap_err();
     assert_eq!(error.kind, ErrorKind::Encode);
 }
+
+/// How far the sound around a splice is from the source's, and how far without preparing the
+/// streams for it.
+fn splice_error(channels: ChannelLayout, prepared: bool) -> f64 {
+    const PACKET: usize = 960;
+    /// Packets before the splice that the second encoder starts with.
+    const EARLY: usize = 8;
+    let settings = OpusSettings {
+        bitrate: Some(80_000 * u32::from(channels.count())),
+        ..OpusSettings::from_format(&OutputFormat::new(Codec::Opus)).unwrap()
+    };
+    let spec = spec(48_000, channels);
+    let source = planes(channels.count().into(), PACKET * 150, 48_000);
+    let encoder = |splice: usize| {
+        let encoder = OpusPacketEncoder::new(settings);
+        Box::new(if prepared {
+            encoder.with_splices([splice as u64])
+        } else {
+            encoder
+        })
+    };
+    let mut worst = 0.0f64;
+    for splice in [50, 75, 100] {
+        let mut whole = encode(encoder(splice), spec, source.clone(), PACKET);
+        let from = splice - EARLY;
+        let late = source.iter().map(|x| x[from * PACKET..].to_vec()).collect();
+        let late = encode(encoder(EARLY), spec, late, PACKET);
+        whole.packets.truncate(splice);
+        whole.packets.extend_from_slice(&late.packets[EARLY..]);
+        let (_, sound) = decode_opus(&whole, (PACKET * 150) as u64);
+        for (channel, (plane, source)) in sound.iter().zip(&source).enumerate() {
+            // The LFE is coded coarsely everywhere.
+            if channel == 3 {
+                continue;
+            }
+            // Packet `splice` is heard from the pre-skip before its place on.
+            for start in (splice * PACKET - 480..(splice + 4) * PACKET).step_by(120) {
+                let sum: f64 = (start..start + 120)
+                    .map(|i| f64::from(plane[i] - source[i]).powi(2))
+                    .sum();
+                let level = 0.1 * (f64::from(u32::try_from(channel).unwrap()) + 1.0);
+                worst = worst.max((sum / 120.0).sqrt() / level);
+            }
+        }
+    }
+    worst
+}
+
+#[test]
+fn opus_streams_prepared_for_it_join_without_a_sound() {
+    for channels in [ChannelLayout::Stereo, ChannelLayout::Surround5_1] {
+        let (prepared, not) = (splice_error(channels, true), splice_error(channels, false));
+        println!("{channels:?}: {prepared} prepared, {not} not");
+        assert!(prepared < 0.06, "{channels:?}: {prepared}");
+        assert!(not > 2.0 * prepared, "{channels:?}: {not} to {prepared}");
+    }
+}

@@ -4,7 +4,10 @@
 use moosicbox_ogg_opus::{OggOpusWriter, OpusHead, OpusTags};
 pub use moosicbox_opus_native::encoder::{EncoderControl, EncoderMode};
 pub use moosicbox_opus_native::multistream::MultistreamLayout;
-use std::io::{self, Write};
+use std::{
+    collections::BTreeSet,
+    io::{self, Write},
+};
 
 /// Requested packet coding mode. Adaptation requires explicit `Auto` selection.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -131,9 +134,23 @@ pub struct OpusPacketStream {
     audible: u64,
     encoded: u64,
     finished: bool,
+    packets: u64,
+    splices: BTreeSet<u64>,
 }
 
 impl OpusPacketStream {
+    /// The same stream, prepared to be joined with others of the same sound: just before the
+    /// packets numbered `splices` (from 0), a decoder can go over from the packets of one such
+    /// stream to those of another without a sound.
+    ///
+    /// The packets on both sides of a splice do without prediction, and are a little worse for
+    /// it at the same bitrate. For CELT only.
+    #[must_use]
+    pub fn with_splices(mut self, splices: BTreeSet<u64>) -> Self {
+        self.splices = splices;
+        self
+    }
+
     /// A mono or stereo encoder.
     ///
     /// # Errors
@@ -182,6 +199,8 @@ impl OpusPacketStream {
             audible: 0,
             encoded: 0,
             finished: false,
+            packets: 0,
+            splices: BTreeSet::new(),
         })
     }
 
@@ -244,6 +263,8 @@ impl OpusPacketStream {
             audible: 0,
             encoded: 0,
             finished: false,
+            packets: 0,
+            splices: BTreeSet::new(),
         })
     }
 
@@ -333,9 +354,21 @@ impl OpusPacketStream {
         pcm: &[f32],
         emit: &mut impl FnMut(Vec<u8>) -> io::Result<()>,
     ) -> io::Result<()> {
+        let index = self.packets;
+        let independent = self.splices.contains(&index) || self.splices.contains(&(index + 1));
         let packet = match &mut self.backend {
-            Backend::Multistream(encoder) => encoder.encode(pcm).map_err(invalid)?,
-            Backend::Native(encoder) => encoder.encode(pcm).map_err(|error| {
+            Backend::Multistream(encoder) => if independent {
+                encoder.encode_independent(pcm)
+            } else {
+                encoder.encode(pcm)
+            }
+            .map_err(invalid)?,
+            Backend::Native(encoder) => if independent {
+                encoder.encode_independent(pcm)
+            } else {
+                encoder.encode(pcm)
+            }
+            .map_err(|error| {
                 let peak = pcm
                     .iter()
                     .fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
@@ -346,6 +379,7 @@ impl OpusPacketStream {
                 ))
             })?,
         };
+        self.packets += 1;
         self.encoded += u64::from(moosicbox_ogg_opus::packet_duration(&packet)?);
         emit(packet)
     }

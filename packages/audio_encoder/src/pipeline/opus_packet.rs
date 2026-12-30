@@ -1,6 +1,6 @@
 //! Opus packets without a container.
 
-use std::num::NonZeroU32;
+use std::{collections::BTreeSet, num::NonZeroU32};
 
 use moosicbox_audio_pipeline::{
     CodecPrivate, EncodedPacket,
@@ -34,6 +34,7 @@ pub struct OpusPacketEncoder {
     settings: OpusSettings,
     spec: Option<StreamSpec>,
     encoder: Option<Running>,
+    splices: BTreeSet<u64>,
 }
 
 struct Running {
@@ -103,21 +104,35 @@ impl OpusPacketEncoder {
             settings,
             spec: None,
             encoder: None,
+            splices: BTreeSet::new(),
         }
+    }
+
+    /// The same encoder, whose packets can be joined with those of another one that encodes
+    /// the same sound, just before the packets numbered `splices` (from 0). See
+    /// [`OpusPacketStream::with_splices`].
+    #[must_use]
+    pub fn with_splices(mut self, splices: impl IntoIterator<Item = u64>) -> Self {
+        self.splices = splices.into_iter().collect();
+        self
     }
 
     /// Starts an encoder for `spec`, or says what input it would need.
     fn open(&mut self, spec: &StreamSpec) -> Result<Option<Negotiated>> {
         let opus = |e: std::io::Error| encode_error(format!("Opus: {e}"));
+        let splices = self.splices.clone();
         let running = match plan_streams(spec, &self.settings)? {
             StreamPlan::Requires(constraint) => {
                 return Ok(Some(Negotiated::Requires(constraint)));
             }
             StreamPlan::Single(config) => {
-                Running::new(OpusPacketStream::new(config).map_err(opus)?, None)
+                let stream = OpusPacketStream::new(config).map_err(opus)?;
+                Running::new(stream.with_splices(splices), None)
             }
             StreamPlan::Multi { config, order } => Running::new(
-                OpusPacketStream::new_multistream(config).map_err(opus)?,
+                OpusPacketStream::new_multistream(config)
+                    .map_err(opus)?
+                    .with_splices(splices),
                 Some(order),
             ),
         };
