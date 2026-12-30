@@ -41,4 +41,14 @@ for factory in VaapiFactory::all(Path::new(DEFAULT_DEVICE)) {
 
 The unit tests check the bindings' layout against the sizes and offsets a C
 compiler gives for libva's headers, and run the encoder against a stand-in for
-the driver. The tests in `tests/gpu.rs` need a GPU and skip without one.
+the driver. The tests in `tests/gpu.rs` need a GPU and skip without one. They
+encode on the first render node with a working VA-API driver, or on
+`VAAPI_DEVICE` if set (`LIBVA_DRIVER_NAME` picks the driver, as for any libva
+program). With `VAAPI_DUMP_DIR` set they write each stream there as Annex B, for
+a decoder to check:
+
+```sh
+LIBVA_DRIVER_NAME=radeonsi VAAPI_DEVICE=/dev/dri/renderD129 VAAPI_DUMP_DIR=/tmp \
+    cargo test -p moosicbox_video_encoder_vaapi --test gpu -- --nocapture
+ffmpeg -v error -i /tmp/h264-1280x720.h264 -f null -
+```
