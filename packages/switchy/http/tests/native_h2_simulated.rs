@@ -154,3 +154,35 @@ fn http2_prior_knowledge_over_simulated_tcp() {
     });
     runtime.wait().unwrap();
 }
+
+#[test]
+fn an_unused_connection_ends() {
+    let runtime = runtime::Runtime::new();
+    runtime.block_on(async {
+        let listener = SimulatorTcpListener::bind("127.0.0.1:8081").await.unwrap();
+        let ended = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&ended);
+        task::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            serve_h2(stream).await;
+            counter.fetch_add(1, Ordering::SeqCst);
+        });
+        let client = Client::builder()
+            .no_proxy()
+            .http2_prior_knowledge(true)
+            .build()
+            .unwrap();
+        let response = client.get("http://127.0.0.1:8081/").send().await.unwrap();
+        assert_eq!(response.bytes_limited(10).await.unwrap(), b"/");
+        // Longer than the pool keeps one. The clock moves a step whenever we wait, and steps
+        // are small, so that everything has its turn in time.
+        switchy_time::simulator::set_step_multiplier(1);
+        let start = switchy_time::Instant::now();
+        while start.elapsed().as_secs() < 100 {
+            let _ = switchy_time::simulator::next_step();
+            task::yield_now().await;
+        }
+        assert_eq!(ended.load(Ordering::SeqCst), 1);
+        assert_eq!(client.open_connections("http://127.0.0.1:8081"), 0);
+    });
+}

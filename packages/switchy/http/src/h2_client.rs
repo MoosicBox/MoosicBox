@@ -49,6 +49,9 @@ struct State {
     streams: BTreeMap<u32, Inbox>,
     driver: Option<Waker>,
     work: bool,
+    /// Nobody can send requests any more. (Counting references would be too early: the driver
+    /// may run before the last one is gone.)
+    is_released: bool,
     dead: Option<String>,
 }
 
@@ -58,6 +61,15 @@ impl State {
         if let Some(waker) = self.driver.take() {
             waker.wake();
         }
+    }
+
+    /// Forget a stream. Without any, the driver starts to count how long the connection is idle.
+    fn forget(&mut self, stream: u32) -> bool {
+        let was_there = self.streams.remove(&stream).is_some();
+        if was_there && self.streams.is_empty() {
+            self.wake_driver();
+        }
+        was_there
     }
 
     fn die(&mut self, reason: String) {
@@ -144,7 +156,9 @@ struct Token {
 
 impl Drop for Token {
     fn drop(&mut self) {
-        self.shared.lock().wake_driver();
+        let mut state = self.shared.lock();
+        state.is_released = true;
+        state.wake_driver();
     }
 }
 
@@ -177,6 +191,7 @@ impl H2Connection {
                 streams: BTreeMap::new(),
                 driver: None,
                 work: true,
+                is_released: false,
                 dead: None,
             }),
         });
@@ -240,7 +255,7 @@ impl H2Connection {
                 return Poll::Ready(Ok(head));
             }
             if let Some(code) = inbox.reset {
-                state.streams.remove(&stream);
+                state.forget(stream);
                 return Poll::Ready(Err(if code == ErrorCode::RefusedStream {
                     None
                 } else {
@@ -248,7 +263,7 @@ impl H2Connection {
                 }));
             }
             if let Some(reason) = dead {
-                state.streams.remove(&stream);
+                state.forget(stream);
                 return Poll::Ready(Err(Some(Error::Http2(reason))));
             }
             inbox.waker = Some(cx.waker().clone());
@@ -271,7 +286,7 @@ impl H2Connection {
                 let len = chunk.len();
                 let finished = inbox.end && inbox.data.is_empty();
                 if finished {
-                    state.streams.remove(&stream);
+                    state.forget(stream);
                 }
                 state.connection.release_capacity(stream, len);
                 if state.connection.has_output() {
@@ -280,15 +295,15 @@ impl H2Connection {
                 return Poll::Ready(Ok(Some(chunk)));
             }
             if inbox.end {
-                state.streams.remove(&stream);
+                state.forget(stream);
                 return Poll::Ready(Ok(None));
             }
             if let Some(code) = inbox.reset {
-                state.streams.remove(&stream);
+                state.forget(stream);
                 return Poll::Ready(Err(Error::Http2(format!("stream reset: {code}"))));
             }
             if let Some(reason) = dead {
-                state.streams.remove(&stream);
+                state.forget(stream);
                 return Poll::Ready(Err(Error::Http2(reason)));
             }
             inbox.waker = Some(cx.waker().clone());
@@ -301,7 +316,7 @@ impl H2Connection {
     /// Stop waiting for `stream`: reset it with `CANCEL` if it is still open.
     pub fn cancel(&self, stream: u32) {
         let mut state = self.token.shared.lock();
-        if state.streams.remove(&stream).is_some() {
+        if state.forget(stream) {
             state.connection.reset(stream, ErrorCode::Cancel);
             state.wake_driver();
         }
@@ -320,12 +335,13 @@ where
 {
     let mut buffer = vec![0; READ_CHUNK];
     loop {
-        let (output, closed, idle) = {
+        let (output, closed, idle, is_released) = {
             let mut state = shared.lock();
             (
                 state.connection.take_output(),
                 state.connection.is_closed(),
                 state.streams.is_empty() && state.connection.active_streams() == 0,
+                state.is_released,
             )
         };
         if !output.is_empty() {
@@ -339,7 +355,7 @@ where
         if closed {
             return "connection closed".to_owned();
         }
-        if idle && Arc::strong_count(shared) == 1 {
+        if idle && is_released {
             let output = {
                 let mut state = shared.lock();
                 state.connection.go_away(ErrorCode::NoError, b"");
