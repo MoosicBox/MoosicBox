@@ -13621,6 +13621,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "moosicbox_video_encoder"
+version = "0.6.0"
+dependencies = [
+ "moosicbox_video_codec_config",
+ "moosicbox_video_pipeline_models",
+ "pretty_assertions",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "moosicbox_video_filters"
 version = "0.6.0"
 dependencies = [

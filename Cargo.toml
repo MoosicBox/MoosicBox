@@ -241,6 +241,7 @@ default-members = [
     "packages/video_api/api",
     "packages/video_codec_config",
     "packages/video_decoder_h264_soft",
+    "packages/video_encoder",
     "packages/video_filters",
     "packages/video_pipeline",
     "packages/video_pipeline/models",
@@ -496,6 +497,7 @@ members = [
     "packages/video_api/api",
     "packages/video_codec_config",
     "packages/video_decoder_h264_soft",
+    "packages/video_encoder",
     "packages/video_filters",
     "packages/video_pipeline",
     "packages/video_pipeline/models",
@@ -515,7 +517,7 @@ lto           = false
 opt-level     = 3
 strip         = "symbols"
 
-# An unoptimised software decoder takes minutes over what its tests decode in seconds.
+# An unoptimised software codec takes minutes over what its tests code in seconds.
 [profile.dev.package.altc264]
 opt-level = 3
 
@@ -648,6 +650,7 @@ moosicbox_video_api                = { version = "0.6.0", default-features = fal
 moosicbox_video_api_api            = { version = "0.6.0", default-features = false, path = "packages/video_api/api" }
 moosicbox_video_codec_config       = { version = "0.6.0", default-features = false, path = "packages/video_codec_config" }
 moosicbox_video_decoder_h264_soft  = { version = "0.6.0", default-features = false, path = "packages/video_decoder_h264_soft" }
+moosicbox_video_encoder            = { version = "0.6.0", default-features = false, path = "packages/video_encoder" }
 moosicbox_video_filters            = { version = "0.6.0", default-features = false, path = "packages/video_filters" }
 moosicbox_video_models             = { version = "0.6.0", default-features = false, path = "packages/video/models" }
 moosicbox_video_pipeline           = { version = "0.6.0", default-features = false, path = "packages/video_pipeline" }
