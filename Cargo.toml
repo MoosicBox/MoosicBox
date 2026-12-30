@@ -42,6 +42,7 @@ default-members = [
     "packages/files",
     "packages/gpipe",
     "packages/gpipe/ast",
+    "packages/hls",
     "packages/hyperchad",
     "packages/hyperchad/actions",
     "packages/hyperchad/app",
@@ -290,6 +291,7 @@ members = [
     "packages/files",
     "packages/gpipe",
     "packages/gpipe/ast",
+    "packages/hls",
     "packages/hyperchad",
     "packages/hyperchad/actions",
     "packages/hyperchad/app",
@@ -587,6 +589,7 @@ moosicbox_downloader               = { version = "0.6.0", default-features = fal
 moosicbox_env_utils                = { version = "0.6.0", default-features = false, path = "packages/env_utils" }
 moosicbox_fft                      = { version = "0.6.0", default-features = false, path = "packages/fft" }
 moosicbox_files                    = { version = "0.6.0", default-features = false, path = "packages/files" }
+moosicbox_hls                      = { version = "0.6.0", default-features = false, path = "packages/hls" }
 moosicbox_image                    = { version = "0.6.0", default-features = false, path = "packages/image" }
 moosicbox_json_utils               = { version = "0.6.0", default-features = false, path = "packages/json_utils" }
 moosicbox_library                  = { version = "0.6.0", default-features = false, path = "packages/library" }

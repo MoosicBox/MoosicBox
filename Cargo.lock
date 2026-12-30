@@ -12272,6 +12272,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "moosicbox_hls"
+version = "0.6.0"
+dependencies = [
+ "moosicbox_video_pipeline_models",
+ "pretty_assertions",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "moosicbox_image"
 version = "0.6.0"
 dependencies = [

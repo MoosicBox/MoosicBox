@@ -1,0 +1,27 @@
+[package]
+authors     = { workspace = true }
+categories  = ["multimedia::video", "text-processing"]
+description = "MoosicBox HLS playlist writer and RFC 6381 codec strings"
+edition     = { workspace = true }
+keywords    = ["codecs", "hls", "m3u8", "playlist", "streaming"]
+license     = { workspace = true }
+name        = "moosicbox_hls"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.6.0"
+
+[package.metadata]
+examples = false
+
+[dependencies]
+moosicbox_video_pipeline_models = { workspace = true }
+
+thiserror = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+
+[features]
+default = []
+
+fail-on-warnings = ["moosicbox_video_pipeline_models/fail-on-warnings"]
