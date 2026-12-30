@@ -1,0 +1,29 @@
+[package]
+authors     = { workspace = true }
+categories  = ["multimedia::encoding", "multimedia::video"]
+description = "MoosicBox fragmented MP4 (ISO BMFF) writer and reader"
+edition     = { workspace = true }
+keywords    = ["cmaf", "fmp4", "isobmff", "mp4", "muxer"]
+license     = { workspace = true }
+name        = "moosicbox_mp4"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.6.0"
+
+[package.metadata]
+examples = false
+
+[dependencies]
+moosicbox_video_pipeline_models = { workspace = true }
+
+bytes     = { workspace = true }
+thiserror = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+proptest          = { workspace = true }
+
+[features]
+default = []
+
+fail-on-warnings = ["moosicbox_video_pipeline_models/fail-on-warnings"]

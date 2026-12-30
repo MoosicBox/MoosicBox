@@ -12677,6 +12677,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "moosicbox_mp4"
+version = "0.6.0"
+dependencies = [
+ "bytes",
+ "moosicbox_video_pipeline_models",
+ "pretty_assertions",
+ "proptest",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "moosicbox_music_api"
 version = "0.6.0"
 dependencies = [
