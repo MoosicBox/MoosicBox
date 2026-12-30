@@ -365,16 +365,73 @@ Notes for the orchestrator:
 - `DeinterlaceNode` announces a constant output frame rate only when it is sure of
   it: with `trust_flags`, inverse telecine and field-rate output may mix rates.
 
-## Phase 7: Encoders 🔴 **NOT STARTED**
+## Phase 7: Encoders ✅ **COMPLETE** (2026-12-30; hardware encoders not yet run on a GPU)
 
-- [ ] `moosicbox_video_encoder_nvenc` (dlopen): H.264, HEVC, AV1; forced IDR at
+- [x] `moosicbox_video_encoder_nvenc` (dlopen): H.264, HEVC, AV1; forced IDR at
       boundaries, closed GOP, no scene-cut keyframes, rate control mapping
-- [ ] `moosicbox_video_encoder_vaapi` (dlopen): H.264, HEVC (AV1 where the
+    - `packages/video_encoder_nvenc/`: `src/ffi.rs` (hand-written subset of NVENC API
+      12.0 and CUDA), `src/driver.rs` (loads `libcuda.so.1` and
+      `libnvidia-encode.so.1`, or names what is missing), `src/session.rs` (safe
+      wrapper), `src/params.rs` (settings to driver configuration), `src/factory.rs`
+      (`nvenc-h264`, `nvenc-hevc`, `nvenc-av1`; capabilities from the driver)
+    - 21 unit tests: structure layouts and bit fields against what gcc gives for
+      NVIDIA's header, the parameter mapping, and the encoder against a stand-in
+      driver (`src/fake.rs`); 2 tests in `tests/gpu.rs`, one of which skips without
+      a GPU
+- [x] `moosicbox_video_encoder_vaapi` (dlopen): H.264, HEVC (AV1 where the
       driver offers it); surface upload from CPU frames
-- [ ] Software fallbacks, quarantined: H.264 (pure-Rust crate) and AV1 (`rav1e`)
-- [ ] Codec config (avcC/hvcC/av1C) for the init segment and codec strings
-- [ ] Tests: round trip through our decoders (PSNR floor), keyframes exactly at
+    - `packages/video_encoder_vaapi/`: `src/ffi.rs` (hand-written subset of libva),
+      `src/driver.rs` (loads `libva.so.2` and `libva-drm.so.2`), `src/limits.rs`
+      (capabilities from the driver), `src/session.rs` (surfaces, NV12/P010 upload,
+      parameter buffers), `src/h264.rs`, `src/hevc.rs`, `src/av1.rs` (packed headers
+      and their structures), `src/rate.rs`, `src/factory.rs` (`vaapi-h264`,
+      `vaapi-hevc`, `vaapi-av1`)
+    - 34 unit tests, of the same sorts as NVENC's; 2 in `tests/gpu.rs`, one of which
+      skips without a GPU. Once, by hand: FFmpeg's `trace_headers` read the headers
+      of all three codecs back as intended, to their last bit
+- [x] Software fallbacks, quarantined: H.264 (pure-Rust crate) and AV1 (`rav1e`)
+    - `packages/video_encoder_h264_soft/` around `oxideav-h264` 0.2.3 (MIT, no
+      `unsafe`), as `h264-soft`. On 24 frames of 720p at QP 26 it made 3454 kbit/s at
+      41.36 dB, x264 `fast` 3496 at 41.28, `rusty_h264` 5148 at 41.34 (and has no
+      buffer model). It is slow: 10 to 29 frames/s at 720p
+    - `packages/video_encoder_rav1e/` around `rav1e` 0.8.1, as `rav1e`
+- [x] Codec config (avcC/hvcC/av1C) for the init segment and codec strings
+    - `packages/video_codec_config/`: `avc.rs`, `hevc.rs`, `av1.rs` build and parse the
+      records, read SPS and sequence headers and make MP4 samples; `level.rs` picks
+      the level; 23 unit tests
+- [x] Tests: round trip through our decoders (PSNR floor), keyframes exactly at
       requested frames, skip without hardware
+    - H.264: 5 unit and 9 round-trip tests (`tests/round_trip.rs`), decoded by
+      `moosicbox_video_decoder_h264_soft`, at least 36 dB
+    - AV1: 4 unit and 7 stream tests (`tests/encode.rs`). The round trip is an ignored
+      test until there is an AV1 decoder here; once, by hand, libdav1d decoded every
+      frame at about 45 dB
+    - Shared parts: `packages/video_encoder/` (frames, keyframe schedule, timestamps,
+      `PipelineEncoder`, the bridge to the runtime's `VideoEncoder`); 18 unit tests
+
+**Deviations and open points:**
+
+- **Not verified on hardware**: no GPU was at hand. `cargo test -p
+  moosicbox_video_encoder_nvenc -p moosicbox_video_encoder_vaapi --test gpu --
+  --nocapture` checks keyframes and timestamps on a machine with one, and says what
+  it skips; nothing measures the picture quality of hardware output yet
+- The crates are at `packages/video_encoder_*`, not `packages/video_encoder/*`, and two
+  were added: `video_codec_config` and `video_encoder`, for what backends share
+- NVENC needs driver 520.56 or later. B-frames are never references, there is no 10-bit
+  H.264, and the output of two runs is not promised to be byte-identical
+- VA-API codes no B-frames (`max_b_frames` is 0) and one picture at a time. Opening an
+  encoder codes a trial picture, because drivers may write their own headers: the
+  configuration comes from its output, and a driver that fails or codes another size
+  is refused. AV1 is limited to 4096x2304 (one tile), and refused where the GPU only
+  codes multiples of a larger block than the size fits (1080 lines on some AMD GPUs)
+- VA-API holds a capped constant quality with QVBR, or where that is missing with VBR
+  that may not go below the quality's quantiser
+- `oxideav-h264` and `rav1e` start their own threads instead of `switchy_thread`'s; the
+  output does not depend on how many
+- Every keyframe asked for restarts the software encoders, so segments are
+  byte-identical whichever run makes them. `rav1e` holds a VBR peak only over its
+  whole reservoir, and is built without its assembly unless `rav1e/asm` (needs nasm)
+  is turned on
 
 ## Phase 8: `moosicbox_transcode` Orchestrator ✅ **COMPLETE** (2026-12-30)
 
