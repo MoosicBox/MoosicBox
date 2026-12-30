@@ -59,6 +59,8 @@ pub struct SpsInfo {
     /// How many bits `pic_order_cnt_lsb` has in slice headers, when it is there
     /// (`pic_order_cnt_type` 0).
     pub pic_order_cnt_bits: Option<u8>,
+    /// The most reference frames a picture may use.
+    pub max_num_ref_frames: u32,
     /// Where `vui_parameters_present_flag` is, in bits from the start of the unescaped unit.
     vui_flag_position: usize,
     /// `vui_parameters_present_flag`.
@@ -148,7 +150,7 @@ impl SpsInfo {
             2 => {}
             _ => return Err(ConfigError::Invalid("pic_order_cnt_type above 2")),
         }
-        reader.ue()?; // max_num_ref_frames
+        let max_num_ref_frames = reader.ue()?;
         reader.flag()?; // gaps_in_frame_num_value_allowed_flag
         let width_mbs = reader.ue()?;
         let height_units = reader.ue()?;
@@ -192,6 +194,7 @@ impl SpsInfo {
             height,
             frame_num_bits,
             pic_order_cnt_bits,
+            max_num_ref_frames,
             vui_flag_position,
             has_vui,
         })
