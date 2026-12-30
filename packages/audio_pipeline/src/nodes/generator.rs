@@ -9,7 +9,7 @@ use moosicbox_audio_pipeline_models::{
 
 use crate::{
     error::{ErrorKind, PipelineError, Result},
-    item::{ByteChunk, Data, FormatInfo, StreamEvent, TrackInfo},
+    item::{ByteChunk, Data, EncodedPacket, FormatInfo, StreamEvent, TrackInfo},
     node::{Pull, SeekTarget, Source, SourceCaps},
     segment::{Emitter, source_descriptor},
 };
@@ -364,6 +364,81 @@ impl Source for MemoryByteSource {
             seekable: true,
             duration: None,
             byte_len: Some(self.data.len() as u64),
+            live: false,
+        }
+    }
+}
+
+/// Compressed packets held in memory, emitted one by one. Seekable by time, to the last
+/// packet that starts at or before the target.
+pub struct MemoryPacketSource {
+    format: FormatInfo,
+    packets: Vec<EncodedPacket>,
+    position: usize,
+}
+
+impl MemoryPacketSource {
+    /// Emits `packets` (in time order), announcing `format`.
+    ///
+    /// # Errors
+    ///
+    /// * If `format` is not a packet format
+    pub fn new(format: FormatInfo, packets: Vec<EncodedPacket>) -> Result<Self> {
+        if !matches!(format.format, Format::Packets(_)) {
+            return Err(PipelineError::new(
+                ErrorKind::Internal,
+                "a packet source needs a packet format",
+            ));
+        }
+        Ok(Self {
+            format,
+            packets,
+            position: 0,
+        })
+    }
+}
+
+impl Source for MemoryPacketSource {
+    fn descriptor(&self) -> NodeDescriptor {
+        source_descriptor("memory_packet_source", PortKind::Packets)
+            .with_config("packets", &self.packets.len())
+    }
+
+    fn start(&mut self) -> Result<FormatInfo> {
+        Ok(self.format.clone())
+    }
+
+    fn pull(&mut self, out: &mut Emitter<'_>) -> Result<Pull> {
+        let Some(packet) = self.packets.get(self.position) else {
+            return Ok(Pull::End);
+        };
+        self.position += 1;
+        out.emit(Data::Packet(packet.clone()))?;
+        Ok(if self.position >= self.packets.len() {
+            Pull::End
+        } else {
+            Pull::More
+        })
+    }
+
+    fn seek(&mut self, to: SeekTarget) -> Result<MediaPos> {
+        let Some(first) = self.packets.first() else {
+            return Err(PipelineError::new(ErrorKind::Seek, "there are no packets"));
+        };
+        let rate = first.pts.rate();
+        let target = target_frame(to, rate, u64::MAX)?;
+        self.position = self
+            .packets
+            .partition_point(|packet| packet.pts.rescale(rate).frames() <= target)
+            .saturating_sub(1);
+        Ok(MediaPos::new(target, rate))
+    }
+
+    fn capabilities(&self) -> SourceCaps {
+        SourceCaps {
+            seekable: true,
+            duration: None,
+            byte_len: None,
             live: false,
         }
     }

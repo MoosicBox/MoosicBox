@@ -87,6 +87,11 @@ handle.resume();
   break in it, taking back what was buffered of the tracks it replaces.
   A track that fails is announced (`TrackFailed`) and left out; one whose server can't be
   reached ends the stream instead, until a seek.
+* **`nodes::DecodeNode`**: decodes packets with the decoders of an `AudioDecoderRegistry`.
+  A codec crate implements `AudioPacketDecoder` and its `AudioDecoderFactory`; trims, seeks,
+  format changes and corrupt packets are the node's.
+* **`nodes::ChannelMap`**: converts between any two layouts by speaker position
+  (`ChannelLayout::from_mask`), with ITU-R BS.775 down-mix levels.
 * **Branches** (`PipelineBuilder::branch`): one stream to several sinks (audio zones),
   detaching a failing one without stopping the rest.
 

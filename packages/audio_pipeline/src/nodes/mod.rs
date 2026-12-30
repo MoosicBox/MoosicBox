@@ -2,6 +2,7 @@
 
 pub mod analyze;
 pub mod channel_map;
+pub mod decode;
 pub mod device;
 pub mod gain;
 pub mod generator;
@@ -15,9 +16,12 @@ pub mod transform;
 
 pub use analyze::{Buckets, Meter, MeterHandle, WaveformAnalyzer, WaveformHandle};
 pub use channel_map::ChannelMap;
+pub use decode::{
+    AudioDecoderFactory, AudioDecoderRegistry, AudioPacketDecoder, DecodeNode, DecodedAudio,
+};
 pub use device::{ClockedSink, DeviceCapture, RtRingSink};
 pub use gain::Gain;
-pub use generator::{MemoryByteSource, MemorySource, Signal, ToneSource};
+pub use generator::{MemoryByteSource, MemoryPacketSource, MemorySource, Signal, ToneSource};
 pub use measure::{ByteCounter, CaptureHandle, CaptureSink, Hasher, NullSink, Totals};
 pub use mix::MixSource;
 #[cfg(feature = "resample")]
