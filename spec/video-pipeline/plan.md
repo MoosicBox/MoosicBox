@@ -536,6 +536,25 @@ Tracked in bdvd's `docs/PLAN.md`; listed here for the APIs it needs.
     - `H264DecoderFactory` (`src/pipeline.rs`) registers it with a `CodecRegistry` as
       `h264-soft`; 4 tests in `tests/pipeline.rs` run it in a chain with a seek
 - [ ] DTS core decoder (then XLL/DTS-HD MA), E-AC-3, TrueHD/MLP
+    - DTS: done. `packages/audio_codec_dts/`, own code from ETSI TS 102 114: the core
+      with XCH, XXCH, X96 and XBR (`src/core.rs`, `subband.rs`, `synthesis.rs`), extension
+      substreams (`exss.rs`), lossless XLL to 7.1 and 192 kHz (`xll.rs`);
+      `DtsDecoderFactory` (`src/pipeline.rs`) takes `Codec::Dts`
+    - Measured on 21 streams of FFmpeg's FATE suite (`tests/reference.rs`, fetched by
+      `test_fixtures/generate.sh`, skipped when absent): the 10 lossless
+      streams are bit-exact, five of them compared from their second frame on (one
+      from the fifth), as FFmpeg starts those with the lossy core; lossy ones equal FFmpeg's fixed-point decoder in all channels but
+      LFE, which is within 8 steps of 24 bits of the floating-point one; `dts_es.dts`
+      is within 256 steps of the latter in every channel
+    - 24 unit, 8 synthetic-stream (`tests/synthetic.rs`, with a small XLL encoder) and
+      4 reference/damage/pipeline tests
+    - Deviations: the specification omits the prediction and high frequency code books;
+      they are vendored from `oxideav-dts` (MIT, `src/vq/`). It also prints some
+      constants with too few digits or not at all; these were measured on FFmpeg's
+      output (see the README). For the lossless downmix it counts one row of
+      coefficients too many
+    - Not decoded: DTS Express (LBR), more than 8 channels, replacement channel sets,
+      14-bit and little-endian streams, `DTS:X` objects (the 7.1 base plays)
 - [x] VC-1 decoder
     - `packages/video_codec_vc1/`, written from SMPTE ST 421 (no pure-Rust decoder
       exists): the Advanced profile with progressive, interlaced-frame and field
