@@ -1,0 +1,25 @@
+[package]
+authors     = { workspace = true }
+categories  = ["multimedia::audio"]
+description = "MoosicBox decoders for the linear PCM of DVDs and Blu-rays"
+edition     = { workspace = true }
+keywords    = ["audio", "blu-ray", "codec", "dvd", "lpcm"]
+license     = { workspace = true }
+name        = "moosicbox_audio_codec_lpcm"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.6.0"
+
+[package.metadata]
+examples = false
+
+[dependencies]
+moosicbox_audio_pipeline = { workspace = true }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+
+[features]
+default = []
+
+fail-on-warnings = ["moosicbox_audio_pipeline/fail-on-warnings"]

@@ -38,3 +38,7 @@ rust_out
 # video pipeline test fixtures (test_fixtures/generate.sh)
 packages/video_pipeline/test_fixtures/generated/
 packages/video_pipeline/test_fixtures/generated.tmp.*/
+
+# audio codec test fixtures (test_fixtures/generate.sh)
+packages/audio_codec_*/test_fixtures/generated/
+packages/audio_codec_*/test_fixtures/generated.tmp.*/
