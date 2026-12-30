@@ -303,6 +303,8 @@ const fn format_codec(codec: Codec) -> &'static str {
         Codec::Opus => "Opus",
         Codec::Vorbis => "Vorbis",
         Codec::Pcm(_) => "PCM",
+        Codec::Ac3 => "Dolby Digital",
+        Codec::DvdLpcm | Codec::BlurayLpcm => "LPCM",
         Codec::Other => "Audio",
     }
 }
@@ -886,7 +888,10 @@ fn format_bytes(bytes: u64) -> String {
 }
 
 const fn codec_is_lossy(codec: Codec) -> bool {
-    matches!(codec, Codec::Mp3 | Codec::Aac | Codec::Opus | Codec::Vorbis)
+    matches!(
+        codec,
+        Codec::Mp3 | Codec::Aac | Codec::Opus | Codec::Vorbis | Codec::Ac3
+    )
 }
 
 const fn audio_format_is_lossy(format: AudioFormat) -> bool {

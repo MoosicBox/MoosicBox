@@ -1,6 +1,6 @@
 //! Codecs, containers, output formats, and transcode delivery.
 
-use alloc::{collections::BTreeMap, string::String};
+use alloc::{collections::BTreeMap, string::String, vec::Vec};
 
 use crate::spec::SampleFormat;
 
@@ -23,6 +23,12 @@ pub enum Codec {
     Vorbis,
     /// Apple Lossless.
     Alac,
+    /// Dolby Digital (AC-3, ATSC A/52).
+    Ac3,
+    /// LPCM as DVD-Video packs it (a 3-byte header, then grouped 16/20/24-bit samples).
+    DvdLpcm,
+    /// LPCM as Blu-ray packs it (a 4-byte header, then big-endian samples).
+    BlurayLpcm,
     /// A codec with no variant here (decodable when a decoder for it is registered).
     Other,
 }
@@ -31,7 +37,10 @@ impl Codec {
     /// Whether the codec is lossless.
     #[must_use]
     pub const fn is_lossless(self) -> bool {
-        matches!(self, Self::Pcm(_) | Self::Flac | Self::Alac)
+        matches!(
+            self,
+            Self::Pcm(_) | Self::Flac | Self::Alac | Self::DvdLpcm | Self::BlurayLpcm
+        )
     }
 
     /// The container this codec is delivered in unless asked otherwise.
@@ -44,7 +53,43 @@ impl Codec {
             Self::Aac => Container::Adts,
             Self::Opus | Self::Vorbis => Container::Ogg,
             Self::Alac => Container::Mp4,
-            Self::Other => Container::Raw,
+            Self::Ac3 | Self::DvdLpcm | Self::BlurayLpcm | Self::Other => Container::Raw,
+        }
+    }
+}
+
+/// What a decoder (or a container's sample entry) needs besides the packets.
+///
+/// Packet encoders attach it to their output format, and muxers write it to the init
+/// segment.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "SCREAMING_SNAKE_CASE"))]
+pub enum AudioCodecConfig {
+    /// An Opus identification header (RFC 7845 §5.1), starting with `OpusHead`. Matroska's
+    /// `CodecPrivate` is these bytes; MP4's `dOps` holds the same fields, big-endian and
+    /// without the magic.
+    OpusHead(Vec<u8>),
+    /// An MPEG-4 `AudioSpecificConfig` (ISO/IEC 14496-3), as MP4's `esds` and Matroska's
+    /// `CodecPrivate` hold it.
+    AudioSpecificConfig(Vec<u8>),
+}
+
+impl AudioCodecConfig {
+    /// The codec this configuration is for.
+    #[must_use]
+    pub const fn codec(&self) -> Codec {
+        match self {
+            Self::OpusHead(_) => Codec::Opus,
+            Self::AudioSpecificConfig(_) => Codec::Aac,
+        }
+    }
+
+    /// The configuration bytes.
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        match self {
+            Self::OpusHead(bytes) | Self::AudioSpecificConfig(bytes) => bytes,
         }
     }
 }
@@ -196,7 +241,20 @@ mod tests {
     }
 
     #[test]
+    fn configs_know_their_codec() {
+        let opus = AudioCodecConfig::OpusHead(b"OpusHead".to_vec());
+        assert_eq!(
+            (opus.codec(), opus.bytes()),
+            (Codec::Opus, &b"OpusHead"[..])
+        );
+        let aac = AudioCodecConfig::AudioSpecificConfig(vec![0x11, 0x90]);
+        assert_eq!((aac.codec(), aac.bytes()), (Codec::Aac, &[0x11, 0x90][..]));
+    }
+
+    #[test]
     fn lossless_codecs() {
+        assert!(Codec::DvdLpcm.is_lossless());
+        assert!(!Codec::Ac3.is_lossless());
         assert!(Codec::Flac.is_lossless());
         assert!(Codec::Pcm(SampleFormat::S24).is_lossless());
         assert!(!Codec::Opus.is_lossless());

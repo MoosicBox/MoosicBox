@@ -6,8 +6,8 @@
 //!
 //! # Main types
 //!
-//! * [`StreamSpec`], [`ChannelLayout`], [`SampleFormat`] - the shape of decoded audio
-//! * [`Codec`], [`Container`], [`OutputFormat`] - what an encode produces
+//! * [`StreamSpec`], [`ChannelLayout`], [`ChannelMask`], [`SampleFormat`] - the shape of decoded audio
+//! * [`Codec`], [`Container`], [`OutputFormat`], [`AudioCodecConfig`] - what an encode produces
 //! * [`MediaPos`], [`Epoch`], [`TrackTag`] - positions in source time and seek generations
 //! * [`Format`], [`PipelineDescription`] - the negotiated graph
 //! * [`PipelineSnapshot`], [`NodeStats`], [`QueueStats`] - measurements
@@ -36,7 +36,8 @@ pub mod stats;
 pub mod time;
 
 pub use codec::{
-    Codec, Container, EncoderParams, OutputFormat, RateControl, SizeEstimate, TranscodeTier,
+    AudioCodecConfig, Codec, Container, EncoderParams, OutputFormat, RateControl, SizeEstimate,
+    TranscodeTier,
 };
 pub use event::{EventRecord, PipelineEvent};
 pub use graph::{
@@ -48,7 +49,7 @@ pub use live::{
     ChannelLevel, LivePipeline, LivePipelineDetail, MonitorFrame, MonitorMessage, PipelineId,
 };
 pub use signal_path::{SignalPath, SignalQuality, SignalStage, SignalStageKind};
-pub use spec::{ChannelLayout, SampleFormat, StreamSpec};
+pub use spec::{ChannelLayout, ChannelMask, SampleFormat, StreamSpec};
 pub use stats::{
     NodeSnapshot, NodeStats, PipelineSnapshot, PipelineState, QueueStats, SinkClockStats,
 };
@@ -77,6 +78,8 @@ mod serde_tests {
     fn every_type_round_trips() {
         round_trip(&spec());
         round_trip(&ChannelLayout::Discrete(3));
+        round_trip(&ChannelLayout::from_mask(ChannelMask::SURROUND_5_0));
+        round_trip(&AudioCodecConfig::AudioSpecificConfig(vec![0x11, 0x90]));
         round_trip(&MediaPos::new(12_345, NonZeroU32::new(48_000).unwrap()));
         round_trip(&Epoch(7));
         round_trip(&TrackTag(9));
