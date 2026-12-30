@@ -204,31 +204,48 @@ mod tests {
         }
     }
 
+    /// Every code with a gain, against the points that table E.2.5 of TS 102 366 gives.
     #[test]
-    fn large_mantissas_go_on_where_small_ones_end() {
+    fn codes_with_a_gain_have_the_points_of_the_standard() {
         for (pointer, width) in (SCALAR..17).zip(BITS) {
             for gain in 1..=2 {
                 let small = u32::from(width - gain);
                 let large = u32::from(width - 2 + gain);
-                let limit = 1.0 / f64::from(1_u32 << gain);
-                let most = scalar(pointer, gain, (1 << (small - 1)) - 1, small);
-                assert!(most < limit);
-                let tag = 1 << (small - 1) << large;
-                let step = 1.0 / f64::from(1_u32 << (large - 1));
-                let mut last = limit - step;
-                for code in 0..1 << (large - 1) {
-                    let up = scalar(pointer, gain, tag | code, small + large);
-                    assert!(up > last && up - last < 2.1 * step && up < 1.0);
-                    last = up;
-                    // As far from zero, on the other side, but for the 16 bits of the constants.
-                    let down = !code & ((1 << large) - 1);
-                    let down = scalar(pointer, gain, tag | down, small + large);
+                // 2^(m - gain) - 1 points with a step of 1 / 2^(m - 1), exactly. The largest is
+                // 1/4 for 3 bits and a gain of 2, and 0 for a gain of 4, which leaves 1 bit.
+                let half = 1_i32 << (small - 1);
+                let step = 1.0 / f64::from(1_u32 << (width - 1));
+                for code in 1 - half..half {
+                    let bits = code.cast_unsigned() & ((1 << small) - 1);
+                    let value = scalar(pointer, gain, bits, small);
+                    let expected = f64::from(code) * step;
                     assert!(
-                        (up + down).abs() < 1.6e-5,
-                        "{pointer}, {gain}: {up}, {down}"
+                        (value - expected).abs() < 1e-12,
+                        "{pointer}, {gain}: {code}: {value}, not {expected}"
                     );
                 }
-                assert!((1.0 - last) < 1.1 * step);
+                // The lowest code is the tag of 2^(m - 2 + gain) large points, half of them on
+                // each side. They start at 1/2 or 1/4, which is `b` for x = 0 in table E.2.6.
+                let tag = 1 << (small - 1) << large;
+                let first = 1.0 / f64::from(1_u32 << gain);
+                let step = if gain == 1 {
+                    1.0 / f64::from((1_u32 << (width - 1)) - 1)
+                } else {
+                    3.0 / f64::from((1_u32 << (width + 1)) - 2)
+                };
+                for code in 0..1_u32 << (large - 1) {
+                    let expected = f64::from(code).mul_add(step, first);
+                    let up = scalar(pointer, gain, tag | code, small + large);
+                    let down = !code & ((1 << large) - 1);
+                    let down = scalar(pointer, gain, tag | down, small + large);
+                    // `a` and `b` are rounded to 16 bits, by up to 1.53e-5 each.
+                    for (value, expected) in [(up, expected), (down, -expected)] {
+                        assert!(
+                            (value - expected).abs() < 3.1e-5,
+                            "{pointer}, {gain}: {code}: {value}, not {expected}"
+                        );
+                    }
+                }
             }
         }
     }
