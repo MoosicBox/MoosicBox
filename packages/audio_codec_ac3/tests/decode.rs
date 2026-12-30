@@ -136,11 +136,12 @@ fn level(plane: &[f32], frequency: f64, rate: f64) -> f64 {
     2.0 * sum / length as f64
 }
 
+/// The encoder's quantization is all that changes a tone's level, by up to 1e-4.
 #[track_caller]
 fn assert_level(plane: &[f32], frequency: f64, rate: f64, expected: f64) {
     let level = level(plane, frequency, rate);
     assert!(
-        (level - expected).abs() < 0.004,
+        (level - expected).abs() < 2e-4,
         "{level} at {frequency} Hz, not {expected}"
     );
 }
@@ -235,11 +236,12 @@ fn a_damaged_packet_is_silence_of_its_length() {
     }
 }
 
-/// Noise in place of missing mantissas depends on what was decoded before.
+/// Noise in place of missing mantissas depends on what was decoded before. In these streams it
+/// makes up to 0.001.
 #[track_caller]
 fn assert_close(a: &[f32], b: &[f32]) {
     let error = a.iter().zip(b).map(|(a, b)| (a - b).abs());
-    assert!(error.fold(0.0, f32::max) < 0.01);
+    assert!(error.fold(0.0, f32::max) < 0.002);
 }
 
 #[test]

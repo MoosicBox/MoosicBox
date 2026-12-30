@@ -416,11 +416,14 @@ mod tests {
         Ok(output)
     }
 
+    /// Equal but for the constants of hybrid transforms, which the standard rounds to 16 bits.
+    /// The random audio is far beyond full scale, so that counts relative to the loudest sample.
     #[track_caller]
     fn assert_close(a: &[f32], b: &[f32]) {
         assert_eq!(a.len(), b.len());
+        let loudest = b.iter().fold(0.0, |loudest: f32, b| loudest.max(b.abs()));
         for (a, b) in a.iter().zip(b) {
-            assert!((a - b).abs() < 1e-3, "{a}, not {b}");
+            assert!((a - b).abs() <= loudest * 1e-4, "{a}, not {b}");
         }
     }
 

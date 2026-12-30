@@ -72,9 +72,11 @@ AC3_FIXTURES=directory cargo test -p moosicbox_audio_codec_ac3 --test reference 
 ```
 
 The noise decoders put in place of missing mantissas is random, so two of them agree only to
-some 35 to 80 dB, depending on the stream. Without that noise, the random syncframes decode as
+some 33 to 79 dB, depending on the stream. In the streams ffmpeg encodes, the difference is as
+large as two independent noises, to 0.6 dB. Without that noise, the random syncframes decode as
 they do in liba52, to the precision of `f32`. E-AC-3 with enough bits to need no noise agrees
-with ffmpeg to 107 dB. Of the commercial E-AC-3 streams, those that make up their top by
+with ffmpeg to 107 dB, and to 82 dB after a down-mix, as the standard gives the levels of that
+with three digits and ffmpeg has them exact. Of the commercial E-AC-3 streams, those that make up their top by
 spectral extension agree to 31 and 34 dB, others to 41 to 62 dB, and one that is next to silent
 to 13 dB. ffmpeg's noise is 5 dB louder in channels with a hybrid transform, and there even
 where the stream asks for none.

@@ -195,8 +195,9 @@ mod tests {
                 let bits = code.cast_unsigned() & ((1 << width) - 1);
                 let value = scalar(pointer, 0, bits, width.into());
                 let expected = 2.0 * f64::from(code) / levels;
+                // The constants are rounded to 16 bits, by up to 1.53e-5.
                 assert!(
-                    (value - expected).abs() < 1e-4,
+                    (value - expected).abs() < 1.6e-5,
                     "{pointer}: {code}: {value}"
                 );
             }
@@ -219,10 +220,13 @@ mod tests {
                     let up = scalar(pointer, gain, tag | code, small + large);
                     assert!(up > last && up - last < 2.1 * step && up < 1.0);
                     last = up;
-                    // As far from zero, on the other side.
+                    // As far from zero, on the other side, but for the 16 bits of the constants.
                     let down = !code & ((1 << large) - 1);
                     let down = scalar(pointer, gain, tag | down, small + large);
-                    assert!((up + down).abs() < 1e-3, "{pointer}, {gain}: {up}, {down}");
+                    assert!(
+                        (up + down).abs() < 1.6e-5,
+                        "{pointer}, {gain}: {up}, {down}"
+                    );
                 }
                 assert!((1.0 - last) < 1.1 * step);
             }

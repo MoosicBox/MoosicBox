@@ -1124,9 +1124,10 @@ mod tests {
                     let expected = &expected.bins[channel];
                     let loudest = expected.iter().fold(0.0, |a: f64, b| a.max(b.abs()));
                     for (bin, (decoded, expected)) in bins.iter().zip(expected).enumerate() {
-                        // The standard rounds the constants of hybrid transforms to 16 bits.
+                        // The standard rounds the constants of hybrid transforms to 16 bits, by
+                        // up to 1.5e-5, and several add up in a bin.
                         assert!(
-                            (decoded - expected).abs() <= loudest * 3e-4,
+                            (decoded - expected).abs() <= loudest * 1e-4,
                             "{shape:?}, block {block}, channel {channel}, bin {bin}: \
                              {decoded}, not {expected}"
                         );
