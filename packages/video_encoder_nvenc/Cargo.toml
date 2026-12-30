@@ -1,0 +1,40 @@
+[package]
+authors     = { workspace = true }
+categories  = ["hardware-support", "multimedia::encoding", "multimedia::video"]
+description = "MoosicBox NVENC video encoder: H.264, HEVC and AV1 on NVIDIA GPUs"
+edition     = { workspace = true }
+keywords    = ["encode", "hardware", "nvenc", "pipeline", "video"]
+license     = { workspace = true }
+name        = "moosicbox_video_encoder_nvenc"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.6.0"
+
+[package.metadata]
+examples = false
+
+[dependencies]
+moosicbox_video_codec_config    = { workspace = true }
+moosicbox_video_encoder         = { workspace = true }
+moosicbox_video_pipeline        = { workspace = true }
+moosicbox_video_pipeline_models = { workspace = true }
+switchy_thread                  = { workspace = true, features = ["std"] }
+
+libloading = { workspace = true }
+log        = { workspace = true }
+
+[dev-dependencies]
+moosicbox_video_encoder = { workspace = true, features = ["synthetic"] }
+
+pretty_assertions = { workspace = true }
+
+[features]
+default = []
+
+fail-on-warnings = [
+    "moosicbox_video_codec_config/fail-on-warnings",
+    "moosicbox_video_encoder/fail-on-warnings",
+    "moosicbox_video_pipeline/fail-on-warnings",
+    "moosicbox_video_pipeline_models/fail-on-warnings",
+    "switchy_thread/fail-on-warnings",
+]
