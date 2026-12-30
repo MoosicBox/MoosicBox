@@ -376,14 +376,68 @@ Notes for the orchestrator:
 - [ ] Tests: round trip through our decoders (PSNR floor), keyframes exactly at
       requested frames, skip without hardware
 
-## Phase 8: `moosicbox_transcode` Orchestrator 🔴 **NOT STARTED**
+## Phase 8: `moosicbox_transcode` Orchestrator ✅ **COMPLETE** (2026-12-30)
 
-- [ ] `LadderPlan` (rungs: codec, height, bitrates; audio renditions: track,
+Crates `packages/transcode/` (`moosicbox_transcode`) and `packages/transcode/models/`
+(`moosicbox_transcode_models`: the plan and the segment arithmetic, no I/O).
+
+- [x] `LadderPlan` (rungs: codec, height, bitrates; audio renditions: track,
       codec, layout, bitrate; segment length), `SegmentSink`, progress, cancel
-- [ ] Decode once, tee to rungs; add/drop rungs at boundaries
-- [ ] Start at any segment (seek, preroll, drop); deterministic boundaries
-- [ ] Tests: resumed and fresh runs byte-identical on overlap; all rungs share
+    - `models/src/plan.rs` (`LadderPlan`, `VideoRung`, `AudioRendition`, `FieldProcessing`,
+      `validate` → `InvalidPlan`), `models/src/progress.rs`, `src/sink.rs` (`SegmentSink`,
+      `InitSegment`, `MediaSegment`, `StreamInfo` for playlists), `src/job.rs` (`Job`,
+      `JobSummary`: how every rendition ended). `Job::cancel` does not block, so a sink may
+      call it; segments that are not whole are not delivered
+- [x] Decode once, tee to rungs; add/drop rungs at boundaries
+    - `src/job.rs`: demux → decode → `src/segmenter.rs` (field filter, frames on a
+      constant-rate grid) → `Tee` → per rung scaling, `src/rung.rs` (encoder, fMP4).
+      `Job::add_rung`/`drop_rung` take effect at the next segment; a rung that fails is
+      detached and the others go on
+    - Audio renditions (`src/audio/`): each on a thread of its own, through chains of the audio
+      pipeline (`DecodeNode` → `ChannelMap` → `Resample` → packet encoder)
+- [x] Start at any segment (seek, preroll, drop); deterministic boundaries
+    - `models/src/timeline.rs` (`SegmentTimeline`, `UnitGrid`): exact arithmetic, the last
+      remainder under S/2 merged (V5)
+    - Every segment is made afresh, with its own field filter, encoders, and audio chains fed a
+      fixed window of the source, so it does not depend on the run
+    - `src/audio/place.rs`: sound is placed to the sample although containers round times to
+      milliseconds; encoders are fed ahead by their delay, so no edit list is needed
+- [x] Tests: resumed and fresh runs byte-identical on overlap; all rungs share
       boundaries; audio renditions align
+    - `moosicbox_transcode_models`: 13 unit tests. `moosicbox_transcode`: 12 unit tests;
+      `tests/video.rs` (13) and `tests/audio.rs` (8) with toy codecs whose output shows any
+      difference in what they were given, on threads and, with `simulator`, under 8 schedules
+      of the deterministic simulator
+    - `tests/software.rs` (3, skipped without the Phase 0 fixtures): telecined and interlaced
+      NTSC and PAL files through the MPEG-2 decoder and the software H.264 encoder, decoded
+      again: every picture is the source's of its time, and resumed runs are byte-identical
+    - `tests/sound.rs`: Opus and AAC decoded again are the source sample for sample, also where
+      segments meet (at most 0.013 RMS off in any 10 ms of a sweep of amplitude 0.4). ffmpeg,
+      by hand, plays the same files without a warning and with the same result
+
+Notes and deviations:
+
+- An encoder per segment instead of one with forced keyframes (V5): rate control remembers, so
+  segments after a resume would differ. Encoders must start quickly; hardware encoders open a
+  session per segment and rung.
+- Decoding times are rewritten to one frame per frame period, so `tfdt` is never negative;
+  B-frames can have negative composition offsets (`trun` version 1).
+- Opus packets predict from earlier ones, so a change of encoder at a boundary was heard for
+  100 ms. `moosicbox_opus_native` (`encode_independent`) and `OpusPacketEncoder::with_splices`
+  now code the packets on both sides of a boundary without prediction.
+- A container's frame rate that contradicts both the decoder and the packets' times is not
+  believed (ffmpeg's muxer says 25 for NTSC).
+- Audio renditions are part of the job, not jobs of their own (V6); they do not wait for the
+  video, so a host that wants to pace them blocks in its sink.
+- The host registers codec backends; the crate depends on none but `moosicbox_audio_encoder`
+  (features `aac`, `opus`).
+- A rung that is dropped and added again may send its new header before the last segment of its
+  first run; the header is the same.
+- Open: only Matroska input; subtitle overlay (V6 has it optional, `SubtitleNode` exists);
+  audio renditions cannot join a running job; sample rates that are no multiple of 25 Hz are
+  refused, and so is a rate that changes within a segment; AC-3 is wired (`Codec::Ac3`) but
+  untested end to end until Phase 4 has its decoder; hardware encoders are untested here (no
+  device); speed of a whole ladder is not measured.
 
 ## Phase 9: bdvd Switch-Over 🔴 **NOT STARTED**
 

@@ -60,11 +60,14 @@ fn from_minute_ten(backends: &Backends, plan: &LadderPlan) -> moosicbox_transcod
 }
 ```
 
-The codecs come from the host: video ones in `Backends::video`, audio ones, which are
-nodes of `moosicbox_audio_pipeline`, in `Backends::audio`.
+The codecs come from the host, which registers the backends it wants in `Backends`:
+video ones by their factories, audio decoders in an `AudioDecoderRegistry`, and audio
+encoders as `AudioEncoderFactory`s, of which `PacketEncoderFactory` is here.
 
 ## Features
 
+- `aac`, `opus` (default): `PacketEncoderFactory`, which encodes audio renditions
+  with `moosicbox_audio_encoder`
 - `simulator`: run under switchy's deterministic simulator
 
 ## License
