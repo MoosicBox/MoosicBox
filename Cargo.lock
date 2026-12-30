@@ -7802,6 +7802,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "h3"
+version = "0.0.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1f4e2c6a913fc1792a3f22d0e4b6f48378956aec17a6dc5a59b52c2e7138944e"
+dependencies = [
+ "bytes",
+ "fastrand",
+ "futures-util",
+ "http 1.5.0",
+ "pin-project-lite",
+ "tokio",
+]
+
+[[package]]
+name = "h3-quinn"
+version = "0.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41dac2c8d40fbb0c18ba9b0293aad69b61d0de96fbdd0b6b286bd83d9392d0cf"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "h3",
+ "quinn",
+ "tokio-util",
+]
+
+[[package]]
 name = "half"
 version = "2.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -17381,6 +17408,7 @@ checksum = "4051e23e9185c255a7e33ef59cdbca87a22d359052eecd22fc6b901fb37d9d11"
 dependencies = [
  "bytes",
  "cfg_aliases 0.2.2",
+ "futures-io",
  "pin-project-lite",
  "quinn-proto",
  "quinn-udp",
@@ -21235,8 +21263,12 @@ dependencies = [
  "flate2",
  "futures-core",
  "futures-util",
+ "h3",
+ "h3-quinn",
+ "http 1.5.0",
  "log 0.4.34",
  "paste",
+ "quinn",
  "rcgen",
  "reqwest 0.13.5",
  "rustls 0.23.46",
@@ -21254,14 +21286,17 @@ dependencies = [
  "switchy_http_wire",
  "switchy_log",
  "switchy_network",
+ "switchy_quic",
  "switchy_rustls",
  "switchy_simulation",
  "switchy_tcp",
  "switchy_time",
+ "switchy_udp",
  "switchy_url",
  "switchy_zstd",
  "test-log",
  "thiserror 2.0.21",
+ "tokio",
  "tungstenite",
  "zstd 0.14.3",
 ]

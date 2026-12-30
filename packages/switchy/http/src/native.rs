@@ -12,6 +12,11 @@
 //! TLS connections offer `h2` through ALPN; an HTTP/2 connection carries every request
 //! to its origin concurrently, multiplexed on one connection.
 //!
+//! With the `http3` feature, a server that says it speaks HTTP/3 (`Alt-Svc`) is asked over it
+//! the next time there is no connection. HTTP/2 is tried as well if that takes long, and
+//! HTTP/3 left alone for a while if it does not work, as where a firewall drops UDP. Requests
+//! through a proxy never use it.
+//!
 //! In a simulation (see [`crate::net`]) the client reaches the run's hosts, by their names.
 //! Unless [`ClientBuilder::tls_config`] gives it a TLS configuration, `https` connections
 //! are carried in the clear there (on port 443 like any other), so a simulated host serves
@@ -60,6 +65,8 @@ use crate::common::{Proxies, proxy_authorization};
 
 #[cfg(feature = "cache")]
 mod cache;
+#[cfg(feature = "http3")]
+mod h3;
 #[cfg(feature = "cache")]
 pub use cache::{BoxedStorage, SharedCache};
 
@@ -121,6 +128,7 @@ pub struct ClientBuilder {
     tls: Option<Arc<rustls::ClientConfig>>,
     pool: PoolConfig,
     http2: Http2Options,
+    http3: bool,
     decompress: bool,
     #[cfg(feature = "cookies")]
     cookies: Option<Arc<Mutex<switchy_http_cookie::CookieJar>>>,
@@ -145,6 +153,7 @@ impl Default for ClientBuilder {
                 alpn: cfg!(feature = "http2"),
                 prior_knowledge: false,
             },
+            http3: cfg!(feature = "http3"),
             decompress: true,
             #[cfg(feature = "cookies")]
             cookies: None,
@@ -261,6 +270,14 @@ impl ClientBuilder {
         self
     }
 
+    /// Use HTTP/3 with servers that say they speak it (on by default with the `http3` feature;
+    /// without it this does nothing).
+    #[must_use]
+    pub const fn http3(mut self, enabled: bool) -> Self {
+        self.http3 = enabled;
+        self
+    }
+
     /// Keep cookies in `jar` (feature `cookies`): `Set-Cookie` fields of every response
     /// (redirects included) are stored, and matching cookies are sent with every request
     /// that does not set its own `Cookie`. The client has no notion of sites, so every
@@ -328,6 +345,8 @@ impl ClientBuilder {
             None if SIMULATED => None,
             None => Some(Tls::new(platform_tls()?)),
         };
+        #[cfg(not(feature = "http3"))]
+        let _ = self.http3;
         let proxies = self.proxies.unwrap_or_else(|| {
             if SIMULATED {
                 Proxies::default()
@@ -350,6 +369,10 @@ impl ClientBuilder {
                     alpn: self.http2.alpn && cfg!(feature = "http2"),
                     prior_knowledge: self.http2.prior_knowledge && cfg!(feature = "http2"),
                 },
+                #[cfg(feature = "http3")]
+                http3: self.http3,
+                #[cfg(feature = "http3")]
+                alternatives: Mutex::default(),
                 pool_config: self.pool,
                 decompress: self.decompress && DECODING,
                 #[cfg(feature = "cookies")]
@@ -373,6 +396,11 @@ struct Host {
     waiters: Vec<Waker>,
     #[cfg(feature = "http2")]
     h2: Option<(crate::h2_client::H2Connection, Option<SocketAddr>)>,
+    #[cfg(feature = "http3")]
+    h3: Option<(crate::h3_client::H3Connection, SocketAddr)>,
+    /// HTTP/3 is tried beside the connections there are.
+    #[cfg(feature = "http3")]
+    moving: bool,
     /// A connection that may negotiate HTTP/2 is being set up: other requests wait for
     /// it rather than open their own.
     probing: bool,
@@ -453,7 +481,43 @@ enum Acquired {
     /// A place for a new connection; `true` if it probes for HTTP/2 (see `Probe`).
     New(Slot, bool),
     #[cfg(feature = "http2")]
+    Shared(Shared),
+}
+
+/// A connection that carries many requests at once, and the server's address.
+#[cfg(feature = "http2")]
+enum Shared {
     H2(crate::h2_client::H2Connection, Option<SocketAddr>),
+    #[cfg(feature = "http3")]
+    H3(crate::h3_client::H3Connection, SocketAddr),
+}
+
+/// Why a request on a shared connection got no response.
+#[cfg(feature = "http2")]
+struct Unanswered {
+    error: Error,
+    /// The server did not process it, or processing it again does no harm.
+    may_retry: bool,
+}
+
+/// A connection for one request.
+// The simulator's sockets are large; it is a test backend, so they stay unboxed.
+#[cfg_attr(feature = "net-simulator", allow(clippy::large_enum_variant))]
+enum Ready {
+    /// With whether it was used before.
+    H1(Transport, Slot, bool),
+    #[cfg(feature = "http2")]
+    Shared(Shared),
+}
+
+/// A new connection.
+// The simulator's sockets are large; it is a test backend, so they stay unboxed.
+#[cfg_attr(feature = "net-simulator", allow(clippy::large_enum_variant))]
+enum Connected {
+    /// With whether it speaks HTTP/2, and the server's address if there is no proxy.
+    Tcp(Transport, bool, Option<SocketAddr>),
+    #[cfg(feature = "http3")]
+    H3(crate::h3_client::H3Connection, SocketAddr),
 }
 
 /// TLS as configured, by the protocols it offers.
@@ -461,17 +525,27 @@ enum Acquired {
 struct Tls {
     h1: Arc<rustls::ClientConfig>,
     h2: Arc<rustls::ClientConfig>,
+    #[cfg(feature = "http3")]
+    h3: Arc<rustls::ClientConfig>,
 }
 
 impl Tls {
     fn new(base: rustls::ClientConfig) -> Self {
         let mut h1 = base.clone();
         h1.alpn_protocols = vec![b"http/1.1".to_vec()];
+        #[cfg(feature = "http3")]
+        let mut h3 = base.clone();
+        #[cfg(feature = "http3")]
+        {
+            h3.alpn_protocols = vec![b"h3".to_vec()];
+        }
         let mut h2 = base;
         h2.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
         Self {
             h1: Arc::new(h1),
             h2: Arc::new(h2),
+            #[cfg(feature = "http3")]
+            h3: Arc::new(h3),
         }
     }
 }
@@ -490,6 +564,10 @@ struct Inner {
     /// carried in the clear.
     tls: Option<Tls>,
     http2: Http2Options,
+    #[cfg(feature = "http3")]
+    http3: bool,
+    #[cfg(feature = "http3")]
+    alternatives: Mutex<crate::alternatives::Alternatives>,
     pool_config: PoolConfig,
     decompress: bool,
     #[cfg(feature = "cookies")]
@@ -882,11 +960,7 @@ impl Client {
         deadline: Option<Instant>,
         addresses: Option<&AddressRule>,
     ) -> Result<Response, Error> {
-        let inner = &self.inner;
-        let proxy = inner.proxies.for_url(url).cloned();
-        // (Which address a proxy connects to is not known here.)
-        let addresses = addresses.filter(|_| proxy.is_none());
-        let forward = proxy.is_some() && url.scheme() == Scheme::Http;
+        let proxy = self.inner.proxies.for_url(url).cloned();
         let request = Exchange {
             method,
             url,
@@ -895,11 +969,31 @@ impl Client {
             #[cfg(feature = "http2")]
             deadline,
         };
+        // (Which address a proxy connects to is not known here.)
+        let addresses = addresses.filter(|_| proxy.is_none());
+        let response = (self.exchange_with(&request, proxy.as_ref(), deadline, addresses)).await?;
+        #[cfg(feature = "http3")]
+        if proxy.is_none() {
+            self.learn_alternatives(url, &response);
+        }
+        Ok(response)
+    }
+
+    async fn exchange_with(
+        &self,
+        request: &Exchange<'_>,
+        proxy: Option<&Url>,
+        deadline: Option<Instant>,
+        addresses: Option<&AddressRule>,
+    ) -> Result<Response, Error> {
+        let inner = &self.inner;
+        let Exchange { method, url, .. } = *request;
+        let forward = proxy.is_some() && url.scheme() == Scheme::Http;
         let key = format!(
             "{}://{}|{}",
             url.scheme().as_str(),
             url.authority(),
-            proxy.as_ref().map_or_default(Url::authority)
+            proxy.map_or_default(Url::authority)
         );
         // HTTP/2 is possible over TLS (ALPN) or with prior knowledge, never through a
         // forwarding proxy.
@@ -908,70 +1002,53 @@ impl Client {
                 || (inner.http2.prior_knowledge && !url.scheme().is_secure()));
 
         #[cfg(feature = "http2")]
-        let mut refusals = 0;
+        let mut retries = 0;
         loop {
-            let (transport, slot, reused) = match self.acquire(&key, h2_possible, addresses).await {
+            #[cfg(feature = "http3")]
+            let h3_port = self.h3_port(&key, url, proxy);
+            #[cfg(not(feature = "http3"))]
+            let h3_port = None;
+            let acquired = (self.acquire(&key, h2_possible, h3_port.is_some(), addresses)).await;
+            #[cfg(feature = "http3")]
+            if let Some(port) = h3_port
+                && matches!(
+                    acquired,
+                    Acquired::Idle(..) | Acquired::Shared(Shared::H2(..))
+                )
+            {
+                self.move_to_h3(&key, url, port, addresses);
+            }
+            let ready = match acquired {
                 #[cfg(feature = "http2")]
-                Acquired::H2(connection, remote) => {
-                    match self.h2_exchange(&connection, remote, &request).await {
-                        Err(None) if refusals < 2 => {
-                            refusals += 1;
-                            continue;
-                        }
-                        Err(None) => {
-                            return Err(Error::Http2("request refused by the server".to_owned()));
-                        }
-                        Err(Some(error)) => return Err(error),
-                        Ok(response) => return Ok(response),
-                    }
-                }
-                Acquired::Idle(transport, slot) => (transport, slot, true),
-                Acquired::New(mut slot, probing) => {
+                Acquired::Shared(shared) => Ready::Shared(shared),
+                Acquired::Idle(transport, slot) => Ready::H1(transport, slot, true),
+                Acquired::New(slot, probing) => {
                     let probe = probing.then(|| Probe {
                         inner: Arc::downgrade(inner),
                         key: key.clone(),
                     });
-                    let (transport, h2, remote) = self
-                        .connect(url, proxy.as_ref(), h2_possible, addresses)
+                    let connected = self
+                        .connect_any(url, proxy, h2_possible, h3_port, addresses)
                         .await?;
-                    slot.remote = remote;
-                    #[cfg(feature = "http2")]
-                    if h2 {
-                        let connection = crate::h2_client::H2Connection::start(
-                            transport,
-                            slot,
-                            inner.pool_config.idle_timeout,
-                        );
-                        if let Some(host) = inner.lock_pool().hosts.get_mut(&key) {
-                            host.h2 = Some((connection.clone(), remote));
-                        }
-                        drop(probe);
-                        match self.h2_exchange(&connection, remote, &request).await {
-                            Err(None) if refusals < 2 => {
-                                refusals += 1;
-                                continue;
-                            }
-                            Err(None) => {
-                                return Err(Error::Http2(
-                                    "request refused by the server".to_owned(),
-                                ));
-                            }
-                            Err(Some(error)) => return Err(error),
-                            Ok(response) => return Ok(response),
-                        }
-                    }
-                    #[cfg(not(feature = "http2"))]
-                    let _ = h2;
-                    if let Some(probe) = probe {
-                        if let Some(host) = inner.lock_pool().hosts.get_mut(&key) {
-                            host.h1_only = true;
-                        }
-                        drop(probe);
-                    }
-                    (transport, slot, false)
+                    let ready = self.share(&key, connected, slot, probing);
+                    drop(probe);
+                    ready
                 }
             };
-            let bytes = self.h1_request(&request, proxy.as_ref(), forward)?;
+            let (transport, slot, reused) = match ready {
+                Ready::H1(transport, slot, reused) => (transport, slot, reused),
+                #[cfg(feature = "http2")]
+                Ready::Shared(shared) => match self.shared_exchange(&shared, request).await {
+                    Err(Unanswered {
+                        may_retry: true, ..
+                    }) if retries < 2 => {
+                        retries += 1;
+                        continue;
+                    }
+                    result => return result.map_err(|unanswered| unanswered.error),
+                },
+            };
+            let bytes = self.h1_request(request, proxy, forward)?;
             match self
                 .round_trip(transport, slot, &bytes, method, &key, deadline)
                 .await
@@ -981,6 +1058,83 @@ impl Client {
                 result => return result,
             }
         }
+    }
+
+    /// Share a new connection to `key` if it can carry many requests. If it was `probing` and
+    /// cannot, others do not wait to find out again.
+    fn share(&self, key: &str, connected: Connected, mut slot: Slot, probing: bool) -> Ready {
+        let inner = &self.inner;
+        let (transport, h2, remote) = match connected {
+            Connected::Tcp(transport, h2, remote) => (transport, h2, remote),
+            #[cfg(feature = "http3")]
+            Connected::H3(connection, remote) => {
+                connection.start(slot, inner.pool_config.idle_timeout);
+                if let Some(host) = inner.lock_pool().hosts.get_mut(key) {
+                    host.h3 = Some((connection.clone(), remote));
+                }
+                return Ready::Shared(Shared::H3(connection, remote));
+            }
+        };
+        slot.remote = remote;
+        #[cfg(feature = "http2")]
+        if h2 {
+            let connection = crate::h2_client::H2Connection::start(
+                transport,
+                slot,
+                inner.pool_config.idle_timeout,
+            );
+            if let Some(host) = inner.lock_pool().hosts.get_mut(key) {
+                host.h2 = Some((connection.clone(), remote));
+            }
+            return Ready::Shared(Shared::H2(connection, remote));
+        }
+        #[cfg(not(feature = "http2"))]
+        let _ = h2;
+        if probing && let Some(host) = inner.lock_pool().hosts.get_mut(key) {
+            host.h1_only = true;
+        }
+        Ready::H1(transport, slot, false)
+    }
+
+    #[cfg(feature = "http2")]
+    async fn shared_exchange(
+        &self,
+        shared: &Shared,
+        request: &Exchange<'_>,
+    ) -> Result<Response, Unanswered> {
+        match shared {
+            Shared::H2(connection, remote) => self
+                .h2_exchange(connection, *remote, request)
+                .await
+                .map_err(|error| Unanswered {
+                    may_retry: error.is_none(),
+                    error: error.unwrap_or_else(|| {
+                        Error::Http2("request refused by the server".to_owned())
+                    }),
+                }),
+            #[cfg(feature = "http3")]
+            Shared::H3(connection, remote) => self.h3_exchange(connection, *remote, request).await,
+        }
+    }
+
+    /// Connect over HTTP/3 if there is a port for it, or as else. Whichever is there first is
+    /// used, but HTTP/3 has a head start.
+    async fn connect_any(
+        &self,
+        url: &Url,
+        proxy: Option<&Url>,
+        offer_h2: bool,
+        h3_port: Option<u16>,
+        addresses: Option<&AddressRule>,
+    ) -> Result<Connected, Error> {
+        #[cfg(feature = "http3")]
+        if let Some(port) = h3_port {
+            return self.race(url, port, offer_h2, addresses).await;
+        }
+        #[cfg(not(feature = "http3"))]
+        let _ = h3_port;
+        let (transport, h2, remote) = self.connect(url, proxy, offer_h2, addresses).await?;
+        Ok(Connected::Tcp(transport, h2, remote))
     }
 
     fn h1_request(
@@ -1043,6 +1197,43 @@ impl Client {
         Ok(bytes)
     }
 
+    /// The fields of a request over HTTP/2 or HTTP/3.
+    #[cfg(feature = "http2")]
+    fn request_fields(
+        &self,
+        request: &Exchange<'_>,
+    ) -> Result<Vec<switchy_http_wire::h2::Field>, Error> {
+        let Exchange {
+            method,
+            url,
+            headers,
+            body,
+            ..
+        } = *request;
+        let mut extra = headers.clone();
+        if let Some(agent) = &self.inner.user_agent
+            && !extra.contains("user-agent")
+        {
+            extra.append("User-Agent", agent).map_err(Error::Protocol)?;
+        }
+        if !extra.contains("accept") {
+            extra.append("Accept", "*/*").map_err(Error::Protocol)?;
+        }
+        extra.remove("content-length");
+        if !body.is_empty() || matches!(method, "POST" | "PUT" | "PATCH") {
+            extra
+                .append("content-length", body.len().to_string())
+                .map_err(Error::Protocol)?;
+        }
+        Ok(switchy_http_wire::h2::request_fields(
+            method,
+            url.scheme().as_str(),
+            &url.authority(),
+            &url.request_target(),
+            &extra,
+        ))
+    }
+
     /// Send a request on an HTTP/2 connection. `Err(None)` means the request was not
     /// processed (the connection was full or the server refused the stream) and may be
     /// retried.
@@ -1057,34 +1248,11 @@ impl Client {
 
         let Exchange {
             method,
-            url,
-            headers,
             body,
             deadline,
+            ..
         } = *request;
-        let protocol = |error| Some(Error::Protocol(error));
-        let mut extra = headers.clone();
-        if let Some(agent) = &self.inner.user_agent
-            && !extra.contains("user-agent")
-        {
-            extra.append("User-Agent", agent).map_err(protocol)?;
-        }
-        if !extra.contains("accept") {
-            extra.append("Accept", "*/*").map_err(protocol)?;
-        }
-        extra.remove("content-length");
-        if !body.is_empty() || matches!(method, "POST" | "PUT" | "PATCH") {
-            extra
-                .append("content-length", body.len().to_string())
-                .map_err(protocol)?;
-        }
-        let fields = switchy_http_wire::h2::request_fields(
-            method,
-            url.scheme().as_str(),
-            &url.authority(),
-            &url.request_target(),
-            &extra,
-        );
+        let fields = self.request_fields(request).map_err(Some)?;
         let stream = match connection.send(&fields, body) {
             Ok(stream) => stream,
             Err(OpenError::Unavailable) => return Err(None),
@@ -1131,6 +1299,7 @@ impl Client {
         &self,
         key: &str,
         h2_possible: bool,
+        h3_possible: bool,
         addresses: Option<&AddressRule>,
     ) -> Acquired {
         let inner = &self.inner;
@@ -1154,12 +1323,20 @@ impl Client {
             drop(expired);
             let mut pool = inner.lock_pool();
             let host = pool.hosts.entry(key.to_owned()).or_default();
+            #[cfg(feature = "http3")]
+            if let Some((connection, remote)) = &host.h3 {
+                if !connection.is_usable() {
+                    host.h3 = None;
+                } else if may_use(addresses, Some(*remote)) {
+                    return Poll::Ready(Acquired::Shared(Shared::H3(connection.clone(), *remote)));
+                }
+            }
             #[cfg(feature = "http2")]
             if h2_possible && let Some((connection, remote)) = &host.h2 {
                 if !connection.is_usable() {
                     host.h2 = None;
                 } else if may_use(addresses, *remote) {
-                    return Poll::Ready(Acquired::H2(connection.clone(), *remote));
+                    return Poll::Ready(Acquired::Shared(Shared::H2(connection.clone(), *remote)));
                 }
             }
             let usable = (host.idle.iter()).rposition(|entry| may_use(addresses, entry.1.remote));
@@ -1167,7 +1344,7 @@ impl Client {
                 let (transport, slot, _) = host.idle.remove(at);
                 return Poll::Ready(Acquired::Idle(transport, slot));
             }
-            let probe = h2_possible && !host.h1_only;
+            let probe = h3_possible || h2_possible && !host.h1_only;
             if probe && host.probing {
                 // Wait for the probe: it may become an HTTP/2 connection for everyone.
                 host.waiters.push(cx.waker().clone());
@@ -1318,7 +1495,7 @@ impl Client {
                         body: Body::H1 {
                             decoder,
                             pending: buffer,
-                            transport: Some((transport, slot)),
+                            transport: Some(Box::new((transport, slot))),
                             reusable,
                             key: key.to_owned(),
                         },
@@ -1684,18 +1861,19 @@ impl Drop for H2Stream {
 }
 
 #[derive(Debug)]
-// The simulator's sockets are large; it is a test backend, so they stay unboxed.
-#[cfg_attr(feature = "net-simulator", allow(clippy::large_enum_variant))]
 enum Body {
     H1 {
         decoder: BodyDecoder,
         pending: Vec<u8>,
-        transport: Option<(Transport, Slot)>,
+        transport: Option<Box<(Transport, Slot)>>,
         reusable: bool,
         key: String,
     },
     #[cfg(feature = "http2")]
     H2 { stream: H2Stream, empty: bool },
+    /// None if there is no body.
+    #[cfg(feature = "http3")]
+    H3(Option<Box<crate::h3_client::H3Stream>>),
     /// A body already in memory (served from the cache), taken on the first read.
     #[cfg(feature = "cache")]
     Memory(Option<Vec<u8>>),
@@ -1720,6 +1898,11 @@ pub struct Response {
     /// The response being read for the cache.
     #[cfg(feature = "cache")]
     cache_fill: Option<Box<cache::Fill>>,
+}
+
+#[cfg(feature = "http2")]
+fn declared_length(headers: &Headers) -> Option<u64> {
+    headers.get("content-length")?.parse().ok()
 }
 
 /// A response body being content-decoded.
@@ -1760,13 +1943,16 @@ impl Response {
         &self.head.headers
     }
 
-    /// The protocol the response came over: `"HTTP/1.1"`, `"HTTP/1.0"` or `"HTTP/2"`.
+    /// The protocol the response came over: `"HTTP/1.1"`, `"HTTP/1.0"`, `"HTTP/2"` or
+    /// `"HTTP/3"`.
     #[must_use]
     pub const fn http_version(&self) -> &'static str {
         match &self.body {
             Body::H1 { .. } => self.head.version.as_str(),
             #[cfg(feature = "http2")]
             Body::H2 { .. } => "HTTP/2",
+            #[cfg(feature = "http3")]
+            Body::H3(_) => "HTTP/3",
             #[cfg(feature = "cache")]
             Body::Memory(_) => self.head.version.as_str(),
         }
@@ -1784,11 +1970,11 @@ impl Response {
             #[cfg(feature = "http2")]
             Body::H2 { empty: true, .. } => Some(0),
             #[cfg(feature = "http2")]
-            Body::H2 { .. } => self
-                .head
-                .headers
-                .get("content-length")
-                .and_then(|value| value.parse().ok()),
+            Body::H2 { .. } => declared_length(&self.head.headers),
+            #[cfg(feature = "http3")]
+            Body::H3(None) => Some(0),
+            #[cfg(feature = "http3")]
+            Body::H3(Some(_)) => declared_length(&self.head.headers),
             #[cfg(feature = "cache")]
             Body::Memory(body) => Some(body.as_ref().map_or(0, |body| body.len() as u64)),
         }
@@ -1917,6 +2103,10 @@ impl Response {
                 }
                 chunk
             }
+            #[cfg(feature = "http3")]
+            Body::H3(None) => Ok(None),
+            #[cfg(feature = "http3")]
+            Body::H3(Some(stream)) => stream.data().await,
             #[cfg(feature = "cache")]
             Body::Memory(body) => Ok(body.take().filter(|body| !body.is_empty())),
         }
@@ -1942,7 +2132,7 @@ impl Response {
                     break;
                 }
             }
-            let Some((connection, _)) = transport.as_mut() else {
+            let Some((connection, _)) = transport.as_deref_mut() else {
                 return Err(Error::Protocol(switchy_http_wire::Error::IncompleteBody));
             };
             let mut chunk = vec![0; READ_CHUNK];
@@ -1989,7 +2179,7 @@ impl Response {
     ///
     /// # Errors
     ///
-    /// * [`Error::Status`] if the status is not 101 (HTTP/2 never upgrades)
+    /// * [`Error::Status`] if the status is not 101 (only HTTP/1.1 upgrades)
     pub fn upgrade(mut self) -> Result<(Head, Transport, Vec<u8>), Error> {
         if self.head.status != 101 {
             return Err(Error::Status(self.head.status));
@@ -2001,7 +2191,7 @@ impl Response {
         else {
             return Err(Error::Status(self.head.status));
         };
-        let (transport, slot) = transport
+        let (transport, slot) = *transport
             .take()
             .ok_or(Error::Protocol(switchy_http_wire::Error::IncompleteBody))?;
         let pending = std::mem::take(pending);
@@ -2029,8 +2219,9 @@ impl Response {
             && decoder.is_done()
             && *reusable
             && pending.is_empty()
-            && let Some((connection, slot)) = transport.take()
+            && let Some(connection) = transport.take()
         {
+            let (connection, slot) = *connection;
             self.client.put_idle(key, connection, slot);
         }
     }

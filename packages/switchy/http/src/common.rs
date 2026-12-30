@@ -37,6 +37,9 @@ pub enum Error {
     /// The HTTP/2 connection or stream failed (a reset, `GOAWAY`, or protocol error).
     #[error("HTTP/2: {0}")]
     Http2(String),
+    /// The HTTP/3 connection or stream failed.
+    #[error("HTTP/3: {0}")]
+    Http3(String),
     /// The response body could not be content-decoded (`gzip`, `deflate`).
     #[error("content decoding: {0}")]
     ContentDecoding(String),

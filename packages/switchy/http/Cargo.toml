@@ -35,7 +35,9 @@ switchy_rustls           = { workspace = true, optional = true }
 switchy_tcp              = { workspace = true, optional = true }
 
 # native
-switchy_async = { workspace = true, optional = true, features = ["io", "time"] }
+switchy_async   = { workspace = true, optional = true, features = ["io", "time"] }
+switchy_network = { workspace = true, optional = true }
+switchy_quic    = { workspace = true, optional = true }
 
 # reqwest
 log     = { workspace = true, optional = true }
@@ -56,9 +58,14 @@ thiserror        = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 # Reference encoders for the content decoding tests.
-brotli = { workspace = true }
-flate2 = { workspace = true }
+brotli       = { workspace = true }
+flate2       = { workspace = true }
 futures-util = { workspace = true }
+# Another implementation of HTTP/3 as the peer.
+h3 = { workspace = true }
+h3-quinn = { workspace = true }
+http = { workspace = true }
+quinn = { workspace = true, features = ["runtime-tokio", "rustls-ring"] }
 rcgen = { workspace = true }
 switchy_async = { workspace = true, features = [
     "macros",
@@ -68,9 +75,17 @@ switchy_async = { workspace = true, features = [
 ] }
 switchy_http_cache = { workspace = true }
 switchy_network = { workspace = true }
+switchy_quic = { workspace = true }
 switchy_simulation = { workspace = true }
 switchy_time = { workspace = true, features = ["simulator"] }
+switchy_udp = { workspace = true }
 test-log = { workspace = true }
+tokio = { workspace = true, features = [
+    "io-util",
+    "net",
+    "rt-multi-thread",
+    "time",
+] }
 # Another implementation of WebSocket as the peer.
 tungstenite = { workspace = true }
 zstd        = { workspace = true }
@@ -87,6 +102,8 @@ fail-on-warnings = [
     "switchy_http_models/fail-on-warnings",
     "switchy_http_wire?/fail-on-warnings",
     "switchy_log?/fail-on-warnings",
+    "switchy_network?/fail-on-warnings",
+    "switchy_quic?/fail-on-warnings",
     "switchy_rustls?/fail-on-warnings",
     "switchy_tcp?/fail-on-warnings",
     "switchy_time?/fail-on-warnings",
@@ -113,6 +130,8 @@ native = [
 ]
 # HTTP/2 for the async client: ALPN `h2` on TLS connections, multiplexed per origin.
 http2 = ["native", "switchy_http_wire/http2"]
+# HTTP/3 for the async client, with servers that say they speak it (`Alt-Svc`).
+http3 = ["dep:switchy_quic", "http2", "switchy_http_wire/http3"]
 # A cookie jar for the async client (`ClientBuilder::cookie_store`).
 cookies = ["dep:switchy_http_cookie", "dep:switchy_url", "native"]
 # An HTTP cache (RFC 9111) for the async client (`ClientBuilder::cache`).
@@ -126,18 +145,26 @@ net-switchy = [
     "native",
     "switchy_async/native",
     "switchy_async/net",
+    "switchy_quic?/native",
     "switchy_rustls/native",
 ]
 # Simulated sockets from the switchy simulator (`switchy_tcp`'s simulator), for
 # deterministic tests of the async client and server. This selects the simulator backend
 # of `switchy_async` for the whole build, so build it in a cargo invocation of its own.
 # Ignored when `net-switchy` or `net-tokio` is enabled too (`simulator` is not).
-net-simulator = ["dep:switchy_tcp", "native", "switchy_tcp/simulator"]
+net-simulator = [
+    "dep:switchy_network",
+    "dep:switchy_tcp",
+    "native",
+    "switchy_quic?/simulator",
+    "switchy_tcp/simulator",
+]
 # Sockets from Tokio (`switchy_tcp`), for programs still on the Tokio backend. Ignored when
 # `net-switchy` is enabled too.
 net-tokio = [
     "dep:switchy_tcp",
     "native",
+    "switchy_quic?/tokio",
     "switchy_rustls/tokio",
     "switchy_tcp/tokio",
 ]

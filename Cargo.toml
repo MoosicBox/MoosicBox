@@ -920,6 +920,9 @@ getrandom_04 = { package = "getrandom", version = "0.4.3", default-features = fa
 gh-emoji = { version = "1.0.9", default-features = false }
 git2 = "0.21.0"
 globset = { version = "0.4.20", default-features = false }
+# Another implementation of HTTP/3, the peer in tests.
+h3 = { version = "0.0.9", default-features = false }
+h3-quinn = { version = "0.0.12", default-features = false }
 hex = "0.4.3"
 home = "0.5.12"
 hostname = "0.4.2"
@@ -1006,6 +1009,7 @@ qstring = "0.7.2"
 resvg = { version = "0.49.0", default-features = false }
 test-strategy = { version = "0.4.5", default-features = false }
 
+quinn = { version = "0.11.12", default-features = false }
 quinn-proto = { version = "0.11.19", default-features = false }
 quote = "1.0.47"
 # Separate 0.8 API line for deterministic simulation replay (see random/tests/replay.rs).

@@ -77,6 +77,8 @@ use thiserror::Error;
 /// See the [`switchy_http_models`] crate documentation for full details.
 pub use switchy_http_models as models;
 
+#[cfg(feature = "http3")]
+mod alternatives;
 #[cfg(feature = "blocking")]
 pub mod blocking;
 #[cfg(any(feature = "blocking", feature = "native"))]
@@ -93,6 +95,8 @@ mod common;
 mod decoding;
 #[cfg(all(feature = "native", feature = "http2"))]
 mod h2_client;
+#[cfg(feature = "http3")]
+mod h3_client;
 #[cfg(feature = "native")]
 pub mod native;
 #[cfg(feature = "native")]

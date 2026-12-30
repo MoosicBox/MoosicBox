@@ -169,6 +169,46 @@ pub async fn connect_to(
     }
 }
 
+/// The addresses of `host` that are `allowed`, at `port`.
+///
+/// # Errors
+///
+/// * If resolving fails, or no address is allowed
+#[cfg(feature = "http3")]
+// (The simulator knows at once.)
+#[cfg_attr(feature = "net-simulator", allow(clippy::unused_async))]
+pub async fn lookup(
+    host: &str,
+    port: u16,
+    allowed: impl Fn(IpAddr) -> bool + Send,
+) -> Result<Vec<SocketAddr>, ConnectError> {
+    if let Ok(address) = host.parse::<IpAddr>() {
+        return allowed_of(vec![(address, port).into()], allowed);
+    }
+    #[cfg(all(feature = "net-switchy", not(feature = "simulator")))]
+    let found = switchy_async::net::lookup_host((host, port))
+        .await?
+        .collect();
+    #[cfg(all(
+        feature = "net-tokio",
+        not(any(feature = "net-switchy", feature = "simulator"))
+    ))]
+    let found = {
+        let host = host.to_owned();
+        switchy_async::task::spawn_blocking(move || {
+            std::net::ToSocketAddrs::to_socket_addrs(&(host.as_str(), port)).map(Iterator::collect)
+        })
+        .await
+        .map_err(io::Error::other)??
+    };
+    #[cfg(any(
+        feature = "simulator",
+        not(any(feature = "net-switchy", feature = "net-tokio"))
+    ))]
+    let found = vec![(switchy_network::address_of(host), port).into()];
+    allowed_of(found, allowed)
+}
+
 /// Those of `found` that are allowed.
 fn allowed_of(
     found: Vec<SocketAddr>,
