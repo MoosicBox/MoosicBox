@@ -4,28 +4,28 @@
 use std::{f64::consts::TAU, num::NonZeroU32};
 
 use moosicbox_audio_pipeline::{
-    AudioBlock, Data, Emitter, EncodedPacket, ErrorKind, FormatInfo, Negotiated, PipelineError,
+    CodecPrivate, Data, Emitter, EncodedPacket, ErrorKind, FormatInfo, Negotiated, PipelineError,
     Processor, Result,
     models::{
         ChannelLayout, Codec, Epoch, Format, MediaPos, NodeDescriptor, NodeKind, PacketFormat,
-        PortKind, SampleFormat, StreamSpec, TrackTag,
+        PortKind, StreamSpec, TrackTag,
     },
     node::pcm_spec,
+    nodes::{AudioDecoderFactory, AudioDecoderRegistry, AudioPacketDecoder, DecodedAudio},
 };
-use moosicbox_matroska::Track;
 use moosicbox_mp4::{AacConfig, OpusConfig, SampleEntry};
 use moosicbox_transcode::{
-    AudioBackends, AudioDecoder, AudioDecoderFactory, AudioEncoder, AudioEncoderFactory,
+    AudioBackends, AudioEncoderFactory, AudioEncoding,
     models::{AudioRendition, AudioRenditionCodec},
 };
 use switchy_thread::sync::Arc;
 
 use super::{id, mkv::Block};
 
-/// A track of the toy codec.
-pub const CODEC: &str = "A_TOY";
+/// The codec the toy decoder takes for its own.
+pub const CODEC: &str = "A_AC3";
 /// Another one, which nothing decodes.
-pub const UNKNOWN: &str = "A_OTHER";
+pub const UNKNOWN: &str = "A_DTS";
 
 /// How the sound of a decoder that has just started is spoilt.
 const SPOILT: f32 = 0.99;
@@ -78,7 +78,7 @@ pub fn rendition(name: &str, track: u64, codec: AudioRenditionCodec) -> AudioRen
 
 pub fn backends() -> AudioBackends {
     AudioBackends {
-        decoders: vec![Arc::new(Toy)],
+        decoders: AudioDecoderRegistry::new().with(Toy),
         encoders: vec![Arc::new(Toy)],
     }
 }
@@ -104,25 +104,18 @@ impl AudioDecoderFactory for Toy {
         "toy"
     }
 
-    fn open(&self, track: &Track) -> Result<Option<AudioDecoder>> {
-        if track.codec_id != CODEC {
-            return Ok(None);
-        }
-        let audio = track.audio.as_ref().unwrap();
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let spec = StreamSpec::new(
-            audio.sample_rate as u32,
-            ChannelLayout::from_count(audio.channels.try_into().unwrap()),
-            SampleFormat::S16,
-        );
-        Ok(Some(AudioDecoder {
-            node: Box::new(ToyDecoder { spec, fresh: true }),
-            input: Format::Packets(PacketFormat {
-                codec: Codec::Other,
-                spec,
-                frames_per_packet: None,
-            })
-            .into(),
+    fn supports(&self, format: &PacketFormat) -> bool {
+        format.codec == Codec::Ac3
+    }
+
+    fn open(
+        &self,
+        format: &PacketFormat,
+        _private: Option<&CodecPrivate>,
+    ) -> Result<Box<dyn AudioPacketDecoder>> {
+        Ok(Box::new(ToyDecoder {
+            spec: format.spec,
+            fresh: true,
         }))
     }
 }
@@ -136,42 +129,33 @@ fn descriptor(name: &str, input: PortKind, output: PortKind) -> NodeDescriptor {
     NodeDescriptor::new(name, NodeKind::Processor, Some(input), Some(output))
 }
 
-impl Processor for ToyDecoder {
-    fn descriptor(&self) -> NodeDescriptor {
-        descriptor("toy_decoder", PortKind::Packets, PortKind::Pcm)
+impl AudioPacketDecoder for ToyDecoder {
+    fn name(&self) -> &'static str {
+        "toy"
     }
 
-    fn negotiate(&mut self, _input: &FormatInfo) -> Result<Negotiated> {
-        Ok(Negotiated::Output(Format::Pcm(self.spec).into()))
-    }
-
-    fn process(&mut self, data: Data, out: &mut Emitter<'_>) -> Result<()> {
-        let Data::Packet(packet) = data else {
-            panic!("packets only");
-        };
-        if packet.data[0] == CORRUPT {
+    fn decode(&mut self, packet: &[u8], output: &mut DecodedAudio) -> Result<()> {
+        if packet[0] == CORRUPT {
             return Err(PipelineError::new(ErrorKind::Decode, "corrupt packet"));
         }
-        let start = u64::from_be_bytes(packet.data[1..9].try_into().unwrap());
-        let frames = u32::from_be_bytes(packet.data[9..13].try_into().unwrap());
+        let start = u64::from_be_bytes(packet[1..9].try_into().unwrap());
+        let frames = u32::from_be_bytes(packet[9..13].try_into().unwrap());
         let fresh = std::mem::take(&mut self.fresh) && start > 0;
-        let planes: Vec<Vec<f32>> = (0..usize::from(self.spec.channels.count()))
-            .map(|channel| {
-                (0..i64::from(frames))
-                    .map(|x| x + i64::try_from(start).unwrap())
-                    .map(|x| {
-                        if fresh {
-                            SPOILT
-                        } else {
-                            sound(self.spec.sample_rate, channel, x)
-                        }
-                    })
-                    .collect()
-            })
-            .collect();
-        out.emit(Data::Pcm(AudioBlock::from_planes(
-            self.spec, &planes, packet.pts,
-        )))
+        let planes = output.extend(self.spec, frames.try_into().unwrap())?;
+        for (channel, plane) in planes.enumerate() {
+            for (at, sample) in (i64::try_from(start).unwrap()..).zip(plane) {
+                *sample = if fresh {
+                    SPOILT
+                } else {
+                    sound(self.spec.sample_rate, channel, at)
+                };
+            }
+        }
+        Ok(())
+    }
+
+    fn reset(&mut self) {
+        self.fresh = true;
     }
 }
 
@@ -180,7 +164,7 @@ impl AudioEncoderFactory for Toy {
         "toy"
     }
 
-    fn open(&self, rendition: &AudioRendition) -> Result<Option<AudioEncoder>> {
+    fn describe(&self, rendition: &AudioRendition) -> Result<Option<AudioEncoding>> {
         let delay = delay(rendition.codec);
         let entry = match rendition.codec {
             AudioRenditionCodec::Opus => {
@@ -193,15 +177,20 @@ impl AudioEncoderFactory for Toy {
                 bitrate: 96_000,
             }),
         };
-        Ok(Some(AudioEncoder {
-            node: Box::new(ToyEncoder {
-                samples: rendition.codec.packet_samples() as usize,
-                held: [vec![], vec![]],
-                hash: 0xCBF2_9CE4_8422_2325,
-                packets: 0,
-            }),
-            entry,
-            delay,
+        Ok(Some(AudioEncoding { entry, delay }))
+    }
+
+    fn open(&self, rendition: &AudioRendition, splices: [u64; 2]) -> Result<Box<dyn Processor>> {
+        let [first, next] = splices;
+        assert!(
+            0 < first && first < next,
+            "a splice needs a packet before it"
+        );
+        Ok(Box::new(ToyEncoder {
+            samples: rendition.codec.packet_samples() as usize,
+            held: [vec![], vec![]],
+            hash: 0xCBF2_9CE4_8422_2325,
+            packets: 0,
         }))
     }
 }

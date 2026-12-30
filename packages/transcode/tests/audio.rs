@@ -282,7 +282,7 @@ fn a_rendition_that_fails_leaves_the_others_alone() {
         assert_eq!(store.indices("a"), [0, 1, 2]);
         assert_eq!(summary.renditions[&id("a")].segments, 3);
         assert!(summary.renditions[&id("a")].error.is_none());
-        for (name, message) in [("other", "nothing decodes A_OTHER"), ("damaged", "corrupt")] {
+        for (name, message) in [("other", "nothing decodes A_DTS"), ("damaged", "corrupt")] {
             let outcome = &summary.renditions[&id(name)];
             assert_eq!(outcome.segments, 0);
             let error = outcome.error.as_ref().unwrap();

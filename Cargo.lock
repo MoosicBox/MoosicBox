@@ -13428,9 +13428,12 @@ version = "0.6.0"
 dependencies = [
  "bytes",
  "log 0.4.34",
+ "moosicbox_audio_decoder",
+ "moosicbox_audio_encoder",
  "moosicbox_audio_pipeline",
  "moosicbox_matroska",
  "moosicbox_mp4",
+ "moosicbox_ogg_opus",
  "moosicbox_transcode_models",
  "moosicbox_video_codec_mpeg2",
  "moosicbox_video_decoder_h264_soft",
@@ -13439,6 +13442,7 @@ dependencies = [
  "moosicbox_video_pipeline",
  "pretty_assertions",
  "switchy_thread",
+ "symphonia",
  "thiserror 2.0.21",
 ]
 

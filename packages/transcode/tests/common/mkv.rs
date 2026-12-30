@@ -65,6 +65,16 @@ pub fn audio(number_: u64, codec: &str, rate: u32, channels: u64, delay_nanos: u
     track(number_, 2, codec, 0, &more)
 }
 
+/// A track of little-endian integer PCM.
+pub fn pcm(number_: u64, rate: u32, channels: u64, bits: u64) -> Vec<u8> {
+    let sound = [
+        float(0xB5, rate.into()),
+        number(0x9F, channels),
+        number(0x6264, bits),
+    ];
+    track(number_, 2, "A_PCM/INT/LIT", 0, &[master(0xE1, &sound)])
+}
+
 /// A file of `millis` milliseconds with `blocks` as they are to be stored, in clusters of half
 /// a second or so.
 pub fn file(millis: u32, tracks: &[Vec<u8>], blocks: &[Block]) -> Vec<u8> {

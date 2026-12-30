@@ -36,9 +36,9 @@ mod title;
 
 pub use moosicbox_transcode_models as models;
 
-pub use audio::{
-    AudioBackends, AudioDecoder, AudioDecoderFactory, AudioEncoder, AudioEncoderFactory,
-};
+#[cfg(any(feature = "aac", feature = "opus"))]
+pub use audio::PacketEncoderFactory;
+pub use audio::{AudioBackends, AudioEncoderFactory, AudioEncoding};
 pub use error::{Error, Result, SinkError};
 pub use input::{MediaInput, MediaRead};
 pub use job::{Backends, Job, JobSummary, RenditionOutcome};

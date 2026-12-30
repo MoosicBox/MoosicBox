@@ -7,15 +7,21 @@
 //! `k` decodes to the sound of `k·N` to `(k + 1)·N`.
 
 mod backend;
+mod cut;
+#[cfg(any(feature = "aac", feature = "opus"))]
+mod encoders;
+mod format;
 mod place;
-mod stages;
 
 use std::{collections::VecDeque, num::NonZeroU32, ops::Range, time::Duration};
 
 use moosicbox_audio_pipeline::{
-    Chain, EncodedPacket, ErrorKind, PipelineError,
-    models::{Epoch, MediaPos, TrackTag},
-    nodes::{ChannelMap, Resample},
+    Chain, Data, EncodedPacket, ErrorKind, ErrorPolicy, FormatInfo, Item, PipelineError, Processor,
+    models::{Epoch, Format, MediaPos, PortKind, SampleFormat, StreamSpec, TrackTag},
+    nodes::{
+        AudioDecoderRegistry, CaptureSink, ChannelMap, DecodeNode, MemoryPacketSource,
+        MemorySource, Resample,
+    },
 };
 use moosicbox_matroska::{Demuxer, Packet, Track};
 use moosicbox_mp4::{SampleEntry, TimedSample};
@@ -23,9 +29,9 @@ use moosicbox_transcode_models::{AudioRendition, AudioRenditionCodec, Progress, 
 use moosicbox_video_pipeline::models::{Rational, Timestamp};
 use switchy_thread::sync::Arc;
 
-pub use backend::{
-    AudioBackends, AudioDecoder, AudioDecoderFactory, AudioEncoder, AudioEncoderFactory,
-};
+pub use backend::{AudioBackends, AudioEncoderFactory, AudioEncoding};
+#[cfg(any(feature = "aac", feature = "opus"))]
+pub use encoders::PacketEncoderFactory;
 
 use crate::{
     error::{Error, Result},
@@ -35,8 +41,9 @@ use crate::{
     sink::{InitSegment, MediaSegment, SegmentSink, StreamInfo},
     title::container_error,
 };
+use cut::Cut;
+use format::format_of;
 use place::{Clock, arrange};
-use stages::{Capture, Collect, Cut, Packets, Pcm};
 
 /// The output's sample rate.
 const RATE: u32 = AudioRenditionCodec::SAMPLE_RATE;
@@ -162,8 +169,9 @@ pub struct Work {
 impl Work {
     /// Makes every segment.
     pub fn run(self) -> Result<()> {
-        let decoder = self.backends.decoder_for(&self.track)?;
-        let (encoder, opened) = self.backends.encoder_for(&self.rendition)?;
+        let format = format_of(&self.track);
+        check_decoder(&self.backends.decoders, &format, &self.track)?;
+        let (encoder, encoding) = self.backends.encoder_for(&self.rendition)?;
         let mut reader = Reader {
             demuxer: self.demuxer,
             track: self.track.number,
@@ -172,22 +180,23 @@ impl Work {
             ended: false,
         };
         let maker = Maker {
-            entry: header_entry(opened.entry.clone()),
+            entry: header_entry(encoding.entry),
+            delay: encoding.delay,
             sound: Sound {
                 first: reader.first()?,
-                decoder,
-                cancelled: self.cancelled,
+                decoders: self.backends.decoders,
+                format,
                 track: self.track,
             },
             rendition: self.rendition,
             timeline: self.timeline,
             encoder,
             sink: self.sink,
+            cancelled: self.cancelled,
         };
         maker.begin(self.segments.start)?;
-        let mut opened = Some(opened);
         for index in self.segments {
-            maker.segment(index, &mut reader, opened.take())?;
+            maker.segment(index, &mut reader)?;
         }
         Ok(())
     }
@@ -200,8 +209,11 @@ struct Maker {
     encoder: Arc<dyn AudioEncoderFactory>,
     /// The packets' description, as in the header.
     entry: SampleEntry,
+    /// The encoder's delay in samples.
+    delay: u32,
     sound: Sound,
     sink: Arc<dyn SegmentSink>,
+    cancelled: Arc<Finished>,
 }
 
 impl Maker {
@@ -233,29 +245,29 @@ impl Maker {
             .map_err(|error| Error::Sink(error.to_string()))
     }
 
-    /// Makes segment `index`, with the encoder `opened` if there is one yet.
-    fn segment(&self, index: u64, reader: &mut Reader, opened: Option<AudioEncoder>) -> Result<()> {
-        let encoder = match opened {
-            Some(opened) => opened,
-            None => self.encoder.open(&self.rendition)?.ok_or_else(|| {
-                let name = self.encoder.name();
-                internal(format!("{name} does not encode this any more"))
-            })?,
-        };
-        if header_entry(encoder.entry) != self.entry {
-            return Err(internal("the encoder's configuration is not the header's"));
+    fn check_cancelled(&self) -> Result<()> {
+        if self.cancelled.is_set() {
+            return Err(PipelineError::cancelled().into());
         }
+        Ok(())
+    }
+
+    /// Makes segment `index`.
+    fn segment(&self, index: u64, reader: &mut Reader) -> Result<()> {
         let samples = self.rendition.codec.packet_samples();
         let grid = self.rendition.codec.grid();
         let too_long = || internal("a packet's time does not fit");
         let at = |unit| grid.start(unit).ok_or_else(too_long);
         let units = self.timeline.units(index, grid).ok_or_else(too_long)?;
         let count = units.end - units.start;
-        let window =
-            Window::new(units.start, count, samples, encoder.delay).ok_or_else(too_long)?;
+        let window = Window::new(units.start, count, samples, self.delay).ok_or_else(too_long)?;
 
-        let pcm = self.sound.decode(reader, &self.rendition, &window)?;
-        let packets = self.sound.encode(pcm, &window, encoder.node)?;
+        self.check_cancelled()?;
+        let sound = self.sound.decode(reader, &self.rendition, &window)?;
+        self.check_cancelled()?;
+        let first = u64::from(PRIMING);
+        let encoder = self.encoder.open(&self.rendition, [first, first + count])?;
+        let packets = encode(sound, &window, encoder)?;
         let timed = packets
             .into_iter()
             .skip(PRIMING as usize)
@@ -279,9 +291,7 @@ impl Maker {
         }
         let data = fragment(index, RATE_NON_ZERO, timed).map_err(mux_error)?;
         let bytes = data.len() as u64;
-        if self.sound.cancelled.is_set() {
-            return Err(PipelineError::cancelled().into());
-        }
+        self.check_cancelled()?;
         let rendition = &self.rendition.id;
         self.sink
             .segment(MediaSegment {
@@ -315,13 +325,32 @@ const fn header_entry(mut entry: SampleEntry) -> SampleEntry {
     entry
 }
 
+/// Fails if nothing decodes `track`, before anything is made of it.
+fn check_decoder(
+    decoders: &AudioDecoderRegistry,
+    format: &FormatInfo,
+    track: &Track,
+) -> Result<()> {
+    match &format.format {
+        Format::Packets(packets) if decoders.supports(packets) => {
+            decoders.open(packets, format.private.as_ref())?;
+            Ok(())
+        }
+        _ => Err(PipelineError::new(
+            ErrorKind::Unsupported,
+            format!("nothing decodes {}", track.codec_id),
+        )
+        .into()),
+    }
+}
+
 /// How a track's packets become sound.
 struct Sound {
     track: Track,
     /// The time of its first packet.
     first: Option<Timestamp>,
-    decoder: Arc<dyn AudioDecoderFactory>,
-    cancelled: Arc<Finished>,
+    decoders: AudioDecoderRegistry,
+    format: FormatInfo,
 }
 
 impl Sound {
@@ -341,7 +370,7 @@ impl Sound {
         reader: &mut Reader,
         rendition: &AudioRendition,
         window: &Window,
-    ) -> Result<Pcm> {
+    ) -> Result<MemorySource> {
         let at = |samples| Timestamp::new(samples, Rational::per_second(RATE));
         let samples = |duration: Duration| {
             i64::try_from(MediaPos::from_duration(duration, RATE_NON_ZERO).frames())
@@ -358,53 +387,63 @@ impl Sound {
         let packets = packets
             .into_iter()
             .map(|packet| encoded(packet, declared))
-            .collect::<Option<VecDeque<_>>>()
+            .collect::<Option<Vec<_>>>()
             .ok_or_else(|| internal("a packet's time does not fit"))?;
-        let decoder = self.decoder.open(&self.track)?.ok_or_else(|| {
-            internal(format!(
-                "{} does not decode this any more",
-                self.decoder.name()
-            ))
-        })?;
-        let collect = Collect::default();
-        let collected = collect.blocks();
-        let mut chain = Chain::new(Packets::new(
-            decoder.input,
-            packets,
-            Arc::clone(&self.cancelled),
+        let (collect, collected) = CaptureSink::new(PortKind::Pcm);
+        let mut chain = Chain::new(MemoryPacketSource::new(self.format.clone(), packets)?);
+        // A damaged packet is a moment's silence.
+        let node = chain.push(DecodeNode::new(self.decoders.clone()).with_error_policy(
+            ErrorPolicy::SkipPacket {
+                max_consecutive: u32::MAX,
+            },
         ));
-        chain.push_boxed(decoder.node);
         chain.push(ChannelMap::node(rendition.layout));
-        chain.into_segment(collect)?.run_to_end()?;
+        let summary = chain.into_segment(collect)?.run_to_end()?;
+        if let Some(stats) = summary.nodes.get(&node).map(|x| &x.stats)
+            && stats.items_in > 0
+            && stats.recovered_errors == stats.items_in
+        {
+            // But this is no sound that this decoder knows.
+            let message = stats.last_error.clone().unwrap_or_default();
+            return Err(PipelineError::new(ErrorKind::Decode, message).into());
+        }
 
-        let blocks = Collect::take(&collected);
+        let blocks: Vec<_> = collected
+            .take()
+            .into_iter()
+            .filter_map(|item| match item {
+                Item::Data(Data::Pcm(block)) => Some(block),
+                _ => None,
+            })
+            .collect();
         // Without any sound the rate does not matter.
         let rate = blocks.first().map_or(RATE, |x| x.spec().sample_rate);
         let clock = Clock::new(rate, self.first, self.track.codec_delay)?;
         let steps = window.sound.start / STEP..window.sound.end / STEP;
-        Ok(Pcm::new(
-            rate,
-            rendition.layout,
-            arrange(&blocks, &clock, steps, rendition.layout.count().into())?,
-        ))
+        let planes = arrange(&blocks, &clock, steps, rendition.layout.count().into())?;
+        let spec = StreamSpec::new(rate, rendition.layout, SampleFormat::F32);
+        Ok(MemorySource::new(spec, planes)?)
     }
+}
 
-    /// The window's packets, starting with those that only prime the encoder.
-    fn encode(
-        &self,
-        pcm: Pcm,
-        window: &Window,
-        encoder: Box<dyn moosicbox_audio_pipeline::Processor>,
-    ) -> Result<Vec<EncodedPacket>> {
-        let capture = Capture::default();
-        let captured = capture.packets();
-        let mut chain = Chain::new(pcm.with_cancel(Arc::clone(&self.cancelled)));
-        chain.push(Resample::node(RATE)?);
-        chain.push(Cut::new(window.skip, window.take));
-        chain.push_boxed(encoder);
-        chain.into_segment(capture)?.run_to_end()?;
-        Ok(Capture::take(&captured))
-    }
+/// Encodes what `window` takes of `sound`, starting with the packets that only prime the
+/// encoder.
+fn encode(
+    sound: MemorySource,
+    window: &Window,
+    encoder: Box<dyn Processor>,
+) -> Result<Vec<EncodedPacket>> {
+    let (capture, captured) = CaptureSink::new(PortKind::Packets);
+    let mut chain = Chain::new(sound);
+    chain.push(Resample::node(RATE)?);
+    chain.push(Cut::new(window.skip, window.take));
+    chain.push_boxed(encoder);
+    chain.into_segment(capture)?.run_to_end()?;
+    let packets = captured.take().into_iter().filter_map(|item| match item {
+        Item::Data(Data::Packet(packet)) => Some(packet),
+        _ => None,
+    });
+    Ok(packets.collect())
 }
 
 /// The output's sample rate.
