@@ -13610,6 +13610,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "moosicbox_video_codec_mpeg2"
+version = "0.6.0"
+dependencies = [
+ "moosicbox_video_pipeline_models",
+ "pretty_assertions",
+ "switchy_thread",
+ "switchy_time",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "moosicbox_video_decoder_h264_soft"
 version = "0.6.0"
 dependencies = [

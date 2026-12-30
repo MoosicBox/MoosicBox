@@ -1,0 +1,35 @@
+[package]
+authors     = { workspace = true }
+categories  = ["multimedia::video"]
+description = "MoosicBox MPEG-1 and MPEG-2 video decoder"
+edition     = { workspace = true }
+keywords    = ["codec", "decode", "dvd", "mpeg2", "video"]
+license     = { workspace = true }
+name        = "moosicbox_video_codec_mpeg2"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.6.0"
+
+[package.metadata]
+examples = true
+
+[dependencies]
+moosicbox_video_pipeline_models = { workspace = true }
+switchy_thread                  = { workspace = true, features = ["std"] }
+
+thiserror = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+switchy_time      = { workspace = true, features = ["std"] }
+
+[features]
+default = []
+
+fail-on-warnings = [
+    "moosicbox_video_pipeline_models/fail-on-warnings",
+    "switchy_thread/fail-on-warnings",
+]
+
+# Run slice threads under switchy's deterministic simulator.
+simulator = ["switchy_thread/simulator"]
