@@ -247,14 +247,59 @@ Deviations and what is open:
       quarantined adapter, compared with reference PCM
 - [ ] Tests: packet timing, config bytes, decode vs reference, down-mix levels
 
-## Phase 5: MPEG-2 Video Decoder 🔴 **NOT STARTED**
+## Phase 5: MPEG-2 Video Decoder ✅ **COMPLETE** (2026-12-30)
 
-- [ ] `moosicbox_video_codec_mpeg2` (own): sequence/GOP/picture headers and
+Crate `packages/video_codec_mpeg2/` (`moosicbox_video_codec_mpeg2`): safe Rust
+(`forbid(unsafe_code)`), depending only on `moosicbox_video_pipeline_models` and
+`switchy_thread` (and `thiserror`).
+
+- [x] `moosicbox_video_codec_mpeg2` (own): sequence/GOP/picture headers and
       extensions, slices, VLC tables, inverse quantisation, IDCT (IEEE 1180
       accurate), motion compensation (frame/field, dual-prime), field pictures,
       repeat-first-field and top-field-first flags carried to frames
-- [ ] Bit-exact (or within IEEE 1180 tolerance) against reference frames
-- [ ] Multi-threaded slice decoding; performance target recorded
+    - `src/parser.rs` (`ElementaryStreamParser`: raw stream → access units with their
+      timestamps), `src/headers.rs` (MPEG-1 and MPEG-2, 4:2:0/4:2:2/4:4:4, matrices,
+      `SequenceInfo`), `src/tables.rs` (Annex B as bit strings, expanded and checked
+      for overlaps at compile time), `src/slice.rs`, `src/idct.rs`, `src/motion.rs`,
+      `src/decoder.rs` (`Mpeg2Decoder`: field pairing, reordering, closed and broken
+      groups, seeks, size changes, timestamps extended without drift, concealment)
+    - `DecodedFrame` (`src/frame.rs`): `FieldInfo`, exact `duration` in field periods,
+      and `top_field_first`/`progressive_frame`, which `FieldInfo` cannot tell for
+      progressive frames under pulldown
+    - IEEE 1180-1990 procedure for all six ranges in `src/idct.rs`; 25 unit tests;
+      `tests/prediction.rs` (5): every prediction mode against a sample-by-sample model;
+      `tests/streams.rs` (18): hand-built streams, damage and random slice data without
+      panics
+- [x] Bit-exact (or within IEEE 1180 tolerance) against reference frames
+    - `tests/reference.rs` (9 tests, skipped without fixtures): the 5 MPEG-2 fixtures of
+      Phase 0, with picture types and field flags (at most 3 steps in any sample, at least
+      55 dB, the limits its README gives), and 45 streams from this crate's
+      `test_fixtures/generate.sh --conformance`, 7 encoded and 38 ISO/IEC 13818-4
+      conformance streams, against ffmpeg's floating-point IDCT (at most 2 steps, at least
+      70 dB)
+    - The conformance streams close Phase 0's gap: field pictures, 16x8 and dual-prime
+      vectors, concealment vectors
+    - Checked by hand on all 56 downloaded main and 4:2:2 profile streams. ffmpeg does not
+      clip coefficients to 12 bits as 7.4.3 demands, so Tek9, teracom_vlc4, and tcela-11
+      differ from it (and agree to 1 step with our clipping turned off); D pictures and
+      changes of size, which it does not handle fully, agree with libmpeg2
+- [x] Multi-threaded slice decoding; performance target recorded
+    - One task per macroblock row on scoped `switchy_thread` threads, each owning its rows
+      of the frame; the output does not depend on the thread count
+    - `examples/decode.rs`, release build, 4-core virtual machine, medians of 5 runs:
+      720×480i at 7 Mbit/s 907 frames/s (30× real time) on 1 thread and 1490 (50×) on 4;
+      1920×1080i at 25 Mbit/s 233 (7.8×) and 704 (23×). Target: 480i decoding at least
+      20× real time on one thread, which leaves the ladder's 4× to the encoder
+
+Notes and deviations:
+
+- The crate is at `packages/video_codec_mpeg2/`, not `packages/video_codec/mpeg2/`.
+- MPEG-1 pictures decode on one thread, because their slices may span rows.
+- The crate's extra fixtures are in its own `test_fixtures/generated/`, because Phase 0's
+  script replaces its directory as a whole and tests take it for complete.
+- Open: the `VideoDecoder`/`DecoderFactory` adapter to the runtime (Phase 2 landed in
+  parallel), a coverage-guided fuzz target, and a 4:4:4 reference stream (no encoder or
+  conformance stream at hand; 4:4:4 is untested).
 
 ## Phase 6: Filters ✅ **COMPLETE** (2026-12-30)
 
