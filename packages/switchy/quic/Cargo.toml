@@ -1,0 +1,77 @@
+[package]
+authors     = { workspace = true }
+categories  = ["asynchronous", "network-programming", "simulation"]
+description = "QUIC endpoints, connections and streams, with a deterministic simulator"
+edition     = { workspace = true }
+keywords    = ["network", "quic", "simulation", "udp"]
+license     = { workspace = true }
+name        = "switchy_quic"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.6.0"
+
+[package.metadata]
+examples = false
+
+[package.metadata.workspaces]
+group = "switchy"
+
+[dependencies]
+switchy_async     = { workspace = true, features = ["io", "time"] }
+switchy_quic_wire = { workspace = true, features = ["tls"] }
+switchy_random    = { workspace = true, features = ["rand"] }
+switchy_udp       = { workspace = true }
+
+# For the tests in simulation. (As dev-dependencies they would simulate time in all tests.)
+switchy_network    = { workspace = true, optional = true }
+switchy_simulation = { workspace = true, optional = true }
+switchy_time       = { workspace = true, optional = true, features = ["std"] }
+
+bytes       = { workspace = true, optional = true }
+noq-proto   = { workspace = true, optional = true, features = ["ring", "rustls"] }
+quinn-proto = { workspace = true, optional = true, features = ["rustls-ring"] }
+rustls      = { workspace = true, features = ["ring", "std"] }
+thiserror   = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+rcgen             = { workspace = true }
+switchy_async     = { workspace = true, features = ["rt-multi-thread"] }
+
+[features]
+# Never `simulator`: it makes switchy_random's secure bytes come from the simulation.
+default = ["native"]
+
+fail-on-warnings = [
+    "switchy_async/fail-on-warnings",
+    "switchy_network?/fail-on-warnings",
+    "switchy_quic_wire/fail-on-warnings",
+    "switchy_random/fail-on-warnings",
+    "switchy_simulation?/fail-on-warnings",
+    "switchy_time?/fail-on-warnings",
+    "switchy_udp/fail-on-warnings",
+]
+
+# Sockets and tasks of switchy's own runtime.
+native = ["switchy_async/native", "switchy_udp/native"]
+# Those of Tokio.
+tokio = ["switchy_async/tokio", "switchy_udp/tokio"]
+# The simulation's network, clock and randomness, and nothing encrypted.
+simulator = [
+    "dep:switchy_network",
+    "dep:switchy_simulation",
+    "dep:switchy_time",
+    "switchy_async/simulator",
+    "switchy_quic_wire/plain",
+    "switchy_random/simulator",
+    "switchy_time?/simulator",
+    "switchy_udp/simulator",
+]
+
+# The protocol by quinn, beside our own.
+quinn = ["dep:bytes", "dep:quinn-proto"]
+# The protocol by noq, beside our own.
+noq = ["dep:bytes", "dep:noq-proto"]
+
+# `switchy_quic::conformance`, the tests every backend passes.
+test-utils = []

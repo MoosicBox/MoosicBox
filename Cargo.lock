@@ -21402,6 +21402,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "switchy_quic"
+version = "0.6.0"
+dependencies = [
+ "bytes",
+ "noq-proto",
+ "pretty_assertions",
+ "quinn-proto",
+ "rcgen",
+ "rustls 0.23.46",
+ "switchy_async",
+ "switchy_network",
+ "switchy_quic_wire",
+ "switchy_random",
+ "switchy_simulation",
+ "switchy_time",
+ "switchy_udp",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "switchy_quic_wire"
 version = "0.6.0"
 dependencies = [
