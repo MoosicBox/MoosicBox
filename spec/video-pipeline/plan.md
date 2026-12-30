@@ -597,9 +597,22 @@ Tracked in bdvd's `docs/PLAN.md`; listed here for the APIs it needs.
     - Measured on 21 streams of FFmpeg's FATE suite (`tests/reference.rs`, fetched by
       `test_fixtures/generate.sh`, skipped when absent): the 10 lossless
       streams are bit-exact, five of them compared from their second frame on (one
-      from the fifth), as FFmpeg starts those with the lossy core; lossy ones equal FFmpeg's fixed-point decoder in all channels but
-      LFE, which is within 8 steps of 24 bits of the floating-point one; `dts_es.dts`
-      is within 256 steps of the latter in every channel
+      from the fifth), as FFmpeg starts those with the lossy core; lossy ones equal
+      FFmpeg's fixed-point decoder in all channels but LFE, for which that one uses the
+      filter of lossless streams
+    - DTS tolerances, in steps of 24 bits. The causes are measured: both decoders were
+      compared with the exact result in double precision. XLL has none
+        - LFE against the floating-point decoder: 1.25 at 48 kHz (our last rounding 0.5,
+          its single precision 0.7); 3.5 at 96 kHz (it doubles the rate with 1/4 and 3/4
+          instead of the factors of table 6-11, 2.5; we round twice, 1); 2 and 4 for XXCH,
+          where undoing the down-mix raises the channel and its errors by √2. It was 8 for
+          all, without a cause: 2 steps were our filter's, rounded to 23 bits, now 30
+        - Other channels of `dts_es.dts` against the same: 176 (was 256). Ours are up to 173
+          steps off, FFmpeg's 3: the filter bank rounds between stages that amplify the
+          error, which lossless streams need just so
+        - Unit tests of the filter banks: 4 steps for the same rounding, 0.4 % between the
+          levels of the prototype filters, which differ by 0.3 %, and 0.036 % for the ripple
+          that the LFE filters have
     - 24 unit, 8 synthetic-stream (`tests/synthetic.rs`, with a small XLL encoder) and
       4 reference/damage/pipeline tests
     - Deviations: the specification omits the prediction and high frequency code books;
@@ -616,7 +629,7 @@ Tracked in bdvd's `docs/PLAN.md`; listed here for the APIs it needs.
     - Bit-exact against FFmpeg for all 34 streams of `tests/reference.rs`: three TrueHD
       (one Atmos) and one MLP stream of its FATE suite, and 30 it encodes, in every
       layout to 5.1 and rate to 192 kHz (`test_fixtures/generate.sh`, skipped when
-      absent). No check of the audio that the streams hold failed
+      absent), without any tolerance. No check of the audio that the streams hold failed
     - 9 unit, 11 synthetic-stream (`tests/synthetic.rs`, with a small encoder for noise
       channels, checked blocks and the like) and 4 reference/pipeline tests
     - Deviations: there is no public specification; field layouts and the noise table
@@ -630,12 +643,23 @@ Tracked in bdvd's `docs/PLAN.md`; listed here for the APIs it needs.
       substreams for 7.1, also on top of AC-3 (`decoder.rs`, `speakers.rs`);
       `Ac3DecoderFactory` takes `Codec::Eac3` too
     - Measured against FFmpeg (`tests/reference.rs`, streams from
-      `test_fixtures/generate.sh`, skipped when absent). Tolerance: at least 30 dB in the
-      worst channel of the 13 streams it encodes (33 to 43 dB at low rates, where every
-      decoder adds noise of its own; 60 to 107 dB at high ones), and a limit for each of the
-      six commercial streams of its FATE suite, over all channels: 31 and 34 dB with spectral
-      extension, 41 to 62 dB for three others, the 7.1 one among them, and 13 dB for one that
-      is next to silent. Levels are within 0.5 dB in every channel that can be heard
+      `test_fixtures/generate.sh`, skipped when absent)
+    - AC-3 and E-AC-3 tolerances, and their causes
+        - Streams FFmpeg encodes: 32 dB in the worst channel (was 30). Decoders fill bands
+          without bits with random noise. The difference is as large as two independent
+          noises, to 0.6 dB, which decoding without ours showed
+        - The two at 3 and 6 Mbit/s, which need no noise: 100 dB, for single precision; 80 dB
+          after a down-mix (82 measured), as the standard prints its levels with three digits,
+          like 0.707, and FFmpeg has them exact
+        - Six commercial streams of its FATE suite, over all channels: the measured ratios
+          rounded down, 31 and 34 dB with spectral extension, 41, 46 and 62 dB for three
+          others, and 13 dB for one at -100 dB of full scale. The cause is noise again, and
+          FFmpeg's is 5 dB louder with a hybrid transform, there even where none is asked for
+        - Levels: 0.4 dB in every channel that can be heard (was 0.5), for that louder noise
+          in the stream next to silent (0.32); the others are within 0.03
+        - Unit tests: 1e-4 of the loudest value and 1.6e-5 for single codes, as the standard
+          rounds the constants of hybrid transforms to 16 bits. Tones: 2e-4 for the encoder's
+          quantization, 0.002 for noise after a seek or damage
     - 42 unit tests for the crate, among them 2,400 random E-AC-3 syncframes of every mode
       (`src/testing/enhanced.rs`) that decode to what was written, and 10,000 damaged ones; 6
       stream and 4 reference tests
