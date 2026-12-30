@@ -6,7 +6,7 @@ use std::num::NonZeroU32;
 
 use common::{
     Door, Store, backends, check, corrupt, id, level, make, ntsc, open, pictures, plan, rung,
-    scramble, title,
+    scramble, title, title_paced,
 };
 use moosicbox_mp4::InitSegment;
 use moosicbox_transcode::{
@@ -388,6 +388,25 @@ fn impossible_jobs_are_refused() {
         ));
         drop(job);
     });
+}
+
+#[test]
+fn a_wrong_frame_rate_of_the_container_is_not_believed() {
+    let ntsc = Rational::new(30_000, 1_001).unwrap();
+    let rate = |frame_nanos, blocks: &[common::mkv::Block]| {
+        let title = open(&title_paced(2_000, frame_nanos, blocks)).unwrap();
+        let video = title.video().unwrap();
+        assert_eq!(video.stream.frame_rate, Some(video.frame_rate));
+        video.frame_rate
+    };
+    assert_eq!(rate(40_000_000, &pictures(60)), ntsc);
+    assert_eq!(rate(0, &pictures(60)), ntsc);
+    // The same pictures shown 25 times a second: the container knows better.
+    let mut slower = pictures(60);
+    for block in &mut slower {
+        block.time = (block.time * 30 + 500) / 1_001 * 40;
+    }
+    assert_eq!(rate(40_000_000, &slower), Rational::new(25, 1).unwrap());
 }
 
 #[test]

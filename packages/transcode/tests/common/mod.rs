@@ -18,7 +18,8 @@ use moosicbox_video_pipeline::{
     PipelineError, Result, VideoDecoder, VideoEncoder, VideoFrame,
     models::{
         BackendKind, Capabilities, CodecConfig, EncoderSettings, FieldInfo, FieldOrder,
-        PixelFormat, RateControl, RateControlMode, Timestamp, VideoCodec, VideoStreamSpec,
+        PixelFormat, RateControl, RateControlMode, Rational, Timestamp, VideoCodec,
+        VideoStreamSpec,
     },
 };
 use switchy_thread::sync::{Arc, Condvar, Mutex};
@@ -248,8 +249,13 @@ pub fn scramble(block: &mut Block) {
 
 /// A title of `millis` milliseconds with these pictures.
 pub fn title(millis: u32, blocks: &[Block]) -> Arc<Vec<u8>> {
+    title_paced(millis, NTSC_NANOS, blocks)
+}
+
+/// The same with a container that says that frames last `frame_nanos` (nothing if zero).
+pub fn title_paced(millis: u32, frame_nanos: u64, blocks: &[Block]) -> Arc<Vec<u8>> {
     let (width, height) = (WIDTH.try_into().unwrap(), HEIGHT.try_into().unwrap());
-    let track = mkv::video(1, "V_MPEG2", NTSC_NANOS, width, height);
+    let track = mkv::video(1, "V_MPEG2", frame_nanos, width, height);
     Arc::new(mkv::file(millis, &[track], blocks))
 }
 
@@ -300,8 +306,11 @@ impl DecoderFactory for Toy {
     }
 
     fn open(&self, stream: &VideoStreamSpec) -> Result<Box<dyn VideoDecoder>> {
+        // Its pictures are coded for 30000/1001 a second, but the container goes first.
+        let mut stream = stream.clone();
+        stream.frame_rate = stream.frame_rate.or(Rational::new(30_000, 1_001));
         Ok(Box::new(ToyDecoder {
-            stream: stream.clone(),
+            stream,
             keys: 0,
             held: BTreeMap::new(),
             flushed: false,
