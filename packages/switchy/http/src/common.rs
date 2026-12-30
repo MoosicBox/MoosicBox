@@ -161,6 +161,29 @@ impl Proxies {
     }
 }
 
+/// The process's rustls crypto provider, or `ring` with the key exchange that browsers offer
+/// first.
+///
+/// A client sends a key share of its first group only. A server that does not take that group
+/// (many large sites take no P-384, the first of rustls's own list) asks for another, which
+/// costs every connection a round trip more.
+fn client_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    use rustls::crypto::ring;
+
+    rustls::crypto::CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| {
+            Arc::new(rustls::crypto::CryptoProvider {
+                kx_groups: vec![
+                    ring::kx_group::X25519,
+                    ring::kx_group::SECP256R1,
+                    ring::kx_group::SECP384R1,
+                ],
+                ..ring::default_provider()
+            })
+        })
+}
+
 /// A TLS client configuration that verifies servers against the operating system's trust
 /// store, using the process's default `rustls` crypto provider (or `ring`).
 ///
@@ -170,10 +193,7 @@ impl Proxies {
 pub fn platform_tls() -> Result<rustls::ClientConfig, Error> {
     use rustls_platform_verifier::BuilderVerifierExt as _;
 
-    let provider = rustls::crypto::CryptoProvider::get_default()
-        .cloned()
-        .unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()));
-    let mut config = rustls::ClientConfig::builder_with_provider(provider)
+    let mut config = rustls::ClientConfig::builder_with_provider(client_provider())
         .with_safe_default_protocol_versions()
         .map_err(Error::Tls)?
         .with_platform_verifier()
@@ -216,4 +236,37 @@ fn percent_decode(text: &str) -> String {
         }
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The first group that `hello`, a record with a `ClientHello`, has a key share of.
+    fn first_share(hello: &[u8]) -> Option<u16> {
+        const KEY_SHARE: u16 = 51;
+        let number = |at: usize| Some(u16::from_be_bytes([*hello.get(at)?, *hello.get(at + 1)?]));
+        // The headers of the record and the message, the version and the random bytes.
+        let mut at = 5 + 4 + 2 + 32;
+        at += 1 + usize::from(*hello.get(at)?);
+        at += 2 + usize::from(number(at)?);
+        at += 1 + usize::from(*hello.get(at)?);
+        at += 2;
+        while number(at)? != KEY_SHARE {
+            at += 4 + usize::from(number(at + 2)?);
+        }
+        number(at + 4 + 2)
+    }
+
+    /// Most servers take it, so they need not ask for another.
+    #[test]
+    fn clients_send_a_share_of_x25519() {
+        let config = platform_tls().unwrap();
+        let name = "example.com".try_into().unwrap();
+        let mut client = rustls::ClientConnection::new(Arc::new(config), name).unwrap();
+        let mut hello = Vec::new();
+        client.write_tls(&mut hello).unwrap();
+        let x25519 = u16::from(rustls::NamedGroup::X25519);
+        assert_eq!(first_share(&hello), Some(x25519));
+    }
 }
