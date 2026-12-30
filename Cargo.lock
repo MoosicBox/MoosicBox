@@ -13369,6 +13369,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "moosicbox_transcode_models"
+version = "0.6.0"
+dependencies = [
+ "moosicbox_audio_pipeline_models",
+ "moosicbox_video_pipeline_models",
+ "pretty_assertions",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "moosicbox_tunnel"
 version = "0.6.0"
 dependencies = [
