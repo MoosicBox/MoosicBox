@@ -1,0 +1,48 @@
+[package]
+authors     = { workspace = true }
+categories  = ["multimedia::encoding", "multimedia::video"]
+description = "MoosicBox transcode orchestrator: one source into a ladder of segmented renditions"
+edition     = { workspace = true }
+keywords    = ["hls", "ladder", "stream", "transcode", "video"]
+license     = { workspace = true }
+name        = "moosicbox_transcode"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.6.0"
+
+[package.metadata]
+examples = false
+
+[dependencies]
+moosicbox_matroska         = { workspace = true }
+moosicbox_mp4              = { workspace = true }
+moosicbox_transcode_models = { workspace = true }
+moosicbox_video_filters    = { workspace = true }
+moosicbox_video_pipeline   = { workspace = true }
+switchy_thread             = { workspace = true, features = ["std"] }
+
+bytes     = { workspace = true }
+log       = { workspace = true }
+thiserror = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+
+[features]
+default = []
+
+fail-on-warnings = [
+    "moosicbox_matroska/fail-on-warnings",
+    "moosicbox_mp4/fail-on-warnings",
+    "moosicbox_transcode_models/fail-on-warnings",
+    "moosicbox_video_filters/fail-on-warnings",
+    "moosicbox_video_pipeline/fail-on-warnings",
+    "switchy_thread/fail-on-warnings",
+]
+
+# Run under switchy's deterministic simulator: simulated threads and clock.
+simulator = [
+    "moosicbox_video_filters/simulator",
+    "moosicbox_video_pipeline/simulator",
+    "switchy_thread/simulator",
+]

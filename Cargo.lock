@@ -13407,6 +13407,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "moosicbox_transcode"
+version = "0.6.0"
+dependencies = [
+ "bytes",
+ "log 0.4.34",
+ "moosicbox_matroska",
+ "moosicbox_mp4",
+ "moosicbox_transcode_models",
+ "moosicbox_video_filters",
+ "moosicbox_video_pipeline",
+ "pretty_assertions",
+ "switchy_thread",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "moosicbox_transcode_models"
 version = "0.6.0"
 dependencies = [
