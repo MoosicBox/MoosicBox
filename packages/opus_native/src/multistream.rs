@@ -463,6 +463,23 @@ impl MultistreamEncoder {
     /// * Rejects wrong PCM size, nonfinite/out-of-range samples, or propagates
     ///   elementary encoder/framing failures. State is unchanged on error.
     pub fn encode(&mut self, pcm: &[f32]) -> Result<Vec<u8>> {
+        self.encode_with(pcm, crate::encoder::Encoder::encode)
+    }
+
+    /// [`Self::encode`] without prediction from earlier frames
+    /// ([`Encoder::encode_independent`](crate::encoder::Encoder::encode_independent)).
+    ///
+    /// # Errors
+    /// * See [`Self::encode`].
+    pub fn encode_independent(&mut self, pcm: &[f32]) -> Result<Vec<u8>> {
+        self.encode_with(pcm, crate::encoder::Encoder::encode_independent)
+    }
+
+    fn encode_with(
+        &mut self,
+        pcm: &[f32],
+        encode: fn(&mut crate::encoder::Encoder, &[f32]) -> Result<Vec<u8>>,
+    ) -> Result<Vec<u8>> {
         if pcm.len() != self.configs[0].frame_size * self.layout.channels()
             || pcm.iter().any(|x| !x.is_finite() || x.abs() > 1.0)
         {
@@ -479,7 +496,7 @@ impl MultistreamEncoder {
                     input.push(frame[next.input_channels[start + side]]);
                 }
             }
-            packets.push(encoder.encode(&input)?);
+            packets.push(encode(encoder, &input)?);
         }
         let packet = join_packets(&packets)?;
         *self = next;

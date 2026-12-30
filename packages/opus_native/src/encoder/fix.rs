@@ -142,6 +142,7 @@ pub struct OpusEncoder {
     departures: departures::Departures,
     /// Whether the last packet's SILK frame busted its budget.
     silk_busted: bool,
+    prediction_disabled: bool,
 }
 
 /// `celt_ilog2` for positive values.
@@ -490,6 +491,7 @@ impl OpusEncoder {
             silk_can_switch: false,
             departures: departures::Departures::default(),
             silk_busted: false,
+            prediction_disabled: false,
         })
     }
 
@@ -524,6 +526,13 @@ impl OpusEncoder {
     pub fn set_complexity(&mut self, value: i32) {
         self.complexity = value;
         self.celt.set_complexity(value);
+    }
+
+    /// Whether CELT frames do without what comes from earlier ones: predicted energies and the
+    /// pitch filter (`CELT_SET_PREDICTION(0)`). The CELT part of
+    /// `OPUS_SET_PREDICTION_DISABLED`; SILK is not affected.
+    pub const fn set_prediction_disabled(&mut self, value: bool) {
+        self.prediction_disabled = value;
     }
 
     /// `OPUS_SET_FORCE_MODE` ([`OPUS_AUTO`] or a `MODE_*`).
@@ -1259,7 +1268,8 @@ impl OpusEncoder {
         self.celt.set_stream_channels(self.stream_channels as usize);
         self.celt.set_bitrate(BITRATE_MAX);
         if self.mode != MODE_SILK_ONLY {
-            self.celt.set_prediction(2);
+            self.celt
+                .set_prediction(if self.prediction_disabled { 0 } else { 2 });
         }
         let n4 = (fs / 400) as usize;
         let tmp_prefill: Option<Vec<i16>> =

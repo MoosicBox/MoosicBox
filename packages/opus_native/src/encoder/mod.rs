@@ -589,6 +589,24 @@ impl Encoder {
     /// * Returns an error if entropy coding exceeds the configured packet budget.
     ///   State is unchanged on error.
     pub fn encode(&mut self, pcm: &[f32]) -> Result<Vec<u8>> {
+        self.encode_with(pcm, false)
+    }
+
+    /// [`Self::encode`], but in CELT mode without prediction from earlier frames: neither the
+    /// energies nor the pitch filter refer to them.
+    ///
+    /// Two encoders given the same sound differ in what they predict from. Where the packets
+    /// of one are to continue those of the other, a decoder gets it right if the last packet
+    /// before the splice and the first one after it are coded so, and so is the one that the
+    /// second encoder codes before it.
+    ///
+    /// # Errors
+    /// * See [`Self::encode`].
+    pub fn encode_independent(&mut self, pcm: &[f32]) -> Result<Vec<u8>> {
+        self.encode_with(pcm, true)
+    }
+
+    fn encode_with(&mut self, pcm: &[f32], independent: bool) -> Result<Vec<u8>> {
         if self.finished
             || pcm.len() != self.config.frame_size * channel_count(self.config.channels)
             || pcm.iter().any(|x| !x.is_finite() || x.abs() > 1.0)
@@ -598,7 +616,13 @@ impl Encoder {
             ));
         }
         let mut next = self.clone();
+        if let Some(opus) = next.opus.as_mut() {
+            opus.set_prediction_disabled(independent);
+        }
         let packet = next.encode_frame(pcm)?;
+        if let Some(opus) = next.opus.as_mut() {
+            opus.set_prediction_disabled(false);
+        }
         next.started = true;
         *self = next;
         Ok(packet)
