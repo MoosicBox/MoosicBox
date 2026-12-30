@@ -40,13 +40,17 @@ other decoders the tests ask for:
 
 | Reference      | Channels                | Largest difference, in steps of 24 bits |
 | -------------- | ----------------------- | --------------------------------------- |
-| Fixed point    | all but LFE             | 0                                       |
+| Fixed point    | all but LFE             | 0, or 44 in one stream                  |
 | Floating point | LFE at 48 kHz           | 1.25, or 2 with XXCH                    |
 | Floating point | LFE at 96 kHz           | 3.5, or 4 with XXCH                     |
 | Floating point | others of `dts_es.dts`  | 176 (-93 dB)                            |
 
 The causes, found by comparing both sides with the exact result in double precision:
 
+* The fixed-point reference has 185145 for joint scale factor 70. All editions of the
+  specification that have the table (1.2.1 to 1.6.1) print 1.41254, which is 185144, and none
+  cites an erratum, so this decoder has that. The surround channels of
+  `xch_61_24_48_768.dtshd` differ for it, the only ones of the streams at hand.
 * At 48 kHz the LFE channel is off by the last rounding, half a step, and the reference by its
   single precision.
 * At 96 kHz the reference uses 1/4 and 3/4 in place of the factors of table 6-11, for up to 2.5
@@ -58,7 +62,7 @@ The causes, found by comparing both sides with the exact result in double precis
 
 Some constants of the arithmetic are not in the specification, or only with too few digits.
 They were measured on the output of a reference decoder: the last digits of some window and
-cosine values and of one joint coding factor, the LFE filter below lossless audio, and the
+cosine values, the LFE filter below lossless audio, and the
 factors that join the two bands of 96 kHz audio.
 
 The specification leaves out the code books for prediction and high frequency vectors.

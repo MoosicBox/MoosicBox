@@ -89,8 +89,15 @@ fn reference(path: &Path, extension: &str, channels: usize) -> Vec<Vec<[u8; 4]>>
         .collect()
 }
 
-/// Checks that every sample from `start` on is the reference's, for all channels but `except`.
-fn assert_exact(name: &str, path: &Path, decoded: &Decoded, start: usize, except: Option<usize>) {
+/// Checks that no sample from `start` on is further from the reference's than its channel's limit,
+/// in 24-bit steps. Channels without a limit are not compared.
+fn assert_fixed(
+    name: &str,
+    path: &Path,
+    decoded: &Decoded,
+    start: usize,
+    limit: impl Fn(usize) -> Option<i64>,
+) {
     let reference = reference(path, ".s32le", decoded.planes.len());
     for (channel, (plane, expected)) in decoded.planes.iter().zip(&reference).enumerate() {
         // The other decoder can drop frames at the end.
@@ -100,14 +107,18 @@ fn assert_exact(name: &str, path: &Path, decoded: &Decoded, start: usize, except
             plane.len(),
             expected.len()
         );
-        if except == Some(channel) {
+        let Some(limit) = limit(channel) else {
             continue;
-        }
+        };
         let wrong = plane
             .iter()
             .zip(expected)
             .skip(start)
-            .position(|(&sample, expected)| sample << 8 != i32::from_le_bytes(*expected));
+            .position(|(&sample, expected)| {
+                let difference =
+                    (i64::from(sample) << 8) - i64::from(i32::from_le_bytes(*expected));
+                difference.abs() > limit << 8
+            });
         assert_eq!(
             wrong, None,
             "{name}: first wrong sample of channel {channel}"
@@ -180,7 +191,7 @@ fn lossless_streams_are_bit_exact() {
         assert_eq!((decoded.rate, decoded.layout), (rate, layout), "{name}");
         // At most the first frame needs a core that nothing came before.
         assert!(decoded.lossy <= 2048, "{name}: {}", decoded.lossy);
-        assert_exact(name, &path, &decoded, start, None);
+        assert_fixed(name, &path, &decoded, start, |_| Some(0));
     }
 }
 
@@ -202,6 +213,11 @@ fn lossy_streams_match_within_the_tolerance() {
     const WIDE_LFE_TOLERANCE: f64 = 3.5;
     /// Both of these.
     const RAISED_WIDE_LFE_TOLERANCE: f64 = 4.0;
+
+    /// The surround channels of one stream against the fixed-point decoder, which are otherwise
+    /// exact: its joint scale factor 70 is 185145, where the standard's 1.41254 is 185144. That
+    /// is up to 64 steps in every joint subband at full scale; 44 are measured.
+    const JOINT_SCALE_TOLERANCE: i64 = 44;
 
     const LFE: usize = 3;
     for (name, rate, layout) in [
@@ -250,7 +266,11 @@ fn lossy_streams_match_within_the_tolerance() {
         assert_eq!((decoded.rate, decoded.layout), (rate, layout), "{name}");
         // The other fixed-point decoder interpolates the LFE channel of lossy streams with the
         // filter for lossless ones.
-        assert_exact(name, &path, &decoded, 0, Some(LFE));
+        assert_fixed(name, &path, &decoded, 0, |channel| match channel {
+            LFE => None,
+            4.. if name == "xch_61_24_48_768.dtshd" => Some(JOINT_SCALE_TOLERANCE),
+            _ => Some(0),
+        });
         let reference = reference(&path, ".f32le", decoded.planes.len());
         for (channel, (plane, expected)) in decoded.planes.iter().zip(&reference).enumerate() {
             // The other streams are test tones beyond full scale, which only a decoder without
