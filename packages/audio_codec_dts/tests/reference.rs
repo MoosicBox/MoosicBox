@@ -186,10 +186,22 @@ fn lossless_streams_are_bit_exact() {
 
 #[test]
 fn lossy_streams_match_within_the_tolerance() {
-    /// Largest differences to a floating-point decoder, in 24-bit steps: -90 dB of full scale,
-    /// and -120 dB for the LFE channel.
-    const TOLERANCE: f64 = 256.0;
-    const LFE_TOLERANCE: f64 = 8.0;
+    // These hold against a floating-point decoder, in 24-bit steps. A limit is what its cause
+    // amounts to, measured against the exact result; see the README. Widen none without a cause.
+
+    /// This decoder's filter bank rounds to 24 bits between its stages, as lossless streams need
+    /// it, and some stages amplify that: up to 173 steps. The other decoder is off by up to 3.
+    const TOLERANCE: f64 = 176.0;
+    /// The LFE channel: this decoder's last rounding, 0.5, and the other's single precision, 0.7.
+    const LFE_TOLERANCE: f64 = 1.25;
+    /// The LFE channel of XXCH streams, which undoing the down-mix raises by √2, errors included:
+    /// 1.2 and 0.8.
+    const RAISED_LFE_TOLERANCE: f64 = 2.0;
+    /// The LFE channel at 96 kHz. The other decoder doubles the rate with 1/4 and 3/4 instead of
+    /// the factors of table 6-11, for up to 2.5 steps; this one rounds twice, for up to 1.
+    const WIDE_LFE_TOLERANCE: f64 = 3.5;
+    /// Both of these.
+    const RAISED_WIDE_LFE_TOLERANCE: f64 = 4.0;
 
     const LFE: usize = 3;
     for (name, rate, layout) in [
@@ -254,10 +266,13 @@ fn lossy_streams_match_within_the_tolerance() {
                     (f64::from(sample) - expected.clamp(-8_388_608.0, 8_388_607.0)).abs()
                 })
                 .fold(0.0, f64::max);
-            let limit = if channel == LFE {
-                LFE_TOLERANCE
-            } else {
-                TOLERANCE
+            let raised = name.contains("_xxch_") || name.starts_with("xxch_");
+            let limit = match (channel, rate, raised) {
+                (LFE, 96_000, true) => RAISED_WIDE_LFE_TOLERANCE,
+                (LFE, 96_000, false) => WIDE_LFE_TOLERANCE,
+                (LFE, _, true) => RAISED_LFE_TOLERANCE,
+                (LFE, _, false) => LFE_TOLERANCE,
+                _ => TOLERANCE,
             };
             assert!(
                 worst <= limit,

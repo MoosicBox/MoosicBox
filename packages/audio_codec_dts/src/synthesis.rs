@@ -364,6 +364,15 @@ impl LfeFilter {
             Self::Lossless64 => &tables::LFE_FIR_LOSSLESS,
         }
     }
+
+    /// Fractional bits of the taps. Lossless streams need the rounding of 23 bits, which costs
+    /// lossy ones two steps.
+    const fn fraction(self) -> u32 {
+        match self {
+            Self::By64 => 30,
+            Self::By128 | Self::Lossless64 => 23,
+        }
+    }
 }
 
 /// Interpolates LFE samples. `samples` starts with [`LFE_HISTORY`] samples of the previous
@@ -379,7 +388,7 @@ pub fn interpolate_lfe(samples: &[i32], filter: LfeFilter, output: &mut [i32]) {
                 .enumerate()
                 .map(|(j, &tap)| i64::from(tap) * i64::from(samples[newest - j]))
                 .sum();
-            *out = clip24(round_shift(sum, 23));
+            *out = clip24(round_shift(sum, filter.fraction()));
         }
     }
 }
@@ -446,7 +455,8 @@ mod tests {
             let mut output = vec![0; input.len()];
             modulate(&input, &mut output);
             for (&got, want) in output.iter().zip(reference(&input)) {
-                assert!((f64::from(got) - want).abs() < 64.0, "{got} {want}");
+                // Rounding between the stages, which some of them amplify.
+                assert!((f64::from(got) - want).abs() < 4.0, "{got} {want}");
             }
         }
     }
@@ -473,22 +483,27 @@ mod tests {
         assert!((90_000..200_000).contains(&narrow), "{narrow}");
         for other in [Window::NonPerfect32, Window::Wide64] {
             let other = level(other);
-            assert!((other - narrow).abs() < narrow / 100, "{other} {narrow}");
+            // The prototype filters themselves differ by 0.3 %.
+            assert!((other - narrow).abs() < narrow / 250, "{other} {narrow}");
         }
     }
 
     #[test]
     fn lfe_interpolation_keeps_the_level() {
+        /// The gain of the filters themselves varies by this between output samples: 66 of the
+        /// 500,000 for the first, 140 for the second and 179 for the last.
+        const RIPPLE: i32 = 180;
+
         for filter in [LfeFilter::By64, LfeFilter::By128, LfeFilter::Lossless64] {
             let factor = filter.factor();
             let samples = [500_000; LFE_HISTORY + 4];
             let mut output = vec![0; 4 * factor];
             interpolate_lfe(&samples, filter, &mut output);
-            assert!(output.iter().all(|value| (value - 500_000).abs() < 1_000));
+            assert!(output.iter().all(|value| (value - 500_000).abs() < RIPPLE));
             let mut doubled = vec![0; 8 * factor];
             let mut previous = 500_000;
             double_lfe(&output, &mut previous, &mut doubled);
-            assert!(doubled.iter().all(|value| (value - 500_000).abs() < 1_000));
+            assert!(doubled.iter().all(|value| (value - 500_000).abs() < RIPPLE));
         }
     }
 

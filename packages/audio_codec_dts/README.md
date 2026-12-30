@@ -38,11 +38,23 @@ The lossless decoder is exact. For the lossy ones the specification prescribes n
 and this decoder computes in fixed point, as DTS-HD Master Audio needs of its core. Against
 other decoders the tests ask for:
 
-| Reference      | Channels            | Largest difference, in steps of 24 bits |
-| -------------- | ------------------- | --------------------------------------- |
-| Fixed point    | all but LFE         | 0                                       |
-| Floating point | LFE                 | 8                                       |
-| Floating point | all of `dts_es.dts` | 256 (-90 dB)                            |
+| Reference      | Channels                | Largest difference, in steps of 24 bits |
+| -------------- | ----------------------- | --------------------------------------- |
+| Fixed point    | all but LFE             | 0                                       |
+| Floating point | LFE at 48 kHz           | 1.25, or 2 with XXCH                    |
+| Floating point | LFE at 96 kHz           | 3.5, or 4 with XXCH                     |
+| Floating point | others of `dts_es.dts`  | 176 (-93 dB)                            |
+
+The causes, found by comparing both sides with the exact result in double precision:
+
+* At 48 kHz the LFE channel is off by the last rounding, half a step, and the reference by its
+  single precision.
+* At 96 kHz the reference uses 1/4 and 3/4 in place of the factors of table 6-11, for up to 2.5
+  steps. This decoder rounds twice, for up to 1.
+* Undoing the down-mix of XXCH streams raises the LFE channel by √2, and these errors with it.
+* In the other channels nearly all of the difference is this decoder's: it is up to 173 steps
+  off, the reference 3. Its filter bank rounds to 24 bits, or 22 for loud input, between stages
+  that then amplify the error. Lossless streams are relative to just that arithmetic.
 
 Some constants of the arithmetic are not in the specification, or only with too few digits.
 They were measured on the output of a reference decoder: the last digits of some window and
