@@ -13631,6 +13631,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "moosicbox_video_encoder_h264_soft"
+version = "0.6.0"
+dependencies = [
+ "moosicbox_video_codec_config",
+ "moosicbox_video_decoder_h264_soft",
+ "moosicbox_video_encoder",
+ "moosicbox_video_pipeline_models",
+ "oxideav-h264",
+ "pretty_assertions",
+]
+
+[[package]]
 name = "moosicbox_video_filters"
 version = "0.6.0"
 dependencies = [
@@ -15562,6 +15574,15 @@ name = "owo-colors"
 version = "3.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c1b04fb49957986fdce4d6ee7a65027d55d4b6d2265e5848bbb507b58ccfdb6f"
+
+[[package]]
+name = "oxideav-h264"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ba1ae4f141778cd9cd9be573d9f54fdcb9e4f3ab4cf8c7419a5918fd66c3e9f3"
+dependencies = [
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "p256"

@@ -1,0 +1,36 @@
+[package]
+authors     = { workspace = true }
+categories  = ["multimedia::encoding", "multimedia::video"]
+description = "MoosicBox software H.264 encoder: the quarantined adapter around oxideav-h264"
+edition     = { workspace = true }
+keywords    = ["avc", "encode", "h264", "pipeline", "video"]
+license     = { workspace = true }
+name        = "moosicbox_video_encoder_h264_soft"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.6.0"
+
+[package.metadata]
+examples = false
+
+[dependencies]
+moosicbox_video_codec_config    = { workspace = true }
+moosicbox_video_encoder         = { workspace = true }
+moosicbox_video_pipeline_models = { workspace = true }
+
+oxideav-h264 = { workspace = true }
+
+[dev-dependencies]
+moosicbox_video_decoder_h264_soft = { workspace = true }
+moosicbox_video_encoder           = { workspace = true, features = ["synthetic"] }
+
+pretty_assertions = { workspace = true }
+
+[features]
+default = []
+
+fail-on-warnings = [
+    "moosicbox_video_codec_config/fail-on-warnings",
+    "moosicbox_video_encoder/fail-on-warnings",
+    "moosicbox_video_pipeline_models/fail-on-warnings",
+]
