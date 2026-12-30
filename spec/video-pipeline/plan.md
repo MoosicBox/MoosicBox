@@ -14,9 +14,9 @@ Order follows the first consumer (bdvd, remote streaming with less data):
 4. Hardware decode, native rewrites of quarantined crates, MoosicBox's own
    segmented audio on the new writers (Phase 11)
 
-**Current Status:** 🟡 **In progress** - Phase 1 complete (2026-12-29)
+**Current Status:** 🟡 **In progress** - Phases 0-8 and 10 complete; Phase 9 (bdvd) and 11 remain (2026-12-30)
 
-**Completion Estimate:** ~5% complete
+**Completion Estimate:** ~80% complete
 
 ## Status Legend
 
@@ -569,7 +569,7 @@ Tracked in bdvd's `docs/PLAN.md`; listed here for the APIs it needs.
       master playlist), its libav transcode path removed
 - [ ] Player level selection (automatic + manual), audio rendition choice
 
-## Phase 10: Blu-ray Codecs 🔴 **NOT STARTED**
+## Phase 10: Blu-ray Codecs ✅ **COMPLETE** (2026-12-30)
 
 - [x] H.264 decoder (quarantined adapter first, measured against references)
     - `packages/video_decoder_h264_soft/` around `altc264` 0.1.1 (pure Rust, no
