@@ -589,7 +589,7 @@ Tracked in bdvd's `docs/PLAN.md`; listed here for the APIs it needs.
       (default 0), not `switchy_thread`'s; 9, 12 and 14-bit streams are refused
     - `H264DecoderFactory` (`src/pipeline.rs`) registers it with a `CodecRegistry` as
       `h264-soft`; 4 tests in `tests/pipeline.rs` run it in a chain with a seek
-- [ ] DTS core decoder (then XLL/DTS-HD MA), E-AC-3, TrueHD/MLP
+- [x] DTS core decoder (then XLL/DTS-HD MA), E-AC-3, TrueHD/MLP
     - DTS: done. `packages/audio_codec_dts/`, own code from ETSI TS 102 114: the core
       with XCH, XXCH, X96 and XBR (`src/core.rs`, `subband.rs`, `synthesis.rs`), extension
       substreams (`exss.rs`), lossless XLL to 7.1 and 192 kHz (`xll.rs`);
@@ -623,6 +623,30 @@ Tracked in bdvd's `docs/PLAN.md`; listed here for the APIs it needs.
       are from the source of the `truehd` crate (Apache-2.0)
     - Not decoded: Atmos objects and the 16-channel presentation (7.1 plays), MLP with
       two sampling rates; AC-3 frames interleaved on Blu-rays are the demuxer's
+    - E-AC-3: done, in `packages/audio_codec_ac3/`, own code from ETSI TS 102 366 annex E:
+      syncframes of 1 to 6 blocks (`src/enhanced.rs`, `syncframe.rs`), the adaptive hybrid
+      transform (`hybrid.rs`, `vectors.rs`), spectral extension (`extension.rs`), enhanced
+      coupling, correction of noise before transients (`prenoise.rs`), and dependent
+      substreams for 7.1, also on top of AC-3 (`decoder.rs`, `speakers.rs`);
+      `Ac3DecoderFactory` takes `Codec::Eac3` too
+    - Measured against FFmpeg (`tests/reference.rs`, streams from
+      `test_fixtures/generate.sh`, skipped when absent). Tolerance: at least 30 dB in the
+      worst channel of the 13 streams it encodes (33 to 43 dB at low rates, where every
+      decoder adds noise of its own; 60 to 107 dB at high ones), and a limit for each of the
+      six commercial streams of its FATE suite, over all channels: 31 and 34 dB with spectral
+      extension, 41 to 62 dB for three others, the 7.1 one among them, and 13 dB for one that
+      is next to silent. Levels are within 0.5 dB in every channel that can be heard
+    - 42 unit tests for the crate, among them 2,400 random E-AC-3 syncframes of every mode
+      (`src/testing/enhanced.rs`) that decode to what was written, and 10,000 damaged ones; 6
+      stream and 4 reference tests
+    - Deviations: noise in channels with a hybrid transform has the level the standard gives
+      for all others, 5 dB below FFmpeg's; streams without mixing levels are mixed down with
+      -3 dB, as the standard names none
+    - Untested on real streams, as FFmpeg supports neither and none at hand has them: enhanced
+      coupling (amplitudes only, like the current edition) and noise before transients
+    - Not decoded: Atmos objects (the 7.1 or 5.1 bed plays), sample rates below 32 kHz (now
+      reserved). Packets must hold dependent substreams together with their independent one,
+      which is up to demuxers
 - [x] VC-1 decoder
     - `packages/video_codec_vc1/`, written from SMPTE ST 421 (no pure-Rust decoder
       exists): the Advanced profile with progressive, interlaced-frame and field
