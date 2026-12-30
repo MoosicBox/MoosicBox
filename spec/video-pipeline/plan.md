@@ -583,13 +583,25 @@ Notes and deviations:
   untested end to end until Phase 4 has its decoder; hardware encoders are untested here (no
   device); speed of a whole ladder is not measured.
 
-## Phase 9: bdvd Switch-Over 🔴 **NOT STARTED**
+## Phase 9: bdvd Switch-Over 🟡 **IN PROGRESS** (2026-12-30)
 
 Tracked in bdvd's `docs/PLAN.md`; listed here for the APIs it needs.
 
-- [ ] bdvd renditions produced by `moosicbox_transcode` (ladder + audio groups,
+- [x] bdvd renditions produced by `moosicbox_transcode` (ladder + audio groups,
       master playlist), its libav transcode path removed
+    - bdvd `packages/rendition` (`ladder.rs`: ladder per profile and source;
+      `stream.rs`: stream directories, `SegmentSink`, master/media playlists with
+      `moosicbox_hls`; `manager.rs`: one `Job` per chunk, fields detected once with
+      `Title::detect_fields`, backend pinned per stream); `bdvd_media`'s HLS transcoder
+      deleted. Tested against bdvd's DVD fixtures (6 rendition tests transcode them) and by
+      hand on real archives (MPEG-2 + AC-3, H.264 + DTS)
+    - Found and fixed here on the way: Matroska DTS/E-AC-3/TrueHD tracks reached no decoder
+      (`9d565c969`); ending field detection early lost the verdict (`70c0d0cea`); VA-API
+      crashed Mesa on real hardware (Phase 7 note)
 - [ ] Player level selection (automatic + manual), audio rendition choice
+    - Quality menu (automatic + each height) in bdvd's player; not yet tried in a browser.
+      Audio: the profile's track in Opus/AAC groups, 5.1 as a second Opus member; other
+      source tracks still switch profiles rather than HLS audio renditions
 
 ## Phase 10: Blu-ray Codecs ✅ **COMPLETE** (2026-12-30)
 
