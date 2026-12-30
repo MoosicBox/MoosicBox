@@ -599,7 +599,17 @@ Tracked in bdvd's `docs/PLAN.md`; listed here for the APIs it needs.
       streams are bit-exact, five of them compared from their second frame on (one
       from the fifth), as FFmpeg starts those with the lossy core; lossy ones equal
       FFmpeg's fixed-point decoder in all channels but LFE, for which that one uses the
-      filter of lossless streams
+      filter of lossless streams, and one mismatch:
+        - Joint scale factor 70 (table D.3): editions 1.2.1 to 1.6.1 of TS 102 114 print
+          1.41254, or 185144.44 in the decoder's 17 bits, and cite no erratum. FFmpeg
+          behaves as with 185145. We keep the specification's 185144, so the three surround
+          channels of `xch_61_24_48_768.dtshd` are up to 44 steps of 24 bits off. The
+          lossless streams at hand are exact with it; one whose core uses this factor might
+          not be, if its encoder had FFmpeg's value
+        - Kept, though measured on FFmpeg's output too: corrections by 1 to 3 in the last
+          digit of 11 mirrored pairs of window values and of some cosine factors. The
+          specification prescribes no scale or rounding for these, and lossless streams are
+          not bit-exact without either set
     - DTS tolerances, in steps of 24 bits. The causes are measured: both decoders were
       compared with the exact result in double precision. XLL has none
         - LFE against the floating-point decoder: 1.25 at 48 kHz (our last rounding 0.5,
