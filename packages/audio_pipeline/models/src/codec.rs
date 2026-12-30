@@ -25,6 +25,13 @@ pub enum Codec {
     Alac,
     /// Dolby Digital (AC-3, ATSC A/52).
     Ac3,
+    /// Dolby Digital Plus (E-AC-3, ATSC A/52 annex E).
+    Eac3,
+    /// Dolby `TrueHD`, and the Meridian Lossless Packing it grew from.
+    TrueHd,
+    /// DTS and its extensions, up to DTS-HD Master Audio. Only the latter is lossless, which
+    /// the stream alone tells.
+    Dts,
     /// LPCM as DVD-Video packs it (a 3-byte header, then grouped 16/20/24-bit samples).
     DvdLpcm,
     /// LPCM as Blu-ray packs it (a 4-byte header, then big-endian samples).
@@ -39,7 +46,12 @@ impl Codec {
     pub const fn is_lossless(self) -> bool {
         matches!(
             self,
-            Self::Pcm(_) | Self::Flac | Self::Alac | Self::DvdLpcm | Self::BlurayLpcm
+            Self::Pcm(_)
+                | Self::Flac
+                | Self::Alac
+                | Self::TrueHd
+                | Self::DvdLpcm
+                | Self::BlurayLpcm
         )
     }
 
@@ -53,7 +65,13 @@ impl Codec {
             Self::Aac => Container::Adts,
             Self::Opus | Self::Vorbis => Container::Ogg,
             Self::Alac => Container::Mp4,
-            Self::Ac3 | Self::DvdLpcm | Self::BlurayLpcm | Self::Other => Container::Raw,
+            Self::Ac3
+            | Self::Eac3
+            | Self::TrueHd
+            | Self::Dts
+            | Self::DvdLpcm
+            | Self::BlurayLpcm
+            | Self::Other => Container::Raw,
         }
     }
 }
