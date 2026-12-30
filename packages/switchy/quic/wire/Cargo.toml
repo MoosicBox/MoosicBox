@@ -1,0 +1,32 @@
+[package]
+authors     = { workspace = true }
+categories  = ["network-programming"]
+description = "Switchy transport-agnostic QUIC protocol"
+edition     = { workspace = true }
+keywords    = ["network", "protocol", "quic", "udp"]
+license     = { workspace = true }
+name        = "switchy_quic_wire"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.6.0"
+
+[package.metadata]
+examples = false
+
+[package.metadata.workspaces]
+group = "switchy"
+
+[dependencies]
+ring      = { workspace = true, optional = true }
+rustls    = { workspace = true, features = ["ring", "std"], optional = true }
+thiserror = { workspace = true, features = ["std"] }
+
+[features]
+default = ["tls"]
+
+# No encryption, for simulated networks.
+plain = []
+# TLS 1.3 by rustls.
+tls = ["dep:ring", "dep:rustls"]
+
+fail-on-warnings = []

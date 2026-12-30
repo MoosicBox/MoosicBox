@@ -21402,6 +21402,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "switchy_quic_wire"
+version = "0.6.0"
+dependencies = [
+ "ring",
+ "rustls 0.23.46",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "switchy_random"
 version = "0.6.0"
 dependencies = [
