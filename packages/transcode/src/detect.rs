@@ -39,6 +39,8 @@ struct Look {
     pool: FramePool,
     on_progress: OnProgress,
     found: Arc<Mutex<(DetectorCounts, Option<ContentKind>)>>,
+    /// Whether `on_progress` ended the search.
+    enough: Arc<Mutex<bool>>,
 }
 
 impl Sink for Look {
@@ -76,6 +78,7 @@ impl Sink for Look {
         *self.found.lock().unwrap_or_else(PoisonError::into_inner) =
             (*self.detector.counts(), self.detector.verdict());
         if (self.on_progress)(pts).is_break() {
+            *self.enough.lock().unwrap_or_else(PoisonError::into_inner) = true;
             return Err(PipelineError::cancelled());
         }
         Ok(())
@@ -107,14 +110,16 @@ impl Title {
     /// ([`LadderPlan::fields`](crate::models::LadderPlan::fields)). It takes a while: ask once
     /// for a title and keep the answer, so that all its jobs make the same segments.
     ///
-    /// `on_progress` is told the time of each frame looked at, and can stop the search.
+    /// `on_progress` is told the time of each frame looked at, and can end the search early:
+    /// the verdict is then that of the frames looked at so far. A part of a title can mislead
+    /// (a logo, a scene without motion), so look at as much as time allows.
     ///
     /// # Errors
     ///
     /// * [`Error::NoVideo`](crate::Error::NoVideo) if the title has no video
     /// * [`Error::Input`](crate::Error::Input) or
     ///   [`Error::Container`](crate::Error::Container) if the input cannot be read any more
-    /// * [`Error::Video`](crate::Error::Video) if decoding fails, or `on_progress` stopped it
+    /// * [`Error::Video`](crate::Error::Video) if decoding fails
     pub fn detect_fields(
         &self,
         codecs: &CodecRegistry,
@@ -130,6 +135,7 @@ impl Title {
             Arc::new(Finished::default()),
         );
         let found = Arc::default();
+        let enough = Arc::default();
         let mut chain = Chain::new(source);
         chain.push(DecodeNode::new(
             Arc::new(codecs.clone()),
@@ -144,10 +150,15 @@ impl Title {
             pool: FramePool::new(DECODED),
             on_progress: Box::new(on_progress),
             found: Arc::clone(&found),
+            enough: Arc::clone(&enough),
         })?;
         let pipeline = pipeline.blocking();
         pipeline.wait_exited();
-        pipeline.finished()?;
+        let ended_early = *enough.lock().unwrap_or_else(PoisonError::into_inner);
+        match pipeline.finished() {
+            Err(error) if !(ended_early && error.is_cancelled()) => return Err(error.into()),
+            _ => {}
+        }
         let (counts, kind) = *found.lock().unwrap_or_else(PoisonError::into_inner);
         log::debug!("the title's fields: {kind:?} ({counts:?})");
         Ok(processing(kind, &counts, video.frame_rate))

@@ -144,7 +144,10 @@ fn a_title_tells_what_its_fields_need() {
             })
         };
         assert_eq!(detect(None).unwrap(), FieldProcessing::InverseTelecine);
-        assert!(matches!(detect(Some(5)), Err(Error::Video(error)) if error.is_cancelled()));
+        // Ended early, the verdict is that of the frames looked at: a few cycles of the
+        // pulldown show it, one frame does not.
+        assert_eq!(detect(Some(30)).unwrap(), FieldProcessing::InverseTelecine);
+        assert_eq!(detect(Some(1)).unwrap(), FieldProcessing::Progressive);
     });
 }
 
