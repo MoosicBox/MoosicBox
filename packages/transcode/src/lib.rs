@@ -11,6 +11,7 @@
 //!   title, the plan, and the encoder, not from the run that made it: decoding starts early
 //!   enough, filters and encoders start afresh for every segment, and every frame has its
 //!   place on a grid that starts at the title's beginning (V5).
+//! * **Fields**: [`Title::detect_fields`] judges a whole title once; its plans keep the answer.
 //! * **Aligned**: all renditions are cut at the multiples of one segment length.
 //!
 //! See `spec/video-pipeline/architecture.md`.
@@ -24,6 +25,7 @@
 struct Readme;
 
 mod audio;
+mod detect;
 mod error;
 mod input;
 mod job;

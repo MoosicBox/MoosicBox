@@ -23,6 +23,12 @@ fn float(id: u32, value: f64) -> Vec<u8> {
     element(id, &value.to_be_bytes())
 }
 
+/// An element holding numbers.
+pub fn numbers(id: u32, children: &[(u32, u64)]) -> Vec<u8> {
+    let children: Vec<_> = children.iter().map(|(id, x)| number(*id, *x)).collect();
+    master(id, &children)
+}
+
 /// A frame of a track.
 #[derive(Debug, Clone)]
 pub struct Block {

@@ -11,6 +11,8 @@ of any tracks in Opus or AAC.
 - Rungs can be added to and dropped from a running job at segment boundaries
 - Audio packets sit exactly where their sound belongs, without an edit list, also
   when the container rounds times
+- `Title::detect_fields` looks at the whole title once to tell whether its plans must
+  deinterlace or restore film
 - The host gives the input and takes the segments (`SegmentSink`); caching and
   sharing jobs are its business
 

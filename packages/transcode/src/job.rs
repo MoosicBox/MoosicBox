@@ -16,7 +16,10 @@ use moosicbox_matroska::TrackKind;
 use moosicbox_transcode_models::{
     InvalidPlan, LadderPlan, Progress, RenditionId, SegmentTimeline, VideoRung,
 };
-use moosicbox_video_filters::{Threads, nodes::converters};
+use moosicbox_video_filters::{
+    Threads,
+    nodes::{ScaleNode, converters},
+};
 use moosicbox_video_pipeline::{
     BackendPreference, Chain, CodecRegistry, ConverterRegistry, ErrorKind, PipelineHandle,
     PortKind, Tee, TeeHandle, TeeOptions, TeeOutputId, models::Timestamp, nodes::DecodeNode,
@@ -149,6 +152,8 @@ struct Rungs {
     codecs: Arc<CodecRegistry>,
     preference: BackendPreference,
     converters: Arc<ConverterRegistry>,
+    /// The threads a rung filters its frames with.
+    threads: Threads,
     sink: Arc<dyn SegmentSink>,
     plan: FramePlan,
     video: TitleVideo,
@@ -219,6 +224,7 @@ impl Rungs {
             ..TeeOptions::new(PER_RUNG)
         })?;
         let id = output.id();
+        let height = rung.height;
         let sink = RungSink::new(
             rung,
             RungContext {
@@ -233,9 +239,9 @@ impl Rungs {
                 cancelled: Arc::clone(&self.cancelled),
             },
         );
-        let pipeline = Chain::from_tee(output)
-            .with_converters(Arc::clone(&self.converters))
-            .start(sink)?;
+        let mut chain = Chain::from_tee(output).with_converters(Arc::clone(&self.converters));
+        chain.push(ScaleNode::to_height(height).with_threads(self.threads));
+        let pipeline = chain.start(sink)?;
         Ok(Active {
             output: id,
             pipeline,
@@ -579,6 +585,7 @@ fn start_video(
             .fields
             .output_rate(video.frame_rate)
             .ok_or_else(too_long)?,
+        source: video.frame,
     };
     let from: Timestamp = frames.window_start(segments.start).ok_or_else(too_long)?;
 
@@ -591,13 +598,15 @@ fn start_video(
         from,
         Arc::clone(&finished),
     );
+    let threads = rung_threads(plan.rungs.len());
     let (tee, outputs) = Tee::new(PortKind::Frames);
     let rungs = Arc::new(Rungs {
         finished: Arc::clone(&finished),
         cancelled,
         codecs: Arc::clone(&codecs),
         preference: backends.encoders.clone(),
-        converters: Arc::new(converters(rung_threads(plan.rungs.len()))),
+        converters: Arc::new(converters(threads)),
+        threads,
         sink,
         plan: frames,
         video,

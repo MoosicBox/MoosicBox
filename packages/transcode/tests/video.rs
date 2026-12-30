@@ -2,18 +2,18 @@
 
 mod common;
 
-use std::num::NonZeroU32;
+use std::{num::NonZeroU32, ops::ControlFlow};
 
 use common::{
-    Door, Store, backends, check, corrupt, id, level, make, ntsc, open, pictures, plan, rung,
-    scramble, title, title_paced,
+    Door, NTSC_NANOS, Store, backends, check, corrupt, id, level, make, mkv, ntsc, open, pictures,
+    plan, rung, scramble, title, title_paced,
 };
 use moosicbox_mp4::InitSegment;
 use moosicbox_transcode::{
-    Backends, Error, Job,
+    Backends, Error, Job, StreamInfo,
     models::{FieldProcessing, InvalidPlan, Progress},
 };
-use moosicbox_video_pipeline::models::{Rational, Timestamp};
+use moosicbox_video_pipeline::models::{MatrixCoefficients, Rational, Timestamp};
 use pretty_assertions::assert_eq;
 use switchy_thread::sync::{Arc, Mutex};
 
@@ -124,6 +124,48 @@ fn inverse_telecine_gives_back_the_film() {
         assert_eq!(levels.len(), 96);
         let film: Vec<_> = (0..96).map(level).collect();
         assert_eq!(levels, film);
+    });
+}
+
+#[test]
+fn a_title_tells_what_its_fields_need() {
+    check(|| {
+        let title = open(&ntsc(4)).unwrap();
+        let backends = backends();
+        let detect = |stop: Option<usize>| {
+            let mut seen = 0;
+            title.detect_fields(&backends.video, &backends.decoders, move |_| {
+                seen += 1;
+                if stop == Some(seen) {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+        };
+        assert_eq!(detect(None).unwrap(), FieldProcessing::InverseTelecine);
+        assert!(matches!(detect(Some(5)), Err(Error::Video(error)) if error.is_cancelled()));
+    });
+}
+
+#[test]
+fn rungs_have_the_shape_the_container_says() {
+    check(|| {
+        // 64x48 shown as wide as 96x48.
+        let size = [(0xB0, 64), (0xBA, 48), (0x54B0, 96), (0x54BA, 48)];
+        let video = mkv::track(1, 1, "V_MPEG2", NTSC_NANOS, &[mkv::numbers(0xE0, &size)]);
+        let title = open(&Arc::new(mkv::file(2_000, &[video], &pictures(60)))).unwrap();
+        let (store, summary) = make(&title, &plan(&[rung("a", 48), rung("b", 24)]), 0..2);
+        assert!(summary.is_complete(), "{summary:?}");
+        for (name, width, height) in [("a", 96, 48), ("b", 48, 24)] {
+            let inits = store.inits.lock().unwrap();
+            let StreamInfo::Video { frame, .. } = inits[&id(name)].stream.clone() else {
+                panic!("not video");
+            };
+            drop(inits);
+            assert_eq!((frame.width.get(), frame.height.get()), (width, height));
+            assert_eq!(frame.color.matrix, MatrixCoefficients::Smpte170m);
+        }
     });
 }
 

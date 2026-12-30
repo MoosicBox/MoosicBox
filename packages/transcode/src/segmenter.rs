@@ -14,7 +14,7 @@ use moosicbox_video_filters::{FieldFilter, FieldMode, FieldOptions, Threads, Tim
 use moosicbox_video_pipeline::{
     Data, Emitter, ErrorKind, Format, FrameStreamSpec, Negotiated, NodeDescriptor, PortKind,
     Processor, Result, StreamEvent, VideoFrame,
-    models::{FieldInfo, Rational, Timestamp},
+    models::{FieldInfo, FrameSpec, Rational, Timestamp},
     node::frame_stream,
 };
 use switchy_thread::sync::{Arc, Mutex, PoisonError};
@@ -47,6 +47,9 @@ pub struct FramePlan {
     pub source_rate: Rational,
     /// The output's frames per second.
     pub output_rate: Rational,
+    /// What the title's frames are like. Its aspect ratio and colour go for all of them: the
+    /// container may know better than the decoder, and scaling goes by both.
+    pub source: FrameSpec,
 }
 
 impl FramePlan {
@@ -300,6 +303,8 @@ impl Segmenter {
             frame.set_pts(start);
             frame.set_duration(Some(Timestamp::new(1, start.base())));
             frame.set_field(FieldInfo::PROGRESSIVE);
+            frame.set_sample_aspect(self.plan.source.sample_aspect);
+            frame.set_color(self.plan.source.color);
             // Does nothing unless the shape has changed.
             out.emit_event(StreamEvent::Format(self.output(&frame)))?;
             out.emit(frame)?;

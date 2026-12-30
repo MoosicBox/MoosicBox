@@ -4,7 +4,12 @@
 
 mod common;
 
-use std::{fs::File, num::NonZeroU32, ops::Range, path::PathBuf};
+use std::{
+    fs::File,
+    num::NonZeroU32,
+    ops::{ControlFlow, Range},
+    path::PathBuf,
+};
 
 use common::{Store, plan, rung};
 use moosicbox_matroska::Demuxer;
@@ -158,7 +163,11 @@ fn check_ladder(file: &str, fields: FieldProcessing, count: usize, ticks: i64) {
     let backends = backends();
     let title = Title::open(Arc::new(input), &backends.video, &backends.decoders).unwrap();
     let mut plan = plan(&[rung("a", 240), rung("b", 144)]);
-    plan.fields = fields;
+    let go_on = |_| ControlFlow::Continue(());
+    plan.fields = title
+        .detect_fields(&backends.video, &backends.decoders, go_on)
+        .unwrap();
+    assert_eq!(plan.fields, fields);
     for rung in &mut plan.rungs {
         rung.rate_control = RateControl::Vbr {
             target_kbps: NonZeroU32::new(1_500).unwrap(),
