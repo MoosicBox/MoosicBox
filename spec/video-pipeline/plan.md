@@ -419,7 +419,7 @@ Notes for the orchestrator:
 - `DeinterlaceNode` announces a constant output frame rate only when it is sure of
   it: with `trust_flags`, inverse telecine and field-rate output may mix rates.
 
-## Phase 7: Encoders ✅ **COMPLETE** (2026-12-30; hardware encoders not yet run on a GPU)
+## Phase 7: Encoders ✅ **COMPLETE** (2026-12-30; VA-API run on an AMD GPU, NVENC not yet)
 
 - [x] `moosicbox_video_encoder_nvenc` (dlopen): H.264, HEVC, AV1; forced IDR at
       boundaries, closed GOP, no scene-cut keyframes, rate control mapping
@@ -440,8 +440,9 @@ Notes for the orchestrator:
       parameter buffers), `src/h264.rs`, `src/hevc.rs`, `src/av1.rs` (packed headers
       and their structures), `src/rate.rs`, `src/factory.rs` (`vaapi-h264`,
       `vaapi-hevc`, `vaapi-av1`)
-    - 34 unit tests, of the same sorts as NVENC's; 2 in `tests/gpu.rs`, one of which
-      skips without a GPU. Once, by hand: FFmpeg's `trace_headers` read the headers
+    - 35 unit tests, of the same sorts as NVENC's; 2 in `tests/gpu.rs`, one of which
+      skips without a GPU (`VAAPI_DEVICE` picks the render node, `VAAPI_DUMP_DIR`
+      keeps the streams). Once, by hand: FFmpeg's `trace_headers` read the headers
       of all three codecs back as intended, to their last bit
 - [x] Software fallbacks, quarantined: H.264 (pure-Rust crate) and AV1 (`rav1e`)
     - `packages/video_encoder_h264_soft/` around `oxideav-h264` 0.2.3 (MIT, no
@@ -465,10 +466,31 @@ Notes for the orchestrator:
 
 **Deviations and open points:**
 
-- **Not verified on hardware**: no GPU was at hand. `cargo test -p
-  moosicbox_video_encoder_nvenc -p moosicbox_video_encoder_vaapi --test gpu --
-  --nocapture` checks keyframes and timestamps on a machine with one, and says what
-  it skips; nothing measures the picture quality of hardware output yet
+- **NVENC not verified on hardware**: no working NVIDIA GPU was at hand. `cargo test -p
+  moosicbox_video_encoder_nvenc --test gpu -- --nocapture` checks keyframes and
+  timestamps on a machine with one, and says what it skips; nothing measures the
+  picture quality of hardware output yet
+- **VA-API ran on a real GPU** (2026-12-30), an AMD Radeon 610M (Raphael) with Mesa
+  25.2.6's radeonsi and libva 2.24.1, which encodes H.264 and HEVC but not AV1. The
+  first run crashed in Mesa's `vlVaEndPicture`. The structure layouts were right (all
+  checked against the C headers, and more offsets now pinned); the call sequence was
+  not:
+    - Opening restarts the context after the trial picture, and kept the surfaces.
+      Mesa never forgets that a surface held a reconstructed picture of a context
+      (`is_dpb` outlives the context), so the next context refused it: the picture
+      parameters of the first real frame were `VA_STATUS_ERROR_INVALID_PARAMETER`.
+      Each context now gets its surfaces anew
+    - The picture was ended even when `vaRenderPicture` refused a parameter. Mesa then
+      ends a picture with no coded buffer and dereferences null. A refused parameter
+      is now an error without `vaEndPicture`
+    - The stand-in driver now does both as Mesa does, and the unit tests fail on the
+      old code
+    - `tests/gpu.rs` on `renderD129` (100 frames each, keyframes asked at 0, 17 and 31
+      and due at 79): `h264 1280x720 Nv12: 100 frames, 555114 bytes, keyframes at [0,
+      17, 31, 79]`, `hevc 1280x720 Nv12: 894661 bytes`, `h264 854x480 Yuv420p: 278530
+      bytes`, `hevc 854x480 Yuv420p: 448085 bytes`, each with keyframes at
+      `[0, 17, 31, 79]`; AV1 skipped as the driver has none. FFmpeg 8.0 decoded all
+      four streams without an error: 100 frames, I at 0, 17, 31 and 79, P elsewhere
 - The crates are at `packages/video_encoder_*`, not `packages/video_encoder/*`, and two
   were added: `video_codec_config` and `video_encoder`, for what backends share
 - NVENC needs driver 520.56 or later. B-frames are never references, there is no 10-bit
