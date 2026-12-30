@@ -13382,6 +13382,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "moosicbox_subtitle_pgs"
+version = "0.6.0"
+dependencies = [
+ "log 0.4.34",
+ "moosicbox_video_filters",
+ "moosicbox_video_pipeline_models",
+ "pretty_assertions",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "moosicbox_subtitle_vobsub"
+version = "0.6.0"
+dependencies = [
+ "moosicbox_matroska",
+ "moosicbox_video_filters",
+ "moosicbox_video_pipeline_models",
+ "pretty_assertions",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "moosicbox_tidal"
 version = "0.6.0"
 dependencies = [

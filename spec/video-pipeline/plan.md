@@ -543,7 +543,25 @@ Tracked in bdvd's `docs/PLAN.md`; listed here for the APIs it needs.
     - 38 unit, 15 synthetic-stream, 8 conformance/damage and 4 pipeline tests
     - Speed on one thread: 150 to 200 progressive and 56 interlaced frames/s at
       1080 lines (extrapolated from smaller streams, except the interlaced one)
-- [ ] PGS bitmap subtitles
+- [x] PGS bitmap subtitles
+    - `packages/subtitle_pgs/`: segments (Matroska blocks, or `.sup` files through
+      `sup_packets`) to the `SubtitlePicture`s that `SubtitleOverlay` draws, with
+      cropping, objects in parts, palette-only updates and acquisition points
+    - `packages/subtitle_vobsub/`: the same for DVD subpicture units, with the
+      palette from an `.idx` header or a disc's program chain, forced pictures and
+      fades
+    - Compared once with FFmpeg's rendering of the disc samples of its FATE suite
+      (all of `pgs_sub.sup`, the first 4 pictures of `vobsub.sub`): the opacity of
+      every pixel is equal; colours are within 0.54 of 255 for PGS, and red and blue
+      within 0.6 for VobSub, whose green was not compared. The tests keep the opacity
+      total of PGS and the number of visible pixels of VobSub (`disc_stream`,
+      `disc_files`; fetched by `test_fixtures/fetch.sh`, skipped when absent)
+    - PGS: 3 unit and 11 integration tests; VobSub: 6 unit and 9 integration tests,
+      both with random damage and the fixtures of `generate.sh`
+    - Open: PGS windows are not used to cut objects; `CHG_COLCON` (colour changes
+      within a DVD picture) is ignored; a PGS display set without its end segment
+      comes out only when the next one starts; `.sub` files need a program stream
+      demuxer; no demuxer or player feeds the decoders yet
 
 ## Phase 11: Hardware Decode, Rewrites, MoosicBox Reuse 🔴 **NOT STARTED**
 

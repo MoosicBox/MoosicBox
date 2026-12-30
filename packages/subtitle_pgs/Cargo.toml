@@ -1,0 +1,32 @@
+[package]
+authors     = { workspace = true }
+categories  = ["multimedia::video", "parser-implementations"]
+description = "MoosicBox PGS (Blu-ray bitmap subtitle) parser and decoder"
+edition     = { workspace = true }
+keywords    = ["bluray", "decode", "pgs", "subtitle", "video"]
+license     = { workspace = true }
+name        = "moosicbox_subtitle_pgs"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.6.0"
+
+[package.metadata]
+examples = false
+
+[dependencies]
+moosicbox_video_filters         = { workspace = true }
+moosicbox_video_pipeline_models = { workspace = true }
+
+log       = { workspace = true }
+thiserror = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+
+[features]
+default = []
+
+fail-on-warnings = [
+    "moosicbox_video_filters/fail-on-warnings",
+    "moosicbox_video_pipeline_models/fail-on-warnings",
+]
