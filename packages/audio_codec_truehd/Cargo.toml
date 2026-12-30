@@ -1,0 +1,28 @@
+[package]
+authors     = { workspace = true }
+categories  = ["multimedia::audio"]
+description = "MoosicBox Dolby TrueHD and MLP decoder"
+edition     = { workspace = true }
+keywords    = ["audio", "codec", "decoder", "lossless", "truehd"]
+license     = { workspace = true }
+name        = "moosicbox_audio_codec_truehd"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.6.0"
+
+[package.metadata]
+examples = false
+
+[dependencies]
+moosicbox_audio_pipeline = { workspace = true }
+
+log       = { workspace = true }
+thiserror = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+
+[features]
+default = []
+
+fail-on-warnings = ["moosicbox_audio_pipeline/fail-on-warnings"]

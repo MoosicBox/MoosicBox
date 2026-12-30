@@ -11881,6 +11881,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "moosicbox_audio_codec_truehd"
+version = "0.6.0"
+dependencies = [
+ "log 0.4.34",
+ "moosicbox_audio_pipeline",
+ "pretty_assertions",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "moosicbox_audio_decoder"
 version = "0.6.0"
 dependencies = [
