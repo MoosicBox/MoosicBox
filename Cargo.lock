@@ -13655,6 +13655,7 @@ name = "moosicbox_video_codec_vc1"
 version = "0.6.0"
 dependencies = [
  "log 0.4.34",
+ "moosicbox_video_pipeline",
  "moosicbox_video_pipeline_models",
  "pretty_assertions",
  "thiserror 2.0.21",
@@ -13666,6 +13667,7 @@ version = "0.6.0"
 dependencies = [
  "altc264",
  "log 0.4.34",
+ "moosicbox_video_pipeline",
  "moosicbox_video_pipeline_models",
  "pretty_assertions",
  "thiserror 2.0.21",

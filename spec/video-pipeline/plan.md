@@ -410,8 +410,9 @@ Tracked in bdvd's `docs/PLAN.md`; listed here for the APIs it needs.
       up to 1.9x the speed
     - 10 unit, 8 synthetic-stream (`tests/synthetic.rs`) and 5 conformance/damage tests
     - Open: `altc264` runs its own OS threads when `DecoderOptions::threads` is not 0
-      (default 0), not `switchy_thread`'s; 9, 12 and 14-bit streams are refused;
-      `VideoDecoder` is implemented once Phase 2 lands
+      (default 0), not `switchy_thread`'s; 9, 12 and 14-bit streams are refused
+    - `H264DecoderFactory` (`src/pipeline.rs`) registers it with a `CodecRegistry` as
+      `h264-soft`; 4 tests in `tests/pipeline.rs` run it in a chain with a seek
 - [ ] DTS core decoder (then XLL/DTS-HD MA), E-AC-3, TrueHD/MLP
 - [x] VC-1 decoder
     - `packages/video_codec_vc1/`, written from SMPTE ST 421 (no pure-Rust decoder
@@ -425,8 +426,10 @@ Tracked in bdvd's `docs/PLAN.md`; listed here for the APIs it needs.
       pictures, slices, interlaced frames and field pictures with B, but none of the
       following, which only `tests/synthetic.rs` tests, on flat pictures: intensity
       compensation, range mapping, progressive half-sample vectors, one-reference
-      fields. Untested: BI pictures, `FASTUVMC`, varying quantizers per macroblock
-    - 38 unit, 15 synthetic-stream and 8 conformance/damage tests
+      fields. Untested: BI pictures, `FASTUVMC`, quantizers that vary at the edges
+    - `Vc1DecoderFactory` (`src/pipeline.rs`) registers it with a `CodecRegistry` as
+      `vc1`
+    - 38 unit, 15 synthetic-stream, 8 conformance/damage and 4 pipeline tests
     - Speed on one thread: 150 to 200 progressive and 56 interlaced frames/s at
       1080 lines (extrapolated from smaller streams, except the interlaced one)
 - [ ] PGS bitmap subtitles

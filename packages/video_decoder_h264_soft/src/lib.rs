@@ -9,6 +9,8 @@
 //! colour, exact timestamps and durations through B-frame reordering, and errors instead of
 //! panics on damaged streams.
 //!
+//! [`H264DecoderFactory`] is the decoder as a backend of the video pipeline's registry.
+//!
 //! # Supported streams
 //!
 //! Baseline to High 4:4:4 Predictive with 8 or 10 bits: CAVLC and CABAC, B-frames, field
@@ -32,6 +34,10 @@
 //! # }
 //! # run(&[]).unwrap();
 //! ```
+//!
+//! # Features
+//!
+//! * `simulator` - the pipeline runs under switchy's deterministic simulator
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
@@ -39,8 +45,10 @@
 
 mod decoder;
 mod headers;
+mod pipeline;
 
 pub use decoder::{
     BACKEND_NAME, DecodedPicture, DecoderOptions, H264Decoder, H264Error, MAX_HEIGHT, MAX_WIDTH,
     Packet, capabilities,
 };
+pub use pipeline::H264DecoderFactory;

@@ -32,6 +32,20 @@ fn decode(access_unit: &[u8]) -> Result<(), Vc1Error> {
 }
 ```
 
+In a video pipeline, register the decoder as a backend and let a `DecodeNode`
+open it:
+
+```rust
+use std::sync::Arc;
+
+use moosicbox_video_codec_vc1::Vc1DecoderFactory;
+use moosicbox_video_pipeline::{BackendPreference, CodecRegistry, nodes::DecodeNode};
+
+let mut registry = CodecRegistry::new();
+registry.register_decoder(Vc1DecoderFactory);
+let decode = DecodeNode::new(Arc::new(registry), BackendPreference::any());
+```
+
 ## Tests
 
 `tests/synthetic.rs` builds its streams by hand. `tests/conformance.rs` compares

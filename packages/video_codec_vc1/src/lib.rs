@@ -9,6 +9,8 @@
 //! compensation, overlap smoothing, the deblocking filter and range mapping. The Simple and
 //! Main profiles (WMV 9 in ASF files) are refused as unsupported.
 //!
+//! [`Vc1DecoderFactory`] is the decoder as a backend of the video pipeline's registry.
+//!
 //! # Example
 //!
 //! ```rust
@@ -25,6 +27,10 @@
 //! # }
 //! # run(&[]).unwrap();
 //! ```
+//!
+//! # Features
+//!
+//! * `simulator` - the pipeline runs under switchy's deterministic simulator
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
@@ -52,6 +58,7 @@ mod interlaced;
 mod motion;
 mod picture;
 mod picture_decoder;
+mod pipeline;
 mod progressive;
 #[allow(clippy::unreadable_literal)]
 #[rustfmt::skip]
@@ -61,3 +68,4 @@ mod transform;
 pub use decoder::{
     BACKEND_NAME, DecodedPicture, MAX_HEIGHT, MAX_WIDTH, Packet, Vc1Decoder, Vc1Error, capabilities,
 };
+pub use pipeline::Vc1DecoderFactory;

@@ -14,6 +14,7 @@ version     = "0.6.0"
 examples = false
 
 [dependencies]
+moosicbox_video_pipeline        = { workspace = true }
 moosicbox_video_pipeline_models = { workspace = true }
 
 log       = { workspace = true }
@@ -25,4 +26,10 @@ pretty_assertions = { workspace = true }
 [features]
 default = []
 
-fail-on-warnings = ["moosicbox_video_pipeline_models/fail-on-warnings"]
+fail-on-warnings = [
+    "moosicbox_video_pipeline/fail-on-warnings",
+    "moosicbox_video_pipeline_models/fail-on-warnings",
+]
+
+# Run the pipeline under switchy's deterministic simulator.
+simulator = ["moosicbox_video_pipeline/simulator"]

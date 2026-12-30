@@ -32,6 +32,20 @@ fn decode(annex_b: &[u8]) -> Result<(), H264Error> {
 }
 ```
 
+In a video pipeline, register the decoder as a backend and let a `DecodeNode`
+open it:
+
+```rust
+use std::sync::Arc;
+
+use moosicbox_video_decoder_h264_soft::H264DecoderFactory;
+use moosicbox_video_pipeline::{BackendPreference, CodecRegistry, nodes::DecodeNode};
+
+let mut registry = CodecRegistry::new();
+registry.register_decoder(H264DecoderFactory::default());
+let decode = DecodeNode::new(Arc::new(registry), BackendPreference::any());
+```
+
 ## Tests
 
 `test_fixtures/fetch.sh` fetches the conformance streams of FFmpeg's FATE suite
