@@ -1,0 +1,38 @@
+[package]
+authors     = { workspace = true }
+categories  = ["multimedia::video"]
+description = "MoosicBox video pipeline: decode, process, and encode chains with replaceable backends"
+edition     = { workspace = true }
+keywords    = ["decode", "encode", "pipeline", "transcode", "video"]
+license     = { workspace = true }
+name        = "moosicbox_video_pipeline"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.6.0"
+
+[package.metadata]
+examples = false
+
+[dependencies]
+moosicbox_audio_pipeline_models = { workspace = true }
+moosicbox_video_pipeline_models = { workspace = true }
+switchy_thread                  = { workspace = true, features = ["std"] }
+switchy_time                    = { workspace = true, features = ["std"] }
+
+bytes = { workspace = true }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+
+[features]
+default = []
+
+fail-on-warnings = [
+    "moosicbox_audio_pipeline_models/fail-on-warnings",
+    "moosicbox_video_pipeline_models/fail-on-warnings",
+    "switchy_thread/fail-on-warnings",
+    "switchy_time/fail-on-warnings",
+]
+
+# Run under switchy's deterministic simulator: simulated threads and clock.
+simulator = ["switchy_thread/simulator", "switchy_time/simulator"]

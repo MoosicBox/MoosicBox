@@ -13629,6 +13629,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "moosicbox_video_pipeline"
+version = "0.6.0"
+dependencies = [
+ "bytes",
+ "moosicbox_audio_pipeline_models",
+ "moosicbox_video_pipeline_models",
+ "pretty_assertions",
+ "switchy_thread",
+ "switchy_time",
+]
+
+[[package]]
 name = "moosicbox_video_pipeline_models"
 version = "0.6.0"
 dependencies = [
