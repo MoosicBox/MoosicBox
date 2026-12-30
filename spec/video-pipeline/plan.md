@@ -174,7 +174,23 @@ Tracked in bdvd's `docs/PLAN.md`; listed here for the APIs it needs.
 
 ## Phase 10: Blu-ray Codecs 🔴 **NOT STARTED**
 
-- [ ] H.264 decoder (quarantined adapter first, measured against references)
+- [x] H.264 decoder (quarantined adapter first, measured against references)
+    - `packages/video_decoder_h264_soft/` around `altc264` 0.1.1 (pure Rust, no
+      dependencies, MIT): CAVLC/CABAC, B-frames, PAFF, MBAFF, 4:2:0/4:2:2/4:4:4 in 8
+      and 10 bits; the base view of 3D (MVC) streams. `src/headers.rs` reads
+      interlacing (slice headers, picture timing SEI), aspect ratio and colour,
+      `src/decoder.rs` carries timestamps through reordering and turns panics of
+      the crate into errors
+    - Measured: all 185 H.264 conformance streams of FFmpeg's FATE suite are
+      bit-exact against FFmpeg's frame checksums (`tests/conformance.rs`, fetched by
+      `test_fixtures/fetch.sh`, skipped when absent). Compared on the same streams:
+      `rust_h264` 0.6.1 185 of 185 but about half the speed, `rusty_h264-decoder`
+      1.0.0 165 of 185 (no 4:2:2 or monochrome; its 10-bit decoder is separate) and
+      up to 1.9x the speed
+    - 10 unit, 8 synthetic-stream (`tests/synthetic.rs`) and 5 conformance/damage tests
+    - Open: `altc264` runs its own OS threads when `DecoderOptions::threads` is not 0
+      (default 0), not `switchy_thread`'s; 9, 12 and 14-bit streams are refused;
+      `VideoDecoder` is implemented once Phase 2 lands
 - [ ] DTS core decoder (then XLL/DTS-HD MA), E-AC-3, TrueHD/MLP
 - [ ] VC-1 decoder
 - [ ] PGS bitmap subtitles

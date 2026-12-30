@@ -237,6 +237,7 @@ default-members = [
     "packages/video/models",
     "packages/video_api",
     "packages/video_api/api",
+    "packages/video_decoder_h264_soft",
     "packages/video_pipeline/models",
     "packages/ws",
     "packages/youtube",
@@ -486,6 +487,7 @@ members = [
     "packages/video/models",
     "packages/video_api",
     "packages/video_api/api",
+    "packages/video_decoder_h264_soft",
     "packages/video_pipeline/models",
     "packages/ws",
     "packages/youtube",
@@ -502,6 +504,10 @@ codegen-units = 1
 lto           = false
 opt-level     = 3
 strip         = "symbols"
+
+# An unoptimised software decoder takes minutes over what its tests decode in seconds.
+[profile.dev.package.altc264]
+opt-level = 3
 
 [profile.debug-release]
 debug    = true
@@ -628,6 +634,7 @@ moosicbox_tunnel_sender            = { version = "0.6.0", default-features = fal
 moosicbox_upnp                     = { version = "0.6.0", default-features = false, path = "packages/upnp" }
 moosicbox_video_api                = { version = "0.6.0", default-features = false, path = "packages/video_api" }
 moosicbox_video_api_api            = { version = "0.6.0", default-features = false, path = "packages/video_api/api" }
+moosicbox_video_decoder_h264_soft  = { version = "0.6.0", default-features = false, path = "packages/video_decoder_h264_soft" }
 moosicbox_video_models             = { version = "0.6.0", default-features = false, path = "packages/video/models" }
 moosicbox_video_pipeline_models    = { version = "0.6.0", default-features = false, path = "packages/video_pipeline/models" }
 moosicbox_ws                       = { version = "0.6.0", default-features = false, path = "packages/ws" }
@@ -755,6 +762,7 @@ actix-web-opentelemetry = { version = "0.22.0", features = [
     "prometheus",
 ] }
 actix-ws = "0.4.0"
+altc264 = { version = "0.1.1", default-features = false }
 anyhow = "1.0.104"
 arrayvec = "0.7.8"
 assert_cmd = "2.2.2"

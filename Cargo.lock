@@ -721,6 +721,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "altc264"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fa7c718fae42814e88ac1ede43420ded2ddf8621023d009169f5ae3b74d2761e"
+
+[[package]]
 name = "ambient-authority"
 version = "0.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -13572,6 +13578,17 @@ dependencies = [
  "serde_json",
  "test-log",
  "utoipa",
+]
+
+[[package]]
+name = "moosicbox_video_decoder_h264_soft"
+version = "0.6.0"
+dependencies = [
+ "altc264",
+ "log 0.4.34",
+ "moosicbox_video_pipeline_models",
+ "pretty_assertions",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
