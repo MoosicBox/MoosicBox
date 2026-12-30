@@ -667,9 +667,11 @@ Tracked in bdvd's `docs/PLAN.md`; listed here for the APIs it needs.
           FFmpeg's is 5 dB louder with a hybrid transform, there even where none is asked for
         - Levels: 0.4 dB in every channel that can be heard (was 0.5), for that louder noise
           in the stream next to silent (0.32); the others are within 0.03
-        - Unit tests: 1e-4 of the loudest value and 1.6e-5 for single codes, as the standard
-          rounds the constants of hybrid transforms to 16 bits. Tones: 2e-4 for the encoder's
-          quantization, 0.002 for noise after a seek or damage
+        - Unit tests: 1e-4 of the loudest value and, for single codes, 1.6e-5 without and
+          3.1e-5 with a gain, as the standard rounds the constants of hybrid transforms (one
+          and two of them) to 16 bits. Every code with a gain is compared with the points of
+          table E.2.5, small ones exactly. Tones: 2e-4 for the encoder's quantization, 0.002
+          for noise after a seek or damage
     - 42 unit tests for the crate, among them 2,400 random E-AC-3 syncframes of every mode
       (`src/testing/enhanced.rs`) that decode to what was written, and 10,000 damaged ones; 6
       stream and 4 reference tests
