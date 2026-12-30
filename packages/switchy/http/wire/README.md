@@ -38,9 +38,17 @@ streams, or the simulator.
 - **HPACK** (RFC 7541): integers, the static and dynamic tables, size updates,
   the canonical Huffman code, an encoder (indexing policy, never-indexed
   sensitive fields, Huffman when shorter) and a strictly validating decoder.
+- **HTTP/3** (RFC 9114, feature `http3`): frames, settings, and the control and
+  QPACK streams of a connection, for either role. QUIC, and with it streams and
+  flow control, is somebody else's (`switchy_quic`). There is no server push.
+- **QPACK** (RFC 9204): the static and dynamic tables, an encoder that never has
+  the peer wait, and a strictly validating decoder.
+- **`Alt-Svc`** (RFC 7838, feature `http3`): how a server says that it speaks
+  HTTP/3.
 
 ## Conformance
 
+- RFC 9204 Appendix B examples: all pass (unit tests in `h3::qpack`).
 - RFC 7541 Appendix C examples (C.1-C.6): all pass (unit tests in `h2::hpack`).
 - [hpack-test-case](https://github.com/http2jp/hpack-test-case) stories 00-19
   from five encoders (925 header blocks) decode exactly; the raw stories round

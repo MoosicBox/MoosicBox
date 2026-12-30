@@ -14,19 +14,27 @@
 //! * [`ws`] is the WebSocket protocol (RFC 6455).
 //! * `h2` (feature `http2`) is HTTP/2 (RFC 9113) with HPACK (RFC 7541): frames, the
 //!   connection and stream state machine, flow control and header compression.
+//! * `h3` (feature `http3`) is HTTP/3 (RFC 9114) with QPACK (RFC 9204), and
+//!   `parse_alt_svc` finds out that a server speaks it (RFC 7838).
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
+#[cfg(feature = "http3")]
+mod alt_svc;
 mod body;
 #[cfg(feature = "http2")]
 pub mod h2;
+#[cfg(feature = "http3")]
+pub mod h3;
 mod head;
 pub mod redirect;
 mod sha1;
 mod url;
 pub mod ws;
 
+#[cfg(feature = "http3")]
+pub use alt_svc::{AltService, parse_alt_svc};
 pub use body::{
     BodyDecoder, BodyKind, ChunkedDecoder, encode_chunk, encode_last_chunk, encode_trailers,
 };

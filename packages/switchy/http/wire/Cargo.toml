@@ -28,3 +28,5 @@ fail-on-warnings = []
 
 # HTTP/2 framing, HPACK and the connection state machine (`switchy_http_wire::h2`).
 http2 = []
+# HTTP/3 framing, QPACK and `Alt-Svc` (`switchy_http_wire::h3`). Its fields are HTTP/2's.
+http3 = ["http2"]
