@@ -252,6 +252,78 @@ fn seek_storms_never_deliver_stale_audio_and_replay_by_seed() {
     );
 }
 
+/// Fails when audio arrives before its format.
+struct FormatFirstSink {
+    announced: bool,
+    frames: Arc<Mutex<usize>>,
+}
+
+impl Sink for FormatFirstSink {
+    fn descriptor(&self) -> NodeDescriptor {
+        sink_descriptor("format_first_sink", PortKind::Pcm)
+    }
+
+    fn negotiate(&mut self, input: &FormatInfo) -> Result<Negotiated> {
+        self.announced = true;
+        Ok(Negotiated::accept(input))
+    }
+
+    fn consume(&mut self, item: Item) -> Result<()> {
+        if let Item::Data(Data::Pcm(block)) = item {
+            if !self.announced {
+                return Err(PipelineError::new(
+                    ErrorKind::Internal,
+                    "audio without a format",
+                ));
+            }
+            *self.frames.lock().unwrap() += block.frames();
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn a_seek_while_the_pipeline_starts_leaves_every_segment_its_format() {
+    let mut failures = vec![];
+    for seed in 0..SEEDS {
+        let ((result, frames), _) = simulate(seed, || {
+            let frames = Arc::new(Mutex::new(0));
+            let handle = three_segments(
+                PipelineOptions {
+                    // Else the source may reach its end before it hears of the seek.
+                    linger: true,
+                    ..PipelineOptions::default()
+                },
+                FormatFirstSink {
+                    announced: false,
+                    frames: Arc::clone(&frames),
+                },
+            );
+            for _ in 0..seed % 20 {
+                thread::yield_now();
+            }
+            let result = handle
+                .blocking()
+                .seek(Duration::from_millis(500))
+                .and_then(|_| handle.blocking().finished());
+            handle.blocking().stop();
+            let frames = *frames.lock().unwrap();
+            (result.map(|_| ()), frames)
+        });
+        if let Err(error) = result {
+            failures.push(format!("seed {seed}: {error}"));
+        } else {
+            assert!(frames >= FRAMES / 2, "seed {seed}: only {frames} frames");
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of {SEEDS} seeds failed: {:#?}",
+        failures.len(),
+        &failures[..failures.len().min(5)]
+    );
+}
+
 #[test]
 fn stopping_wakes_every_blocked_segment() {
     for seed in 0..SEEDS {

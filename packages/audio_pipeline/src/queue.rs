@@ -2,10 +2,9 @@
 //!
 //! Capacity is counted in cost units (frames for decoded audio, bytes otherwise; events
 //! cost nothing), so memory is bounded by duration or size rather than item count. Each
-//! entry carries the epoch it was produced in: a flush drops entries from older epochs
-//! (keeping format events, so the consumer always knows the current format, and
-//! retractions, which release a device held for them), and pushes from an older epoch are
-//! discarded on arrival.
+//! entry carries the epoch it was produced in: a flush drops entries from older epochs, and
+//! later pushes from them are discarded on arrival. Both keep format events, so the consumer
+//! always knows the current format, and retractions, which release a device held for them.
 //!
 //! Both ends can block (a segment thread) or poll (an async task), in any combination.
 
@@ -115,6 +114,15 @@ const fn cost_of(item: &Item) -> u64 {
     }
 }
 
+/// Whether the consumer needs `item` even from an epoch that is over: a format is announced
+/// only once, and a device may be held until it sees a retraction.
+const fn outlives_flush(item: &Item) -> bool {
+    matches!(
+        item,
+        Item::Event(StreamEvent::Format(_) | StreamEvent::Retract { .. })
+    )
+}
+
 impl BoundedQueue {
     /// An empty queue holding up to `capacity` `unit`s (at least one item is always
     /// accepted, however large).
@@ -185,9 +193,7 @@ impl BoundedQueue {
     }
 
     fn enqueue(&self, mut state: MutexGuard<'_, State>, epoch: Epoch, item: Item) {
-        // A device may be held until it sees a retraction, whatever was seeked meanwhile.
-        let retraction = matches!(item, Item::Event(StreamEvent::Retract { .. }));
-        if epoch < state.min_epoch && !retraction {
+        if epoch < state.min_epoch && !outlives_flush(&item) {
             self.counters.flushed_items.fetch_add(1, Ordering::Relaxed);
             return;
         }
@@ -471,8 +477,8 @@ impl BoundedQueue {
         self.not_empty.notify_all();
     }
 
-    /// Drops every entry from an epoch older than `epoch` (except format events) and
-    /// discards later pushes from older epochs. Wakes a producer waiting for room.
+    /// Drops every entry from an epoch older than `epoch` and discards later pushes from older
+    /// epochs, except format events and retractions. Wakes a producer waiting for room.
     pub fn flush_before(&self, epoch: Epoch) {
         let mut state = self.lock();
         if epoch > state.min_epoch {
@@ -480,13 +486,9 @@ impl BoundedQueue {
         }
         let before = state.entries.len();
         let min = state.min_epoch;
-        state.entries.retain(|entry| {
-            entry.epoch >= min
-                || matches!(
-                    entry.item,
-                    Item::Event(StreamEvent::Format(_) | StreamEvent::Retract { .. })
-                )
-        });
+        state
+            .entries
+            .retain(|entry| entry.epoch >= min || outlives_flush(&entry.item));
         let flushed = (before - state.entries.len()) as u64;
         state.cost = state.entries.iter().map(|entry| entry.cost).sum();
         self.counters
@@ -626,6 +628,24 @@ mod tests {
         }
         assert_eq!(seen, [(Epoch(0), 0, true), (Epoch(1), 7, false)]);
         assert_eq!(queue.stats().flushed_items, 2);
+    }
+
+    #[test]
+    fn a_format_from_before_a_flush_still_arrives() {
+        let queue = BoundedQueue::new(QueueId(0), CostUnit::Bytes, 1000);
+        // The seek flushes the queue while the producer is about to push its format, which
+        // it will not announce again.
+        queue.flush_before(Epoch(1));
+        queue.push_blocking(Epoch(0), format()).unwrap();
+        queue.push_blocking(Epoch(0), chunk(5)).unwrap();
+        queue.push_blocking(Epoch(1), chunk(7)).unwrap();
+        queue.close();
+        let mut seen = vec![];
+        while let Some((epoch, item)) = queue.pop_blocking().unwrap() {
+            seen.push((epoch, cost_of(&item), matches!(item, Item::Event(_))));
+        }
+        assert_eq!(seen, [(Epoch(0), 0, true), (Epoch(1), 7, false)]);
+        assert_eq!(queue.stats().flushed_items, 1);
     }
 
     #[test]
