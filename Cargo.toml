@@ -243,6 +243,7 @@ default-members = [
     "packages/video_api/api",
     "packages/video_codec_config",
     "packages/video_codec_mpeg2",
+    "packages/video_codec_vc1",
     "packages/video_decoder_h264_soft",
     "packages/video_encoder",
     "packages/video_encoder_h264_soft",
@@ -505,6 +506,7 @@ members = [
     "packages/video_api/api",
     "packages/video_codec_config",
     "packages/video_codec_mpeg2",
+    "packages/video_codec_vc1",
     "packages/video_decoder_h264_soft",
     "packages/video_encoder",
     "packages/video_encoder_h264_soft",
@@ -677,6 +679,7 @@ moosicbox_video_api                = { version = "0.6.0", default-features = fal
 moosicbox_video_api_api            = { version = "0.6.0", default-features = false, path = "packages/video_api/api" }
 moosicbox_video_codec_config       = { version = "0.6.0", default-features = false, path = "packages/video_codec_config" }
 moosicbox_video_codec_mpeg2        = { version = "0.6.0", default-features = false, path = "packages/video_codec_mpeg2" }
+moosicbox_video_codec_vc1          = { version = "0.6.0", default-features = false, path = "packages/video_codec_vc1" }
 moosicbox_video_decoder_h264_soft  = { version = "0.6.0", default-features = false, path = "packages/video_decoder_h264_soft" }
 moosicbox_video_encoder            = { version = "0.6.0", default-features = false, path = "packages/video_encoder" }
 moosicbox_video_encoder_h264_soft  = { version = "0.6.0", default-features = false, path = "packages/video_encoder_h264_soft" }

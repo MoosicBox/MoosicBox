@@ -413,7 +413,22 @@ Tracked in bdvd's `docs/PLAN.md`; listed here for the APIs it needs.
       (default 0), not `switchy_thread`'s; 9, 12 and 14-bit streams are refused;
       `VideoDecoder` is implemented once Phase 2 lands
 - [ ] DTS core decoder (then XLL/DTS-HD MA), E-AC-3, TrueHD/MLP
-- [ ] VC-1 decoder
+- [x] VC-1 decoder
+    - `packages/video_codec_vc1/`, written from SMPTE ST 421 (no pure-Rust decoder
+      exists): the Advanced profile with progressive, interlaced-frame and field
+      pictures (I, P, B, BI, skipped), slices, all transforms and quantizer modes,
+      intensity compensation, overlap smoothing, deblocking, range mapping. WMV 9's
+      Simple and Main profiles, which Blu-ray does not use, are refused
+    - Measured: all 7 Advanced profile streams of FFmpeg's FATE suite are bit-exact
+      against FFmpeg's frame checksums (`tests/conformance.rs`, fetched by
+      `test_fixtures/fetch.sh`, skipped when absent). They hold progressive P and B
+      pictures, slices, interlaced frames and field pictures with B, but none of the
+      following, which only `tests/synthetic.rs` tests, on flat pictures: intensity
+      compensation, range mapping, progressive half-sample vectors, one-reference
+      fields. Untested: BI pictures, `FASTUVMC`, varying quantizers per macroblock
+    - 38 unit, 15 synthetic-stream and 8 conformance/damage tests
+    - Speed on one thread: 150 to 200 progressive and 56 interlaced frames/s at
+      1080 lines (extrapolated from smaller streams, except the interlaced one)
 - [ ] PGS bitmap subtitles
 
 ## Phase 11: Hardware Decode, Rewrites, MoosicBox Reuse 🔴 **NOT STARTED**
