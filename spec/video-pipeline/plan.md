@@ -135,14 +135,45 @@ See `architecture.md` V1-V11. Resolved with the user (2026-12-22):
 - [ ] Bit-exact (or within IEEE 1180 tolerance) against reference frames
 - [ ] Multi-threaded slice decoding; performance target recorded
 
-## Phase 6: Filters 🔴 **NOT STARTED**
+## Phase 6: Filters 🟡 **IN PROGRESS**
 
-- [ ] Pixel-format conversion (420/422/444, NV12, 8↔10 bit, range)
-- [ ] Scale (bicubic, lanczos), square-pixel output from SAR, never upscale
-- [ ] Deinterlace (bwdif-style motion adaptive) and IVTC (field matching +
+Crate `packages/video_filters/` (`moosicbox_video_filters`): safe kernels on plain
+planar buffers, rows split among scoped `switchy_thread` threads (`src/rows.rs`),
+results independent of the thread count.
+
+- [x] Pixel-format conversion (420/422/444, NV12, 8↔10 bit, range)
+    - `src/convert.rs`: any of the eight formats to any other; left-sited chroma;
+      every level of every depth and range change tested to be rounded to nearest.
+      Changing the colour matrix is refused, not guessed
+- [x] Scale (bicubic, lanczos), square-pixel output from SAR, never upscale
+    - `src/scale.rs`: `Scaler` with 14-bit taps that sum to exactly one;
+      `fit_square` never adds lines (a wide SAR widens the frame: 720×480 at 32:27
+      is 854×480), even sizes, colour resolved for the source's height
+    - `src/crop.rs`: `crop` (listed in the architecture for this crate)
+- [x] Deinterlace (bwdif-style motion adaptive) and IVTC (field matching +
       decimation, 29.97 → 23.976), auto-detection like bdvd's `idet` pass
-- [ ] Bitmap subtitle overlay (DVD/PGS bitmaps, forced-only option)
-- [ ] Tests against reference outputs (PSNR floors), timing of IVTC output
+    - `src/deinterlace.rs`: `deinterlace` for either field's instant (2x rate)
+    - `src/telecine.rs`: `match_fields`, `CadenceTracker`; `src/stream.rs`:
+      `FieldFilter` (auto, deinterlace, or inverse telecine) with even, drift-free
+      times; soft telecine (repeat-field flags) is only retimed
+    - `src/detect.rs`: `ContentDetector`, `FieldInfo` flags first, picture second
+    - `FieldMode::Auto` counts cycles from where the stream starts, so segments made
+      in separate runs (V5) should use the detector's verdict for the whole title
+      and a fixed mode instead. In a fixed `InverseTelecine` mode the cycle still
+      starts where the run does: a run must start at a multiple of five frames
+      to match another
+- [x] Bitmap subtitle overlay (DVD/PGS bitmaps, forced-only option)
+    - `src/overlay.rs`: `SubtitleOverlay`, scaled from the source's canvas to each
+      rung's frame with opacity multiplied in; `OverlayColor::from_rgb` for DVD
+      palettes. Parsing PGS and VobSub is Phase 10's
+- [x] Tests against reference outputs (PSNR floors), timing of IVTC output
+    - 77 unit tests; `tests/references.rs` against `test_fixtures/generate.sh`
+      (skipped when not generated): scaling 67 dB, bwdif 57 dB, inverse telecine
+      exact (45 dB after MPEG-2 at 5 Mb/s), 40 frames of 50 at 3753.75 ticks
+    - `tests/throughput.rs` (ignored), 4 cores, frames/s: deinterlace 1288 at 480i
+      and 170 at 1080i; 1080p to 360p bicubic 896
+- [ ] `Processor` nodes, and converters for `Requires(FrameConstraint)` (needs the
+      Phase 2 runtime)
 
 ## Phase 7: Encoders 🔴 **NOT STARTED**
 
