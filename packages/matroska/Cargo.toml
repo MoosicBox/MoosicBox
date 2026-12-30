@@ -1,0 +1,33 @@
+[package]
+authors     = { workspace = true }
+categories  = ["multimedia::encoding", "multimedia::video", "parser-implementations"]
+description = "MoosicBox Matroska and WebM demuxer"
+edition     = { workspace = true }
+keywords    = ["demuxer", "ebml", "matroska", "mkv", "webm"]
+license     = { workspace = true }
+name        = "moosicbox_matroska"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.6.0"
+
+[package.metadata]
+examples = false
+
+[dependencies]
+moosicbox_video_pipeline_models = { workspace = true }
+switchy_deflate                 = { workspace = true }
+
+bytes     = { workspace = true }
+thiserror = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+proptest          = { workspace = true }
+
+[features]
+default = []
+
+fail-on-warnings = [
+    "moosicbox_video_pipeline_models/fail-on-warnings",
+    "switchy_deflate/fail-on-warnings",
+]

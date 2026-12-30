@@ -12513,6 +12513,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "moosicbox_matroska"
+version = "0.6.0"
+dependencies = [
+ "bytes",
+ "moosicbox_video_pipeline_models",
+ "pretty_assertions",
+ "proptest",
+ "switchy_deflate",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "moosicbox_mdns"
 version = "0.6.0"
 dependencies = [
