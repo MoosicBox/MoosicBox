@@ -824,7 +824,8 @@ mod tests {
 
     use super::*;
 
-    /// The numbers are what gcc prints for the structures of libva's headers on x86-64.
+    /// The numbers are what gcc prints for the structures of libva's headers on x86-64, checked
+    /// against libva 2.24.1 (`sizeof` and `offsetof` of each structure).
     #[test]
     fn sizes_are_those_of_the_headers() {
         assert_eq!(size_of::<ConfigAttrib>(), 8);
@@ -860,29 +861,57 @@ mod tests {
         assert_eq!(offset_of!(SurfaceAttrib, value_type), 8);
         assert_eq!(offset_of!(SurfaceAttrib, integer), 16);
         assert_eq!(offset_of!(Image, buf), 52);
+        assert_eq!(offset_of!(Image, width), 56);
+        assert_eq!(offset_of!(Image, data_size), 60);
+        assert_eq!(offset_of!(Image, component_order), 100);
+        assert_eq!(offset_of!(Image, reserved), 104);
         assert_eq!(offset_of!(Image, pitches), 68);
         assert_eq!(offset_of!(Image, offsets), 80);
         assert_eq!(offset_of!(CodedBufferSegment, buf), 16);
         assert_eq!(offset_of!(CodedBufferSegment, next), 24);
+        assert_eq!(offset_of!(PackedHeader, has_emulation_bytes), 8);
+        assert_eq!(offset_of!(PackedHeader, reserved), 12);
         assert_eq!(offset_of!(Misc<RateControl>, data), 4);
         assert_eq!(offset_of!(RateControl, rc_flags), 24);
         assert_eq!(offset_of!(RateControl, icq_quality_factor), 28);
+        assert_eq!(offset_of!(RateControl, max_qp), 32);
+        assert_eq!(offset_of!(RateControl, quality_factor), 36);
+        assert_eq!(offset_of!(RateControl, target_frame_size), 40);
     }
 
     #[test]
     fn h264_offsets_are_those_of_the_headers() {
         assert_eq!(offset_of!(SequenceH264, intra_period), 4);
+        assert_eq!(offset_of!(SequenceH264, picture_width_in_mbs), 24);
         assert_eq!(offset_of!(SequenceH264, seq_fields), 28);
+        assert_eq!(offset_of!(SequenceH264, bit_depth_luma_minus8), 32);
+        assert_eq!(offset_of!(SequenceH264, offset_for_non_ref_pic), 36);
         assert_eq!(offset_of!(SequenceH264, offset_for_ref_frame), 44);
         assert_eq!(offset_of!(SequenceH264, frame_cropping_flag), 1_068);
+        assert_eq!(offset_of!(SequenceH264, frame_crop_bottom_offset), 1_084);
         assert_eq!(offset_of!(SequenceH264, vui_fields), 1_092);
+        assert_eq!(offset_of!(SequenceH264, sar_width), 1_100);
         assert_eq!(offset_of!(SequenceH264, time_scale), 1_112);
+        assert_eq!(offset_of!(PictureH264, reference_frames), 36);
         assert_eq!(offset_of!(PictureH264, coded_buf), 612);
+        assert_eq!(offset_of!(PictureH264, last_picture), 618);
         assert_eq!(offset_of!(PictureH264, frame_num), 620);
+        assert_eq!(offset_of!(PictureH264, pic_init_qp), 622);
+        assert_eq!(offset_of!(PictureH264, second_chroma_qp_index_offset), 626);
         assert_eq!(offset_of!(PictureH264, pic_fields), 628);
         assert_eq!(offset_of!(SliceH264, slice_type), 12);
+        assert_eq!(offset_of!(SliceH264, pic_order_cnt_lsb), 16);
+        assert_eq!(offset_of!(SliceH264, delta_pic_order_cnt_bottom), 20);
+        assert_eq!(offset_of!(SliceH264, direct_spatial_mv_pred_flag), 32);
         assert_eq!(offset_of!(SliceH264, ref_pic_list0), 36);
+        assert_eq!(offset_of!(SliceH264, ref_pic_list1), 1_188);
         assert_eq!(offset_of!(SliceH264, luma_log2_weight_denom), 2_340);
+        // `luma_weight_l0_flag` and `luma_weight_l1_flag`.
+        assert_eq!(offset_of!(SliceH264, weights), 2_342);
+        assert_eq!(
+            offset_of!(SliceH264, weights) + size_of::<WeightsH264>(),
+            2_730
+        );
         assert_eq!(offset_of!(SliceH264, cabac_init_idc), 3_118);
         assert_eq!(offset_of!(SliceH264, slice_beta_offset_div2), 3_122);
     }
@@ -891,17 +920,27 @@ mod tests {
     fn hevc_offsets_are_those_of_the_headers() {
         assert_eq!(offset_of!(SequenceHevc, intra_period), 4);
         assert_eq!(offset_of!(SequenceHevc, seq_fields), 24);
+        assert_eq!(offset_of!(SequenceHevc, pic_width_in_luma_samples), 20);
+        assert_eq!(offset_of!(SequenceHevc, pcm), 36);
         assert_eq!(offset_of!(SequenceHevc, vui_fields), 56);
+        assert_eq!(offset_of!(SequenceHevc, vui_time_scale), 76);
         assert_eq!(offset_of!(SequenceHevc, scc_fields), 84);
         assert_eq!(offset_of!(PictureHevc, coded_buf), 448);
+        assert_eq!(offset_of!(PictureHevc, reference_frames), 28);
+        assert_eq!(offset_of!(PictureHevc, pic_init_qp), 454);
         assert_eq!(offset_of!(PictureHevc, column_width_minus1), 460);
+        assert_eq!(offset_of!(PictureHevc, row_height_minus1), 479);
         assert_eq!(offset_of!(PictureHevc, nal_unit_type), 505);
         assert_eq!(offset_of!(PictureHevc, pic_fields), 508);
+        assert_eq!(offset_of!(PictureHevc, hierarchical_level_plus1), 512);
         assert_eq!(offset_of!(PictureHevc, scc_fields), 514);
         assert_eq!(offset_of!(SliceHevc, ref_pic_list0), 12);
         assert_eq!(offset_of!(SliceHevc, luma_log2_weight_denom), 852);
         assert_eq!(offset_of!(SliceHevc, max_num_merge_cand), 1_034);
+        assert_eq!(offset_of!(SliceHevc, ref_pic_list1), 432);
+        assert_eq!(offset_of!(SliceHevc, slice_tc_offset_div2), 1_039);
         assert_eq!(offset_of!(SliceHevc, slice_fields), 1_040);
+        assert_eq!(offset_of!(SliceHevc, pred_weight_table_bit_offset), 1_044);
     }
 
     #[test]
