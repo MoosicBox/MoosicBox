@@ -931,6 +931,16 @@ async fn within<T>(deadline: Option<Instant>, future: impl Future<Output = T>) -
     }
 }
 
+/// The name in the pool of the connections to the server of `url`, through `proxy`.
+fn host_key(url: &Url, proxy: Option<&Url>) -> String {
+    format!(
+        "{}://{}|{}",
+        url.scheme().as_str(),
+        url.authority(),
+        proxy.map_or_default(Url::authority)
+    )
+}
+
 /// Whether a request may be retried on a fresh connection after a reused one failed
 /// before any response.
 fn idempotent(method: &str) -> bool {
@@ -986,20 +996,10 @@ impl Client {
         deadline: Option<Instant>,
         addresses: Option<&AddressRule>,
     ) -> Result<Response, Error> {
-        let inner = &self.inner;
         let Exchange { method, url, .. } = *request;
         let forward = proxy.is_some() && url.scheme() == Scheme::Http;
-        let key = format!(
-            "{}://{}|{}",
-            url.scheme().as_str(),
-            url.authority(),
-            proxy.map_or_default(Url::authority)
-        );
-        // HTTP/2 is possible over TLS (ALPN) or with prior knowledge, never through a
-        // forwarding proxy.
-        let h2_possible = !forward
-            && ((inner.http2.alpn && url.scheme().is_secure())
-                || (inner.http2.prior_knowledge && !url.scheme().is_secure()));
+        let key = host_key(url, proxy);
+        let h2_possible = self.h2_possible(url, proxy);
 
         #[cfg(feature = "http2")]
         let mut retries = 0;
@@ -1023,16 +1023,8 @@ impl Client {
                 Acquired::Shared(shared) => Ready::Shared(shared),
                 Acquired::Idle(transport, slot) => Ready::H1(transport, slot, true),
                 Acquired::New(slot, probing) => {
-                    let probe = probing.then(|| Probe {
-                        inner: Arc::downgrade(inner),
-                        key: key.clone(),
-                    });
-                    let connected = self
-                        .connect_any(url, proxy, h2_possible, h3_port, addresses)
-                        .await?;
-                    let ready = self.share(&key, connected, slot, probing);
-                    drop(probe);
-                    ready
+                    self.begin(&key, url, proxy, h3_port, addresses, slot, probing)
+                        .await?
                 }
             };
             let (transport, slot, reused) = match ready {
@@ -1058,6 +1050,86 @@ impl Client {
                 result => return result,
             }
         }
+    }
+
+    /// HTTP/2 is possible over TLS (ALPN) or with prior knowledge, never through a forwarding
+    /// proxy.
+    fn h2_possible(&self, url: &Url, proxy: Option<&Url>) -> bool {
+        let http2 = &self.inner.http2;
+        let is_secure = url.scheme().is_secure();
+        !(proxy.is_some() && url.scheme() == Scheme::Http)
+            && (http2.alpn && is_secure || http2.prior_knowledge && !is_secure)
+    }
+
+    /// Make the connection there is a place for (`slot`) in the pool of `key`.
+    #[allow(clippy::too_many_arguments)]
+    async fn begin(
+        &self,
+        key: &str,
+        url: &Url,
+        proxy: Option<&Url>,
+        h3_port: Option<u16>,
+        addresses: Option<&AddressRule>,
+        slot: Slot,
+        probing: bool,
+    ) -> Result<Ready, Error> {
+        let probe = probing.then(|| Probe {
+            inner: Arc::downgrade(&self.inner),
+            key: key.to_owned(),
+        });
+        let offer_h2 = self.h2_possible(url, proxy);
+        let connected = self
+            .connect_any(url, proxy, offer_h2, h3_port, addresses)
+            .await?;
+        let ready = self.share(key, connected, slot, probing);
+        drop(probe);
+        Ok(ready)
+    }
+
+    /// Connect to the server of `url` ahead of the requests to it, which then need not wait for
+    /// that. Nothing happens if there is a connection already, or one is being made. `allowed`
+    /// is as for [`RequestBuilder::connect_to`].
+    ///
+    /// # Errors
+    ///
+    /// * [`Error::Url`] if `url` is not one
+    /// * If connecting fails, which says nothing to later requests: they try again
+    pub async fn preconnect(
+        &self,
+        url: &str,
+        allowed: impl Fn(IpAddr) -> bool + Send + Sync + 'static,
+    ) -> Result<(), Error> {
+        let url = Url::parse(url).map_err(Error::Url)?;
+        let proxy = self.inner.proxies.for_url(&url).cloned();
+        let proxy = proxy.as_ref();
+        let addresses = proxy.is_none().then(|| AddressRule(Arc::new(allowed)));
+        let key = host_key(&url, proxy);
+        let is_there = |host: &Host| host.open > 0;
+        if self.inner.lock_pool().hosts.get(&key).is_some_and(is_there) {
+            return Ok(());
+        }
+        #[cfg(feature = "http3")]
+        let h3_port = self.h3_port(&key, &url, proxy);
+        #[cfg(not(feature = "http3"))]
+        let h3_port = None;
+        let addresses = addresses.as_ref();
+        let h2_possible = self.h2_possible(&url, proxy);
+        let acquired = (self.acquire(&key, h2_possible, h3_port.is_some(), addresses)).await;
+        let ready = match acquired {
+            #[cfg(feature = "http2")]
+            Acquired::Shared(_) => return Ok(()),
+            Acquired::Idle(transport, slot) => Ready::H1(transport, slot, true),
+            Acquired::New(slot, probing) => {
+                let connecting = self.begin(&key, &url, proxy, h3_port, addresses, slot, probing);
+                connecting.await?
+            }
+        };
+        match ready {
+            Ready::H1(transport, slot, _) => self.put_idle(&key, transport, slot),
+            #[cfg(feature = "http2")]
+            Ready::Shared(_) => {}
+        }
+        Ok(())
     }
 
     /// Share a new connection to `key` if it can carry many requests. If it was `probing` and

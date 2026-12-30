@@ -251,3 +251,27 @@ fn proxies_connect_where_they_like() {
         assert_eq!(requests.load(Ordering::SeqCst), 1);
     });
 }
+
+#[test]
+fn a_connection_made_ahead_takes_the_next_request() {
+    common::block_on(async {
+        let (base, connections, requests) = keep_alive_server();
+        let client = Client::builder().no_proxy().build().unwrap();
+        client.preconnect(&base, |_| true).await.unwrap();
+        assert_eq!(client.open_connections(&base), 1);
+        // There is one already.
+        client.preconnect(&base, |_| true).await.unwrap();
+        assert_eq!(requests.load(Ordering::SeqCst), 0);
+        fetch_all(&client, &format!("{base}/"), 1).await;
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
+
+        // Nothing goes to an address that is not allowed, and nothing is left of a failure.
+        let (base, connections, _) = keep_alive_server();
+        let refused = client.preconnect(&base, |_| false).await;
+        assert!(matches!(refused, Err(Error::Address(_))), "{refused:?}");
+        assert_eq!(connections.load(Ordering::SeqCst), 0);
+        assert_eq!(client.open_connections(&base), 0);
+        assert!(client.preconnect("nonsense", |_| true).await.is_err());
+    });
+}

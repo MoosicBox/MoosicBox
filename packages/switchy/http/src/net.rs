@@ -21,6 +21,13 @@ use std::{
 
 use switchy_async::socket::Keepalive;
 
+/// Which of a host's addresses to connect to.
+#[cfg(not(any(
+    feature = "simulator",
+    not(any(feature = "net-switchy", feature = "net-tokio"))
+)))]
+mod race;
+
 pub(crate) use backend::rt;
 pub use backend::{TcpListener, TcpStream};
 
@@ -88,13 +95,17 @@ mod backend {
 ///
 /// * If resolving or connecting fails
 pub async fn connect(host: &str, port: u16) -> io::Result<TcpStream> {
-    #[cfg(all(feature = "net-switchy", not(feature = "simulator")))]
+    #[cfg(any(
+        all(feature = "net-switchy", not(feature = "simulator")),
+        all(feature = "net-tokio", not(feature = "simulator"))
+    ))]
     {
-        let stream = TcpStream::connect((host, port)).await?;
-        let _ = stream.set_nodelay(true);
-        Ok(stream)
+        connect_addresses(resolve(host, port).await?).await
     }
-    #[cfg(any(feature = "simulator", not(feature = "net-switchy")))]
+    #[cfg(any(
+        feature = "simulator",
+        not(any(feature = "net-switchy", feature = "net-tokio"))
+    ))]
     {
         let address = if host.contains(':') {
             format!("[{host}]:{port}")
@@ -130,33 +141,13 @@ pub async fn connect_to(
     port: u16,
     allowed: impl Fn(IpAddr) -> bool + Send,
 ) -> Result<TcpStream, ConnectError> {
-    #[cfg(all(feature = "net-switchy", not(feature = "simulator")))]
+    #[cfg(not(any(
+        feature = "simulator",
+        not(any(feature = "net-switchy", feature = "net-tokio"))
+    )))]
     {
-        let found = switchy_async::net::lookup_host((host, port)).await?;
-        let addresses = allowed_of(found.collect(), allowed)?;
-        let stream = TcpStream::connect(&addresses[..]).await?;
-        let _ = stream.set_nodelay(true);
-        Ok(stream)
-    }
-    #[cfg(all(
-        feature = "net-tokio",
-        not(any(feature = "net-switchy", feature = "simulator"))
-    ))]
-    {
-        let host = host.to_owned();
-        let found = switchy_async::task::spawn_blocking(move || {
-            std::net::ToSocketAddrs::to_socket_addrs(&(host.as_str(), port)).map(Iterator::collect)
-        })
-        .await
-        .map_err(io::Error::other)??;
-        let mut last = io::Error::from(io::ErrorKind::AddrNotAvailable);
-        for address in allowed_of(found, allowed)? {
-            match TcpStream::connect(&address.to_string()).await {
-                Ok(stream) => return Ok(stream),
-                Err(error) => last = error,
-            }
-        }
-        Err(last.into())
+        let addresses = allowed_of(resolve(host, port).await?, allowed)?;
+        Ok(connect_addresses(addresses).await?)
     }
     #[cfg(any(
         feature = "simulator",
@@ -185,28 +176,65 @@ pub async fn lookup(
     if let Ok(address) = host.parse::<IpAddr>() {
         return allowed_of(vec![(address, port).into()], allowed);
     }
-    #[cfg(all(feature = "net-switchy", not(feature = "simulator")))]
-    let found = switchy_async::net::lookup_host((host, port))
-        .await?
-        .collect();
-    #[cfg(all(
-        feature = "net-tokio",
-        not(any(feature = "net-switchy", feature = "simulator"))
-    ))]
-    let found = {
-        let host = host.to_owned();
-        switchy_async::task::spawn_blocking(move || {
-            std::net::ToSocketAddrs::to_socket_addrs(&(host.as_str(), port)).map(Iterator::collect)
-        })
-        .await
-        .map_err(io::Error::other)??
-    };
+    #[cfg(not(any(
+        feature = "simulator",
+        not(any(feature = "net-switchy", feature = "net-tokio"))
+    )))]
+    let found = resolve(host, port).await?;
     #[cfg(any(
         feature = "simulator",
         not(any(feature = "net-switchy", feature = "net-tokio"))
     ))]
     let found = vec![(switchy_network::address_of(host), port).into()];
     allowed_of(found, allowed)
+}
+
+/// What the system says `host` is, with `port`.
+#[cfg(not(any(
+    feature = "simulator",
+    not(any(feature = "net-switchy", feature = "net-tokio"))
+)))]
+async fn resolve(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+    if let Ok(address) = host.parse::<IpAddr>() {
+        return Ok(vec![(address, port).into()]);
+    }
+    #[cfg(feature = "net-switchy")]
+    {
+        Ok(switchy_async::net::lookup_host((host, port))
+            .await?
+            .collect())
+    }
+    #[cfg(not(feature = "net-switchy"))]
+    {
+        let host = host.to_owned();
+        switchy_async::task::spawn_blocking(move || {
+            std::net::ToSocketAddrs::to_socket_addrs(&(host.as_str(), port)).map(Iterator::collect)
+        })
+        .await
+        .map_err(io::Error::other)?
+    }
+}
+
+/// Connect to the first of `addresses` that answers. Small writes are sent at once: a request
+/// does not wait until the one before it was acknowledged.
+#[cfg(not(any(
+    feature = "simulator",
+    not(any(feature = "net-switchy", feature = "net-tokio"))
+)))]
+async fn connect_addresses(addresses: Vec<SocketAddr>) -> io::Result<TcpStream> {
+    let stream = race::first_of(race::by_turns(addresses), |address| async move {
+        #[cfg(feature = "net-switchy")]
+        {
+            TcpStream::connect(address).await
+        }
+        #[cfg(not(feature = "net-switchy"))]
+        {
+            TcpStream::connect(&address.to_string()).await
+        }
+    })
+    .await?;
+    let _ = stream.set_nodelay(true);
+    Ok(stream)
 }
 
 /// Those of `found` that are allowed.
