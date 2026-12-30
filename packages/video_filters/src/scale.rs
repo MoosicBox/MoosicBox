@@ -377,22 +377,9 @@ impl Scaler {
     /// * [`FilterError::Unsupported`] if the pixel formats or ranges differ (convert first or
     ///   after), or a dimension shrinks or grows more than 256 times
     pub fn new(from: FrameSpec, to: FrameSpec, kernel: ScaleKernel) -> Result<Self> {
-        if from.format != to.format || from.color.range != to.color.range {
-            return Err(FilterError::Unsupported(format!(
-                "scaling does not convert {:?} {:?} to {:?} {:?}",
-                from.format, from.color.range, to.format, to.color.range
-            )));
-        }
+        Self::check(&from, &to)?;
         let (width, height) = luma_size(&from);
         let (to_width, to_height) = luma_size(&to);
-        for (from, to) in [(width, to_width), (height, to_height)] {
-            // Past this, taps would round to nothing.
-            if from.div_ceil(to) > 256 || to.div_ceil(from) > 256 || from.max(to) > 1 << 16 {
-                return Err(FilterError::Unsupported(format!(
-                    "scaling {from} samples to {to}"
-                )));
-            }
-        }
         let (chroma_width, chroma_height) = chroma_size(&to);
         // Subsampled chroma sits on the left luma column, and midway between two luma rows.
         let chroma_offset = if from.format.chroma_shift().0 > 0 {
@@ -412,6 +399,31 @@ impl Scaler {
                 Taps::new(kernel, height, to_height, chroma_height, 0.5),
             ),
         })
+    }
+
+    /// Checks that a scaler from frames of `from` to frames of `to` can be made.
+    ///
+    /// # Errors
+    ///
+    /// * [`FilterError::Unsupported`] as [`Scaler::new`] says
+    pub fn check(from: &FrameSpec, to: &FrameSpec) -> Result<()> {
+        if from.format != to.format || from.color.range != to.color.range {
+            return Err(FilterError::Unsupported(format!(
+                "scaling does not convert {:?} {:?} to {:?} {:?}",
+                from.format, from.color.range, to.format, to.color.range
+            )));
+        }
+        let (width, height) = luma_size(from);
+        let (to_width, to_height) = luma_size(to);
+        for (from, to) in [(width, to_width), (height, to_height)] {
+            // Past this, taps would round to nothing.
+            if from.div_ceil(to) > 256 || to.div_ceil(from) > 256 || from.max(to) > 1 << 16 {
+                return Err(FilterError::Unsupported(format!(
+                    "scaling {from} samples to {to}"
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// The shape of the frames it takes.

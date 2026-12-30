@@ -48,6 +48,26 @@ convert(
 .unwrap();
 ```
 
+In a pipeline, `nodes::converters` gives a chain what its negotiation needs to
+convert and scale frames, and `nodes` has a node for every filter:
+
+```rust
+use std::num::NonZeroU32;
+
+use moosicbox_video_filters::{
+    FieldOptions, Threads,
+    nodes::{DeinterlaceNode, ScaleNode, converters},
+};
+use moosicbox_video_pipeline::{Chain, Source};
+
+fn rung(decoded: impl Source) -> Chain {
+    let mut chain = Chain::new(decoded).with_converters(converters(Threads::available()).into());
+    chain.push(DeinterlaceNode::new(FieldOptions::default()));
+    chain.push(ScaleNode::to_height(NonZeroU32::new(720).unwrap()));
+    chain
+}
+```
+
 ## Features
 
 * `simulator` - run the row workers under switchy's deterministic simulator

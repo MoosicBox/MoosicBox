@@ -13624,6 +13624,7 @@ dependencies = [
 name = "moosicbox_video_filters"
 version = "0.6.0"
 dependencies = [
+ "moosicbox_video_pipeline",
  "moosicbox_video_pipeline_models",
  "pretty_assertions",
  "switchy_thread",

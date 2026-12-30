@@ -14,6 +14,7 @@ version     = "0.6.0"
 examples = false
 
 [dependencies]
+moosicbox_video_pipeline        = { workspace = true }
 moosicbox_video_pipeline_models = { workspace = true }
 switchy_thread                  = { workspace = true, features = ["std"] }
 
@@ -26,9 +27,10 @@ pretty_assertions = { workspace = true }
 default = []
 
 fail-on-warnings = [
+    "moosicbox_video_pipeline/fail-on-warnings",
     "moosicbox_video_pipeline_models/fail-on-warnings",
     "switchy_thread/fail-on-warnings",
 ]
 
 # Run the row workers under switchy's deterministic simulator.
-simulator = ["switchy_thread/simulator"]
+simulator = ["moosicbox_video_pipeline/simulator", "switchy_thread/simulator"]

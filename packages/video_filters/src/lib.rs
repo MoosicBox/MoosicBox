@@ -14,6 +14,9 @@
 //! * [`SubtitleOverlay`] - bitmap subtitles, drawn at the size of the frame
 //! * [`crop`](fn@crop) - cutting a rectangle out
 //!
+//! [`nodes`] wraps them as nodes of the video pipeline, and [`nodes::converters`] are what
+//! its negotiation inserts where frames need another format or size.
+//!
 //! See `spec/video-pipeline/architecture.md`.
 //!
 //! # Example
@@ -56,6 +59,7 @@ pub mod detect;
 pub mod error;
 pub mod fields;
 pub mod frame;
+pub mod nodes;
 pub mod overlay;
 mod rows;
 pub mod scale;
