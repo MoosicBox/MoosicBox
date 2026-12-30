@@ -234,18 +234,72 @@ Deviations and what is open:
 - Chapters, block additions (Dolby Vision layers) and HDR mastering metadata are not read, and
   `av01` strings leave out the optional colour fields, which players take for BT.709.
 
-## Phase 4: Audio for A/V 🔴 **NOT STARTED**
+## Phase 4: Audio for A/V ✅ **COMPLETE** (2026-12-30)
 
-- [ ] `ChannelLayout` channel-mask form; correct matrices for 5.0, 3.x, 6.1,
+- [x] `ChannelLayout` channel-mask form; correct matrices for 5.0, 3.x, 6.1,
       7.1→5.1 (audio pipeline `channel_map`)
-- [ ] `OpusPacketEncoder` (stereo, and 5.1 multistream with a surround bitrate
+    - `packages/audio_pipeline/models/src/spec.rs`: `ChannelMask` (WAVE's bits) and
+      `ChannelLayout::Positioned`; `from_mask` returns the named layouts where there is
+      one, and `mask` gives any layout's speakers
+    - `packages/audio_pipeline/src/nodes/channel_map.rs`: matrices from speaker
+      positions with ITU-R BS.775 levels, normalized; the LFE is dropped in a
+      down-mix. 10 tests with exact coefficients
+    - `packages/audio_decoder/src/pipeline.rs`: Symphonia's speaker positions are kept
+- [x] `OpusPacketEncoder` (stereo, and 5.1 multistream with a surround bitrate
       split) emitting packets + `OpusHead` config; pre-skip exact
-- [ ] `AacPacketEncoder` (fdk-aac `Transport::Raw`, quarantined) emitting access
+    - `packages/audio_encoder/src/pipeline/opus_packet.rs`, on the `OpusPacketStream`
+      that the Ogg encoder now uses too (`src/opus_stream.rs`): the packets equal
+      those in the Ogg stream, byte for byte
+    - The split is libopus's `surround_rate_allocation`
+      (`split_surround_bitrate` in `src/pipeline/opus.rs`). Ogg Opus surround uses it
+      too, so its bitrates per stream changed
+    - Mono to 7.1 in mapping family 1; layouts it lacks go to the nearest one
+- [x] `AacPacketEncoder` (fdk-aac `Transport::Raw`, quarantined) emitting access
       units + AudioSpecificConfig
-- [ ] `moosicbox_audio_codec_lpcm` (DVD and Blu-ray LPCM layouts)
-- [ ] AC-3 decoder node (`moosicbox_audio_codec_ac3`): own implementation or
+    - Adapter crate `packages/audio_encoder/aac_fdk/`
+      (`moosicbox_audio_encoder_aac_fdk`), the only one that names fdk-aac; node in
+      `packages/audio_encoder/src/pipeline/aac.rs`. The ADTS encoder uses it too
+    - Mono and stereo only: the `fdk-aac` crate can't set up more channels
+- [x] `moosicbox_audio_codec_lpcm` (DVD and Blu-ray LPCM layouts)
+    - `packages/audio_codec_lpcm/`: `src/dvd.rs`, `src/bluray.rs`; 16, 20 and 24 bits,
+      every channel count and assignment. 11 tests; bit-exact against 51 files of
+      ffmpeg's encoders and the 4 of Phase 0
+    - ffmpeg 6.1 writes 24-bit 7.1 Blu-ray LPCM wrongly (it clears the top byte of
+      five channels), so that one is tested only with packets built by hand
+- [x] AC-3 decoder node (`moosicbox_audio_codec_ac3`): own implementation or
       quarantined adapter, compared with reference PCM
-- [ ] Tests: packet timing, config bytes, decode vs reference, down-mix levels
+    - Own implementation, `packages/audio_codec_ac3/`, safe Rust from ETSI TS 102 366:
+      all of the syntax, CRCs, dynamic range control (`Ac3Options`), and down-mixes to
+      stereo, matrix stereo and mono with the stream's levels
+    - 29 tests. `src/testing.rs` writes random syncframes that use every part of the
+      syntax; `tests/decode.rs` decodes two small committed streams of tones;
+      `tests/reference.rs` compares 14 streams, their down-mixes, and Phase 0's two
+      with ffmpeg: 33 to 85 dB, limited by the random noise both decoders put in
+      place of missing mantissas (without ours, about 3 dB more throughout)
+    - Checked by hand, not in the tests: the random syncframes decode as in liba52
+      to about 140 dB. ffmpeg 6.1 differs from liba52, the standard and us in short
+      transforms of streams with several channels and in the coupling channel's delta
+      bit allocation, so don't take it as the reference for those
+- [x] Tests: packet timing, config bytes, decode vs reference, down-mix levels
+    - `packages/audio_encoder/tests/packet_encode.rs` (10): durations, positions, trims,
+      `OpusHead` and AudioSpecificConfig bytes, seeks, and that decoded audio is not a
+      frame early or late
+    - `packages/audio_pipeline/tests/decode.rs` (7) for `DecodeNode`
+
+Added besides: `AudioPacketDecoder`, `AudioDecoderFactory`, `AudioDecoderRegistry` and
+`DecodeNode` (`packages/audio_pipeline/src/nodes/decode.rs`), the audio counterpart of the
+video pipeline's codec registry. The node does trims, seeks and format changes, and puts
+silence of the same length in place of a corrupt packet, so audio stays in time with video.
+
+Deviation: the codec crates are `packages/audio_codec_lpcm` and `packages/audio_codec_ac3`,
+not directories below `packages/audio_codec`.
+
+Open:
+
+- Plain PCM in Matroska (`A_PCM/INT/LIT`) is not disc LPCM and not decoded by these crates
+- The packet encoders don't fill gaps between timestamps, and a format change in the middle
+  of a stream restarts the encoder without the last partial packet
+- E-AC-3 is refused as unsupported (Phase 10)
 
 ## Phase 5: MPEG-2 Video Decoder ✅ **COMPLETE** (2026-12-30)
 
