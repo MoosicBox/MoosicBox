@@ -244,6 +244,7 @@ default-members = [
     "packages/video_decoder_h264_soft",
     "packages/video_encoder",
     "packages/video_encoder_h264_soft",
+    "packages/video_encoder_rav1e",
     "packages/video_filters",
     "packages/video_pipeline",
     "packages/video_pipeline/models",
@@ -502,6 +503,7 @@ members = [
     "packages/video_decoder_h264_soft",
     "packages/video_encoder",
     "packages/video_encoder_h264_soft",
+    "packages/video_encoder_rav1e",
     "packages/video_filters",
     "packages/video_pipeline",
     "packages/video_pipeline/models",
@@ -526,6 +528,16 @@ strip         = "symbols"
 opt-level = 3
 
 [profile.dev.package.oxideav-h264]
+opt-level = 3
+
+[profile.dev.package.rav1e]
+opt-level = 3
+
+# rav1e is generic over the sample type, so most of it is compiled as part of this crate.
+[profile.dev.package.moosicbox_video_encoder_rav1e]
+opt-level = 3
+
+[profile.dev.package.v_frame]
 opt-level = 3
 
 [profile.debug-release]
@@ -660,6 +672,7 @@ moosicbox_video_codec_mpeg2        = { version = "0.6.0", default-features = fal
 moosicbox_video_decoder_h264_soft  = { version = "0.6.0", default-features = false, path = "packages/video_decoder_h264_soft" }
 moosicbox_video_encoder            = { version = "0.6.0", default-features = false, path = "packages/video_encoder" }
 moosicbox_video_encoder_h264_soft  = { version = "0.6.0", default-features = false, path = "packages/video_encoder_h264_soft" }
+moosicbox_video_encoder_rav1e      = { version = "0.6.0", default-features = false, path = "packages/video_encoder_rav1e" }
 moosicbox_video_filters            = { version = "0.6.0", default-features = false, path = "packages/video_filters" }
 moosicbox_video_models             = { version = "0.6.0", default-features = false, path = "packages/video/models" }
 moosicbox_video_pipeline           = { version = "0.6.0", default-features = false, path = "packages/video_pipeline" }
@@ -957,6 +970,7 @@ quote = "1.0.47"
 # Any of the 0.8 releases switchy_random has been checked against, so crates built
 # against an earlier pin (=0.8.5) can share one copy with this workspace.
 ratatui = "0.30.2"
+rav1e = { version = "0.8.1", default-features = false }
 raw-window-handle = { version = "0.6.2", default-features = false }
 rayon = { version = "1.12.0", default-features = false }
 rcgen = "0.14.10"

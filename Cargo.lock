@@ -13654,6 +13654,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "moosicbox_video_encoder_rav1e"
+version = "0.6.0"
+dependencies = [
+ "moosicbox_video_codec_config",
+ "moosicbox_video_encoder",
+ "moosicbox_video_pipeline_models",
+ "pretty_assertions",
+ "rav1e",
+]
+
+[[package]]
 name = "moosicbox_video_filters"
 version = "0.6.0"
 dependencies = [
