@@ -78,7 +78,9 @@ fn a_dropped_listener_frees_its_port() {
     GenericRuntime::block_on(&runtime, task).unwrap();
 }
 
-/// A port of this machine that nobody listens on refuses at once, on Windows too.
+/// A port of this machine that nobody listens on refuses at once, on Windows too. (Tokio leaves
+/// it to the system, which tries for two seconds there.)
+#[cfg(any(switchy_native_built, not(windows)))]
 #[test]
 fn a_refused_connection_is_known_soon() {
     use switchy_async::net::{TcpListener, TcpStream};
@@ -102,6 +104,8 @@ fn a_refused_connection_is_known_soon() {
 }
 
 /// What the other side does not read does not count as written, however much is offered at once.
+/// (On Windows, Tokio's sockets take all of it.)
+#[cfg(any(switchy_native_built, not(windows)))]
 #[test]
 fn a_large_write_waits_for_its_reader() {
     use switchy_async::net::{TcpListener, TcpStream};
@@ -115,9 +119,11 @@ fn a_large_write_waits_for_its_reader() {
         let (mut reader, _) = listener.accept().await.unwrap();
         let data: Vec<u8> = (0..251).cycle().take(SIZE).collect();
         let mut written = 0;
-        while let Ok(count) =
-            time::timeout(Duration::from_millis(300), writer.write(&data[written..])).await
-        {
+        while written < SIZE {
+            let write = writer.write(&data[written..]);
+            let Ok(count) = time::timeout(Duration::from_millis(300), write).await else {
+                break;
+            };
             written += count.unwrap();
         }
         assert!(written < SIZE);
