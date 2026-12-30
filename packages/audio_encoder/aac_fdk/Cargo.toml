@@ -1,0 +1,23 @@
+[package]
+authors     = { workspace = true }
+categories  = ["encoding", "multimedia::audio"]
+description = "MoosicBox AAC encoder adapter for fdk-aac"
+edition     = { workspace = true }
+keywords    = ["aac", "audio", "codec", "encoder"]
+license     = { workspace = true }
+name        = "moosicbox_audio_encoder_aac_fdk"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.6.0"
+
+[package.metadata]
+examples = false
+
+[dependencies]
+fdk-aac   = { workspace = true }
+thiserror = { workspace = true, features = ["std"] }
+
+[features]
+default = []
+
+fail-on-warnings = []

@@ -11894,6 +11894,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "moosicbox_audio_encoder_aac_fdk"
+version = "0.6.0"
+dependencies = [
+ "fdk-aac",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "moosicbox_audio_output"
 version = "0.6.0"
 dependencies = [
