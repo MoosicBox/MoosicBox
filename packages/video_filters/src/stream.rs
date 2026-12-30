@@ -3,7 +3,7 @@
 //! A [`FieldFilter`] takes decoded frames in order and gives progressive ones with their
 //! times, choosing per frame and per cycle what to do ([`FieldMode`]).
 
-use moosicbox_video_pipeline_models::{FieldInfo, FieldOrder, FrameSpec, Timestamp};
+use moosicbox_video_pipeline_models::{FieldInfo, FieldOrder, FrameSpec, Rational, Timestamp};
 
 use crate::{
     deinterlace::{FieldWindow, Instant, deinterlace},
@@ -92,10 +92,9 @@ pub enum FieldMode {
     /// video is deinterlaced, and progressive video passes. The frame rate changes with the
     /// content; times stay right.
     ///
-    /// The result depends on where the stream was started, because cycles are counted from
-    /// there. Where segments made in separate runs must match, run a
-    /// [`ContentDetector`](crate::ContentDetector) over the title once and use the mode it
-    /// suggests.
+    /// What a cycle is taken for can depend on the cycles before it. Where segments made in
+    /// separate runs must match, run a [`ContentDetector`](crate::ContentDetector) over the
+    /// title once and use the mode it suggests.
     #[default]
     Auto,
     /// Deinterlace every frame.
@@ -128,6 +127,10 @@ pub struct FieldOptions {
     /// The field order, for streams that signal it wrong; `None` takes each frame's own (top
     /// first where a frame has none).
     pub order: Option<FieldOrder>,
+    /// The frame rate of the source. With it, cycles start at every fifth frame of the
+    /// timeline, so that runs started at different places agree once their first cycle is
+    /// over. Without it they are counted from where the run starts.
+    pub frame_rate: Option<Rational>,
     /// The threads that work on a frame.
     pub threads: Threads,
 }
@@ -139,6 +142,7 @@ impl Default for FieldOptions {
             rate: DeinterlaceRate::default(),
             trust_flags: true,
             order: None,
+            frame_rate: None,
             threads: Threads::default(),
         }
     }
@@ -156,6 +160,8 @@ struct Window<P> {
 #[derive(Debug, Clone)]
 struct Matched<P> {
     picture: P,
+    /// Where in the cycle it is.
+    place: usize,
     /// Whether matching left visible combing.
     combed: bool,
     /// How much it differs from the matched frame before.
@@ -282,13 +288,30 @@ impl<P: Picture> FieldFilter<P> {
             return self.deinterlace(&window, self.options.rate, maker, out);
         }
 
-        let matched = self.match_frame(window, maker)?;
+        let place = self.place_in_cycle(window.current.pts);
+        if self.cycle.last().is_some_and(|last| last.place >= place) {
+            // A frame is missing, and with it the end of the cycle.
+            self.end_cycle(maker, out)?;
+        }
+        let matched = self.match_frame(window, place, maker)?;
         self.last_matched = Some(matched.picture.clone());
         self.cycle.push(matched);
-        if self.cycle.len() == CYCLE {
+        if place == CYCLE - 1 {
             self.end_cycle(maker, out)?;
         }
         Ok(())
+    }
+
+    /// Where in its cycle a frame shown at `pts` is.
+    fn place_in_cycle(&self, pts: Timestamp) -> usize {
+        self.options
+            .frame_rate
+            .and_then(|rate| pts.rescale(rate.inverse()))
+            .and_then(|frame| {
+                let cycle = i64::try_from(CYCLE).ok()?;
+                usize::try_from(frame.ticks().rem_euclid(cycle)).ok()
+            })
+            .unwrap_or(self.cycle.len())
     }
 
     /// Passes a progressive frame. A film frame flagged to last three fields shares its time
@@ -357,6 +380,7 @@ impl<P: Picture> FieldFilter<P> {
     fn match_frame(
         &self,
         window: Window<P>,
+        place: usize,
         maker: &mut impl PictureMaker<P>,
     ) -> Result<Matched<P>> {
         let threads = self.options.threads;
@@ -382,6 +406,7 @@ impl<P: Picture> FieldFilter<P> {
         };
         Ok(Matched {
             picture,
+            place,
             combed: found.combing.is_visible(),
             change,
             window,
@@ -409,8 +434,10 @@ impl<P: Picture> FieldFilter<P> {
             return Ok(());
         }
 
-        let changes =
-            std::array::from_fn(|index| cycle.get(index).map_or(u64::MAX, |frame| frame.change));
+        let mut changes = [u64::MAX; CYCLE];
+        for frame in &cycle {
+            changes[frame.place] = frame.change;
+        }
         // A cycle cut short has a repeat only if it can be seen.
         let forced = self.options.mode == FieldMode::InverseTelecine && cycle.len() == CYCLE;
         let dropped = if forced {
@@ -418,13 +445,13 @@ impl<P: Picture> FieldFilter<P> {
         } else {
             self.cadence.repeated(&changes)
         }
-        .filter(|&index| index < cycle.len() && cycle.len() > 1);
+        .filter(|&place| cycle.len() > 1 && cycle.iter().any(|frame| frame.place == place));
 
         let from = out.len();
         let start = cycle[0].window.current.pts;
         let end = cycle[cycle.len() - 1].window.current.end();
-        for (index, frame) in cycle.into_iter().enumerate() {
-            if Some(index) == dropped {
+        for frame in cycle {
+            if Some(frame.place) == dropped {
                 continue;
             }
             if frame.combed {
@@ -581,6 +608,45 @@ mod tests {
             };
             let first = film_at(&out[4]);
             assert_film(&out[4..], first);
+        }
+    }
+
+    #[test]
+    fn runs_agree_wherever_they_start_when_the_frame_rate_is_known() {
+        let options = FieldOptions {
+            frame_rate: Rational::new(30_000, 1_001),
+            ..mode(FieldMode::InverseTelecine)
+        };
+        // Matroska's milliseconds, which no whole number of makes a frame.
+        let millis = |n: i64| (n * 1001 + 15) / 30;
+        let frames = (0..40)
+            .map(|n| {
+                let start = millis(n);
+                let mut frame = at(
+                    telecined(FORMAT, usize::try_from(n).unwrap(), Field::Top),
+                    0,
+                    millis(n + 1) - start,
+                    TOP_FIRST,
+                );
+                frame.pts = Timestamp::new(start, Rational::MILLISECONDS);
+                frame
+            })
+            .collect::<Vec<_>>();
+        let whole = run(options, frames.clone());
+        assert_eq!(whole.len(), 32);
+        assert_film(&whole, 0);
+        for start in 1..12 {
+            let part = run(options, frames[start..].to_vec());
+            // From the second cycle on.
+            let boundary = Timestamp::new(
+                millis(i64::try_from(start.next_multiple_of(CYCLE)).unwrap()),
+                Rational::MILLISECONDS,
+            );
+            let after = |frames: &[Shown]| {
+                let kept = frames.iter().filter(|frame| frame.pts >= boundary);
+                kept.cloned().collect::<Vec<_>>()
+            };
+            assert!(after(&part) == after(&whole), "from frame {start}");
         }
     }
 

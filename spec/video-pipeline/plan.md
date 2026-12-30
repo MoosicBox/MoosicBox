@@ -157,17 +157,16 @@ results independent of the thread count.
       `FieldFilter` (auto, deinterlace, or inverse telecine) with even, drift-free
       times; soft telecine (repeat-field flags) is only retimed
     - `src/detect.rs`: `ContentDetector`, `FieldInfo` flags first, picture second
-    - `FieldMode::Auto` counts cycles from where the stream starts, so segments made
-      in separate runs (V5) should use the detector's verdict for the whole title
-      and a fixed mode instead. In a fixed `InverseTelecine` mode the cycle still
-      starts where the run does: a run must start at a multiple of five frames
-      to match another
+    - Deterministic segments (V5): with `FieldOptions::frame_rate`, cycles start at
+      every fifth frame of the timeline, so runs agree after their first cycle; a
+      ladder should fix the mode from the detector's verdict on the whole title,
+      because `FieldMode::Auto` can depend on earlier cycles
 - [x] Bitmap subtitle overlay (DVD/PGS bitmaps, forced-only option)
     - `src/overlay.rs`: `SubtitleOverlay`, scaled from the source's canvas to each
       rung's frame with opacity multiplied in; `OverlayColor::from_rgb` for DVD
       palettes. Parsing PGS and VobSub is Phase 10's
 - [x] Tests against reference outputs (PSNR floors), timing of IVTC output
-    - 77 unit tests; `tests/references.rs` against `test_fixtures/generate.sh`
+    - 78 unit tests; `tests/references.rs` against `test_fixtures/generate.sh`
       (skipped when not generated): scaling 67 dB, bwdif 57 dB, inverse telecine
       exact (45 dB after MPEG-2 at 5 Mb/s), 40 frames of 50 at 3753.75 ticks
     - `tests/throughput.rs` (ignored), 4 cores, frames/s: deinterlace 1288 at 480i
