@@ -220,7 +220,7 @@ Deviations and what is open:
 - [ ] Bit-exact (or within IEEE 1180 tolerance) against reference frames
 - [ ] Multi-threaded slice decoding; performance target recorded
 
-## Phase 6: Filters 🟡 **IN PROGRESS**
+## Phase 6: Filters ✅ **COMPLETE** (2026-12-30)
 
 Crate `packages/video_filters/` (`moosicbox_video_filters`): safe kernels on plain
 planar buffers, rows split among scoped `switchy_thread` threads (`src/rows.rs`),
@@ -256,8 +256,22 @@ results independent of the thread count.
       exact (45 dB after MPEG-2 at 5 Mb/s), 40 frames of 50 at 3753.75 ticks
     - `tests/throughput.rs` (ignored), 4 cores, frames/s: deinterlace 1288 at 480i
       and 170 at 1080i; 1080p to 360p bicubic 896
-- [ ] `Processor` nodes, and converters for `Requires(FrameConstraint)` (needs the
-      Phase 2 runtime)
+- [x] `Processor` nodes, and converters for `Requires(FrameConstraint)`
+    - `src/nodes/`: `converters()` gives a chain's `ConverterRegistry` the pixel-format
+      converter and the scaler; `FormatNode`, `ScaleNode`, `CropNode`,
+      `DeinterlaceNode`, and `SubtitleNode` with its `SubtitleFeed` (pictures carry
+      their epoch, so a seek mixes nothing); device frames are downloaded
+    - 12 integration tests in `tests/nodes.rs`: all format pairs, 3:2 film through a
+      chain with and without a frame rate, seeks, shared frames left alone
+
+Notes for the orchestrator:
+
+- Negotiated converters treat frames as progressive: put `DeinterlaceNode` before
+  anything that needs another size.
+- They also keep unsignalled colour as it is, while `ScaleNode` names it from the
+  source's height; use `ScaleNode` for a rung, or resolve the colour first.
+- `DeinterlaceNode` announces a constant output frame rate only when it is sure of
+  it: with `trust_flags`, inverse telecine and field-rate output may mix rates.
 
 ## Phase 7: Encoders 🔴 **NOT STARTED**
 
