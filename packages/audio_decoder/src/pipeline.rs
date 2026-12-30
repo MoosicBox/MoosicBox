@@ -37,13 +37,13 @@ use moosicbox_audio_pipeline::{
     FormatInfo, Negotiated, PipelineError, Processor, Pull, Result, SeekTarget, Source, SourceCaps,
     StreamEvent, TrackInfo,
     models::{
-        ChannelLayout, Codec, Epoch, Format, MediaPos, NodeDescriptor, PacketFormat, PortKind,
-        SampleFormat, StreamSpec, TrackTag,
+        ChannelLayout, ChannelMask, Codec, Epoch, Format, MediaPos, NodeDescriptor, PacketFormat,
+        PortKind, SampleFormat, StreamSpec, TrackTag,
     },
     segment::{processor_descriptor, source_descriptor},
 };
 use symphonia::core::{
-    audio::{GenericAudioBufferRef, sample::SampleFormat as SymphoniaSampleFormat},
+    audio::{Channels, GenericAudioBufferRef, sample::SampleFormat as SymphoniaSampleFormat},
     codecs::{
         CodecParameters,
         audio::{AudioCodecParameters, AudioDecoder, CODEC_ID_NULL_AUDIO, well_known as codecs},
@@ -86,6 +86,8 @@ pub fn codec_of(params: &AudioCodecParameters) -> Codec {
         Codec::Vorbis
     } else if id == codecs::CODEC_ID_ALAC {
         Codec::Alac
+    } else if id == codecs::CODEC_ID_AC3 {
+        Codec::Ac3
     } else if (codecs::CODEC_ID_PCM_S32LE..=codecs::CODEC_ID_PCM_F64BE_PLANAR).contains(&id) {
         Codec::Pcm(sample_format_of(params))
     } else {
@@ -111,19 +113,33 @@ const fn sample_format_of(params: &AudioCodecParameters) -> SampleFormat {
     }
 }
 
+/// The pipeline layout of symphonia's channels: by speaker when they have positions (the
+/// first 18 bits, and the channel order, are WAVE's in both), by count otherwise.
+fn layout_of(channels: &Channels) -> ChannelLayout {
+    let count = u16::try_from(channels.count()).unwrap_or(u16::MAX);
+    match channels {
+        Channels::Positioned(positions) => u32::try_from(positions.bits())
+            .ok()
+            .filter(|bits| bits >> 18 == 0)
+            .map_or(ChannelLayout::Discrete(count), |bits| {
+                ChannelLayout::from_mask(ChannelMask::from_bits(bits))
+            }),
+        _ => ChannelLayout::from_count(count),
+    }
+}
+
 /// The decoded stream spec a track announces (rate and channels may be refined by the
 /// first decoded packet).
 fn spec_of(params: &AudioCodecParameters) -> Result<StreamSpec> {
     let sample_rate = params.sample_rate.ok_or_else(|| {
         PipelineError::new(ErrorKind::Unsupported, "the track has no sample rate")
     })?;
-    let channels = params
-        .channels
-        .as_ref()
-        .map_or(2, symphonia::core::audio::Channels::count);
     Ok(StreamSpec::new(
         sample_rate,
-        ChannelLayout::from_count(u16::try_from(channels).unwrap_or(u16::MAX)),
+        params
+            .channels
+            .as_ref()
+            .map_or(ChannelLayout::Stereo, layout_of),
         sample_format_of(params),
     ))
 }
@@ -816,11 +832,10 @@ fn emit_decoded(
     } else {
         pts
     };
-    let channels = decoded.spec().channels().count();
     let source_format = current_spec.map_or(SampleFormat::F32, |spec| spec.source_format);
     let spec = StreamSpec::new(
         decoded.spec().rate(),
-        ChannelLayout::from_count(u16::try_from(channels).unwrap_or(u16::MAX)),
+        layout_of(decoded.spec().channels()),
         source_format,
     );
     if *current_spec != Some(spec) {
@@ -836,7 +851,7 @@ fn emit_decoded(
     let mut block = out.pool().block(spec, frames, MediaPos::new(pts, rate));
     {
         let mut planes: [&mut [f32]; 8] = Default::default();
-        let count = channels.min(planes.len());
+        let count = block.channels().min(planes.len());
         for (slot, plane) in planes.iter_mut().zip(block.planes_mut()) {
             *slot = plane;
         }
@@ -931,6 +946,27 @@ mod tests {
         let wav = probe_file(fixture("sine_s16_48000_5_1.wav")).unwrap();
         assert_eq!(wav.format.codec, Codec::Pcm(SampleFormat::S16));
         assert_eq!(wav.format.spec.channels, ChannelLayout::Surround5_1);
+    }
+
+    #[test]
+    fn layouts_keep_symphonias_speakers() {
+        use symphonia::core::audio::layouts::{
+            CHANNEL_LAYOUT_5P1_SIDE, CHANNEL_LAYOUT_OGG_5P0, CHANNEL_LAYOUT_OGG_6P1,
+        };
+        for (channels, layout) in [
+            (CHANNEL_LAYOUT_5P1_SIDE, ChannelLayout::Surround5_1),
+            (
+                CHANNEL_LAYOUT_OGG_5P0,
+                ChannelLayout::Positioned(ChannelMask::SURROUND_5_0),
+            ),
+            (
+                CHANNEL_LAYOUT_OGG_6P1,
+                ChannelLayout::Positioned(ChannelMask::SURROUND_6_1),
+            ),
+            (Channels::Discrete(5), ChannelLayout::Discrete(5)),
+        ] {
+            assert_eq!(layout_of(&channels), layout);
+        }
     }
 
     fn track(id: u32, params: Option<CodecParameters>, default: bool) -> Track {
