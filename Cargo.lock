@@ -13736,6 +13736,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "moosicbox_video_encoder_vaapi"
+version = "0.6.0"
+dependencies = [
+ "libloading 0.9.1",
+ "log 0.4.34",
+ "moosicbox_video_codec_config",
+ "moosicbox_video_encoder",
+ "moosicbox_video_pipeline",
+ "moosicbox_video_pipeline_models",
+ "pretty_assertions",
+ "switchy_thread",
+]
+
+[[package]]
 name = "moosicbox_video_filters"
 version = "0.6.0"
 dependencies = [

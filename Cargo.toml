@@ -250,6 +250,7 @@ default-members = [
     "packages/video_encoder_h264_soft",
     "packages/video_encoder_nvenc",
     "packages/video_encoder_rav1e",
+    "packages/video_encoder_vaapi",
     "packages/video_filters",
     "packages/video_pipeline",
     "packages/video_pipeline/models",
@@ -514,6 +515,7 @@ members = [
     "packages/video_encoder_h264_soft",
     "packages/video_encoder_nvenc",
     "packages/video_encoder_rav1e",
+    "packages/video_encoder_vaapi",
     "packages/video_filters",
     "packages/video_pipeline",
     "packages/video_pipeline/models",
@@ -688,6 +690,7 @@ moosicbox_video_encoder            = { version = "0.6.0", default-features = fal
 moosicbox_video_encoder_h264_soft  = { version = "0.6.0", default-features = false, path = "packages/video_encoder_h264_soft" }
 moosicbox_video_encoder_nvenc      = { version = "0.6.0", default-features = false, path = "packages/video_encoder_nvenc" }
 moosicbox_video_encoder_rav1e      = { version = "0.6.0", default-features = false, path = "packages/video_encoder_rav1e" }
+moosicbox_video_encoder_vaapi      = { version = "0.6.0", default-features = false, path = "packages/video_encoder_vaapi" }
 moosicbox_video_filters            = { version = "0.6.0", default-features = false, path = "packages/video_filters" }
 moosicbox_video_models             = { version = "0.6.0", default-features = false, path = "packages/video/models" }
 moosicbox_video_pipeline           = { version = "0.6.0", default-features = false, path = "packages/video_pipeline" }
