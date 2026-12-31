@@ -642,7 +642,8 @@ fn hang_up(pid: u32) -> io::Result<()> {
 fn terminal_open(master: BorrowedFd<'_>) -> bool {
     let mut poll = libc::pollfd {
         fd: master.as_raw_fd(),
-        events: 0,
+        // Linux reports a hangup unasked, macOS only when asked.
+        events: libc::POLLHUP,
         revents: 0,
     };
     // SAFETY: one valid pollfd, no waiting.

@@ -218,6 +218,28 @@ fn output_ends_with_the_programs_or_with_the_console() {
 }
 
 #[test]
+fn a_terminal_has_a_peer_until_nothing_has_it_open() {
+    scenario(|| {
+        // A console says so of itself.
+        let ends = switchy_pty::behavior().process_groups;
+        let PtyPair { slave, master } = PtyPair::open(PtySize::new(80, 24)).unwrap();
+        assert!(master.has_peer());
+        // One process, so nothing it started outlives it.
+        let alone = program(
+            "exec sleep 30",
+            "ping -n 31 127.0.0.1 > nul",
+            &["sleep", "30000"],
+        );
+        let mut child = slave.spawn(&alone).unwrap();
+        drop(slave);
+        assert!(master.has_peer());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(master.has_peer(), !ends);
+    });
+}
+
+#[test]
 fn killed_processes_report_signals_or_exit_codes() {
     scenario(|| {
         let pair = PtyPair::open(PtySize::new(80, 24)).unwrap();
