@@ -21,8 +21,8 @@ importers:
         specifier: ^6.83.4
         version: 6.83.4(supports-color@7.2.0)(typescript@5.9.3)
       '@pulumi/pulumi':
-        specifier: ^3.283.0
-        version: 3.283.0(supports-color@7.2.0)(typescript@5.9.3)
+        specifier: ^3.284.0
+        version: 3.284.0(supports-color@7.2.0)(typescript@5.9.3)
       '@tsconfig/node18':
         specifier: 18.2.2
         version: 18.2.2
@@ -356,8 +356,8 @@ packages:
   '@pulumi/aws@6.83.4':
     resolution: {integrity: sha512-mk3LhRJF6BdOq7VAWtrZpv+loLdaPxvbOVTESommiYXlSX87xXA8mytQCaeIXaivtpdj+xcBOJ8vz0A0Ktmw9g==}
 
-  '@pulumi/pulumi@3.283.0':
-    resolution: {integrity: sha512-AZZvc4MjSS2YoMpROdXl8nt5qYaFzZ39IMLMXMD5srLivckuS2LgQUIysgfqDs1t1scgtDRHGaAjLfvt3ZslXw==}
+  '@pulumi/pulumi@3.284.0':
+    resolution: {integrity: sha512-1T1qQO7gMeWGeMhV81EB9h92NYoHfgEGDT96f1SZ5Hwfp2mE7aeMQ0Kpv7sEfyABQu2Gc0YY9ANMJW3vcX761g==}
     engines: {node: '>=22'}
     peerDependencies:
       ts-node: '>= 7.0.1 < 12'
@@ -1283,8 +1283,8 @@ packages:
     resolution: {integrity: sha512-OqbOk5oEQeAZ8WXWydlu9HJjz9WVdEIvamMCcXmuqUYjTknH/sqsWvhQ3vgwKFRR1HpjvNBKQ37nbJgYzGqGcg==}
     engines: {node: '>=6'}
 
-  minimatch@11.0.30:
-    resolution: {integrity: sha512-7jF/p7FDA/FuNluiP75H1ZBHTpJLQNAVOv4GLorK2Dua+jONERuMawbEJ3Za5UHmK4RxIe4Nth/44zpMQDD+uw==}
+  minimatch@11.0.31:
+    resolution: {integrity: sha512-0VVQGntbs5RFfnaw6ANgBB/l2Vxwxah4TK+yhXnTkpSpnQiBksd+msHqiZj3qhn3iTwZpFWTXZPfnOQCMTtcfA==}
     engines: {node: 20 || >=22}
 
   minimatch@3.1.5:
@@ -2137,14 +2137,14 @@ snapshots:
 
   '@pulumi/aws@6.83.4(supports-color@7.2.0)(typescript@5.9.3)':
     dependencies:
-      '@pulumi/pulumi': 3.283.0(supports-color@7.2.0)(typescript@5.9.3)
+      '@pulumi/pulumi': 3.284.0(supports-color@7.2.0)(typescript@5.9.3)
       mime: 2.6.0
     transitivePeerDependencies:
       - supports-color
       - ts-node
       - typescript
 
-  '@pulumi/pulumi@3.283.0(supports-color@7.2.0)(typescript@5.9.3)':
+  '@pulumi/pulumi@3.284.0(supports-color@7.2.0)(typescript@5.9.3)':
     dependencies:
       '@grpc/grpc-js': 1.14.7
       '@logdna/tail-file': 2.2.0
@@ -2267,7 +2267,7 @@ snapshots:
       '@typescript-eslint/types': 8.79.0
       '@typescript-eslint/visitor-keys': 8.79.0
       debug: 4.4.3(supports-color@7.2.0)
-      minimatch: 11.0.30
+      minimatch: 11.0.31
       semver: 7.8.6
       tinyglobby: 0.2.17
       ts-api-utils: 2.5.1(typescript@5.9.3)
@@ -3227,7 +3227,7 @@ snapshots:
 
   mimic-fn@2.1.0: {}
 
-  minimatch@11.0.30:
+  minimatch@11.0.31:
     dependencies:
       '@isaacs/nonrecursive-glob-match': 1.1.14
       brace-expansion: 5.1.6
