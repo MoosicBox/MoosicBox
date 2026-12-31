@@ -21305,7 +21305,9 @@ dependencies = [
 name = "switchy_http_cache"
 version = "0.6.0"
 dependencies = [
+ "switchy_fs 0.6.0",
  "switchy_http_wire",
+ "switchy_thread",
 ]
 
 [[package]]

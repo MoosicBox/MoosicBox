@@ -7,22 +7,28 @@
 //!   5861), conditional requests and freshening from a 304 (4.3), and invalidation by
 //!   unsafe methods (4.4).
 //! * [`storage`]: the [`Storage`] trait and an in-memory LRU [`MemoryStorage`].
+//! * `disk` (with the `disk` feature): a [`Storage`] of files with the recently used
+//!   entries in memory, for what should last from one run to the next.
 //! * [`HttpCache`] ties them together for a client: look up, store, revalidate,
 //!   invalidate.
 //!
-//! Nothing here performs I/O or reads a clock: callers pass the request and response
+//! Nothing here reads a clock, and only `disk` performs I/O: callers pass the request and response
 //! times, so the cache behaves the same under the simulator.
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
 pub mod directives;
+#[cfg(feature = "disk")]
+pub mod disk;
 pub mod policy;
 pub mod storage;
 
 use std::time::SystemTime;
 
 pub use directives::{CacheControl, format_http_date, parse_http_date};
+#[cfg(feature = "disk")]
+pub use disk::{DiskConfig, DiskStorage};
 pub use policy::{Decision, Entry, Policy, Request, Response};
 pub use storage::{MemoryStorage, Storage};
 use switchy_http_wire::Headers;

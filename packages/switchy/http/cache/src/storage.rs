@@ -76,6 +76,12 @@ impl MemoryStorage {
         self.entries.is_empty()
     }
 
+    /// Every entry stored for `url`, without a note that they were used.
+    #[cfg(feature = "disk")]
+    pub(crate) fn peek(&self, url: &str) -> &[Entry] {
+        self.entries.get(url).map_or(&[], |(entries, _)| entries)
+    }
+
     fn evict(&mut self) {
         while self.bytes > self.max_bytes {
             let Some(oldest) = self

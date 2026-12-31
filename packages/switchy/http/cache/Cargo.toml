@@ -17,9 +17,29 @@ examples = false
 group = "switchy"
 
 [dependencies]
+switchy_fs        = { workspace = true, optional = true, features = ["sync"] }
 switchy_http_wire = { workspace = true }
+switchy_thread    = { workspace = true, optional = true }
+
+[dev-dependencies]
+switchy_fs     = { workspace = true, features = ["simulator", "std", "sync"] }
+switchy_thread = { workspace = true, features = ["simulator", "std"] }
 
 [features]
 default = []
 
-fail-on-warnings = ["switchy_http_wire/fail-on-warnings"]
+# Entries in files, which last from one run of a program to the next.
+disk = [
+    "dep:switchy_fs",
+    "dep:switchy_thread",
+    "switchy_fs/std",
+    "switchy_thread/std",
+]
+
+fail-on-warnings = [
+    "switchy_fs?/fail-on-warnings",
+    "switchy_http_wire/fail-on-warnings",
+    "switchy_thread?/fail-on-warnings",
+]
+
+simulator = ["switchy_fs?/simulator", "switchy_thread?/simulator"]

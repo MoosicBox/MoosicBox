@@ -1,7 +1,8 @@
 # Switchy HTTP Cache
 
-An HTTP cache (RFC 9111) as a sans-IO policy module: no I/O, no clock (callers pass
-request and response times), so it behaves the same under the switchy simulator.
+An HTTP cache (RFC 9111) as a sans-IO policy module: no I/O (but for the optional
+`disk`), no clock (callers pass request and response times), so it behaves the same
+under the switchy simulator.
 
 - `directives`: `Cache-Control` (every RFC 9111 directive plus `immutable`,
   `stale-while-revalidate` and `stale-if-error`), `Pragma: no-cache`, HTTP-date
@@ -17,10 +18,13 @@ request and response times), so it behaves the same under the switchy simulator.
   of the target, `Location` and `Content-Location` by unsafe methods.
 - `storage`: the `Storage` trait (entries keyed by URL, one per `Vary` variant)
   and `MemoryStorage`, bounded by bytes with LRU eviction.
+- `disk` (feature `disk`): `DiskStorage`, whose entries are in files and are there
+  for the next run of a program, with those used last in memory. A thread of its own
+  writes them, over `switchy_fs` and `switchy_thread`; damaged files count as missing.
 - `HttpCache`: `lookup` (fresh / stale-while-revalidate / revalidate / miss),
   `store`, `revalidated` (304 handling) and `invalidate`.
 
-Tests are in `tests/cache.rs`.
+Tests are in `tests/cache.rs` and `tests/disk.rs` (`--features disk,simulator`).
 
 ## Installation
 
