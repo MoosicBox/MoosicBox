@@ -616,6 +616,31 @@ fn unsafe_methods_invalidate() {
     ));
 }
 
+/// An entry that has no room must not leave the older one, which it was to replace.
+#[test]
+fn memory_storage_drops_what_an_entry_without_room_replaces() {
+    let entry = |body: Vec<u8>, language: &str| Entry {
+        url: "https://a.test/".to_owned(),
+        status: 200,
+        headers: Headers::new(),
+        body,
+        vary: vec![("accept-language".to_owned(), Some(language.to_owned()))],
+        request_time: t(0),
+        response_time: t(0),
+    };
+    let mut storage = MemoryStorage::new(1_000);
+    storage.put(entry(b"old".to_vec(), "en"));
+    storage.put(entry(b"alt".to_vec(), "de"));
+    storage.put(entry(vec![0; 2_000], "en"));
+    assert_eq!(
+        storage.get("https://a.test/"),
+        [entry(b"alt".to_vec(), "de")]
+    );
+    storage.put(entry(vec![0; 2_000], "de"));
+    assert!(storage.is_empty());
+    assert_eq!(storage.size(), 0);
+}
+
 #[test]
 fn memory_storage_evicts_least_recently_used() {
     let mut cache = HttpCache::new(MemoryStorage::new(3000), Policy::default());

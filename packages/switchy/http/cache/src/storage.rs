@@ -103,6 +103,15 @@ impl Storage for MemoryStorage {
 
     fn put(&mut self, entry: Entry) {
         let size = entry_size(&entry);
+        // The older one goes even if there is no room for this one: it is out of date.
+        if let Some((entries, _)) = self.entries.get_mut(&entry.url)
+            && let Some(index) = entries.iter().position(|e| e.vary == entry.vary)
+        {
+            self.bytes -= entry_size(&entries.remove(index));
+            if entries.is_empty() {
+                self.entries.remove(&entry.url);
+            }
+        }
         if size > self.max_bytes {
             return;
         }
@@ -113,10 +122,6 @@ impl Storage for MemoryStorage {
             .entry(entry.url.clone())
             .or_insert_with(|| (Vec::new(), clock));
         *used = clock;
-        if let Some(index) = entries.iter().position(|e| e.vary == entry.vary) {
-            self.bytes -= entry_size(&entries[index]);
-            entries.remove(index);
-        }
         entries.push(entry);
         self.bytes += size;
         self.evict();
