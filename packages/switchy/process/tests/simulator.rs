@@ -631,3 +631,54 @@ fn a_whole_program_hides_what_is_typed() {
         });
     }
 }
+
+/// A program's threads are killed as it ends, also the one that is just waking who waits for that:
+/// they hear of it all the same, as the system tells them and not the program.
+#[test]
+fn who_waits_for_a_program_hears_of_its_end_though_its_threads_are_killed() {
+    use std::task::{Context, Wake, Waker};
+    use switchy_process::simulator::Defaults;
+    use switchy_thread::sync::{Arc, Condvar, Mutex};
+
+    /// Takes its time, as one that needs a lock does.
+    #[derive(Default)]
+    struct Slow(Mutex<bool>, Condvar);
+    impl Wake for Slow {
+        fn wake(self: Arc<Self>) {
+            self.wake_by_ref();
+        }
+        fn wake_by_ref(self: &Arc<Self>) {
+            for _ in 0..3 {
+                switchy_thread::thread::yield_now();
+            }
+            *self.0.lock().unwrap() = true;
+            self.1.notify_all();
+        }
+    }
+
+    for seed in 0..50 {
+        run(seed, config(Personality::Linux, quiet()), || {
+            register_program("silent", |process| process.run_program(|| 0));
+            let mut child = switchy_process::simulator::Command::new("silent")
+                .start(Defaults::Capture)
+                .unwrap();
+            let signal = Arc::new(Slow::default());
+            let waker = Waker::from(Arc::clone(&signal));
+            while child.poll_exit(&Context::from_waker(&waker)).is_pending() {
+                let (mut woken, waited) = signal
+                    .1
+                    .wait_timeout_while(
+                        signal.0.lock().unwrap(),
+                        std::time::Duration::from_secs(10),
+                        |woken| !*woken,
+                    )
+                    .unwrap();
+                assert!(
+                    !waited.timed_out(),
+                    "seed {seed}: nobody told that it ended"
+                );
+                *woken = false;
+            }
+        });
+    }
+}

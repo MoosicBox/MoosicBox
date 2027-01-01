@@ -1240,9 +1240,13 @@ impl Kernel {
     /// Wake everything waiting on the kernel; each rechecks what it waits for.
     fn wake(&self) {
         scheduler::scheduler().wake_all(WaitKey::Io(self.key));
-        let wakers = std::mem::take(&mut *lock(&self.wakers));
-        for waker in wakers {
-            waker.wake();
+        let mut waking = Waking {
+            kernel: self,
+            left: std::mem::take(&mut *lock(&self.wakers)).into(),
+        };
+        while let Some(waker) = waking.left.front() {
+            waker.wake_by_ref();
+            waking.left.pop_front();
         }
     }
 
@@ -2210,6 +2214,22 @@ impl Kernel {
             })
         })?;
         Ok((pid, pipes))
+    }
+}
+
+/// The tasks a change of the kernel wakes. The kernel does this, not the process that changed it: if
+/// the thread is killed meanwhile (its process ends, say), those left wait again, for the next
+/// change, which is at the latest the process's exit.
+struct Waking<'a> {
+    kernel: &'a Kernel,
+    left: VecDeque<Waker>,
+}
+
+impl Drop for Waking<'_> {
+    fn drop(&mut self) {
+        if !self.left.is_empty() {
+            lock(&self.kernel.wakers).extend(self.left.drain(..));
+        }
     }
 }
 
