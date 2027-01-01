@@ -308,6 +308,29 @@ async fn known(client: &Client) {
 }
 
 #[test]
+fn servers_known_from_before_are_asked_over_http3_at_once() {
+    run(1, async {
+        let latency = Duration::from_millis(20);
+        switchy_network::set_default_policy(LinkPolicy::reliable().with_latency(latency, latency));
+        serve_tcp(r#"h3=":443""#).await;
+        let (endpoint, seen) = serve_h3().await;
+        let before = client();
+        assert_eq!(get(&before, "/a").await.unwrap(), over_tcp());
+        let servers = before.http3_servers();
+        assert_eq!(servers.len(), 1);
+        assert_eq!(
+            (servers[0].authority.as_str(), servers[0].port),
+            ("server", 443)
+        );
+        let client = self::client();
+        client.restore_http3_servers(servers);
+        assert_eq!(get(&client, "/b").await.unwrap(), over_h3("/b"));
+        assert_eq!(seen.lock().unwrap().connections, 1);
+        endpoint.close(0, b"");
+    });
+}
+
+#[test]
 fn requests_end_as_they_should() {
     run(1, async {
         serve_tcp(r#"h3=":443""#).await;
@@ -383,6 +406,9 @@ fn where_http3_does_not_work_it_costs_little() {
             assert!(start.elapsed().as_millis() < 150);
             assert_eq!(seen.lock().unwrap().connections, 0);
             switchy_async::time::sleep(Duration::from_secs(300)).await;
+            // (HTTP/2 does not wait for what failed last, but that it works now is noticed.)
+            assert_eq!(get(&client, "/").await.unwrap(), over_tcp());
+            switchy_async::time::sleep(Duration::from_secs(100)).await;
             assert_eq!(get(&client, "/x").await.unwrap(), over_h3("/x"));
             endpoint.close(0, b"");
         });

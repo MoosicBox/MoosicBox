@@ -6,21 +6,17 @@ use std::{
     pin::pin,
     sync::{Arc, MutexGuard, PoisonError, Weak},
     task::{Poll, Waker},
-    time::Duration,
 };
 
 use switchy_http_wire::{Response as Head, Scheme, Url};
 
 use super::{
-    AddressRule, Body, Client, Connected, Error, Exchange, Host, Inner, Response, Slot, Unanswered,
-    idempotent,
+    AddressRule, Body, Client, Connected, Error, Exchange, Host, Http3Server, Inner, Response,
+    Slot, Unanswered, idempotent,
 };
 use crate::alternatives::Alternatives;
 use crate::h3_client::{Failure, H3Connection};
 use crate::net::{self, ConnectError, rt::time::Instant};
-
-/// How long HTTP/3 may take to connect before HTTP/2 is tried as well.
-const HEAD_START: Duration = Duration::from_millis(300);
 
 /// Ends a host's `moving` state, however the attempt ends.
 struct Moving {
@@ -94,6 +90,27 @@ impl Client {
             alternatives.learn(&authority, &url.host_str(), &value, Instant::now());
         }
         alternatives.answered(&authority, response.remote.map(|remote| remote.ip()));
+    }
+
+    /// The servers known to speak HTTP/3, to give another client
+    /// ([`Self::restore_http3_servers`]): a server is only asked over HTTP/3 once it said, over
+    /// an older version, that it speaks it. They tell where this client was.
+    #[must_use]
+    pub fn http3_servers(&self) -> Vec<Http3Server> {
+        self.inner.alternatives().servers(Instant::now())
+    }
+
+    /// A number that is another one once [`Self::http3_servers`] changed by more than the time
+    /// that passed.
+    #[must_use]
+    pub fn http3_changes(&self) -> u64 {
+        self.inner.alternatives().changes()
+    }
+
+    /// Use HTTP/3 with `servers`, which another client knew, from the first request on. Their
+    /// times count from now.
+    pub fn restore_http3_servers(&self, servers: Vec<Http3Server>) {
+        (self.inner.alternatives()).restore(servers, Instant::now());
     }
 
     async fn connect_h3(
@@ -196,7 +213,8 @@ impl Client {
             async move { client.try_h3(&url, port, addresses.as_ref()).await }
         });
         let mut quic = pin!(quic);
-        let early = net::rt::time::timeout(HEAD_START, quic.as_mut()).await;
+        let head_start = self.inner.alternatives().head_start();
+        let early = net::rt::time::timeout(head_start, quic.as_mut()).await;
         let mut has_failed = match early {
             Ok(Ok(Some((connection, remote)))) => return Ok(Connected::H3(connection, remote)),
             Ok(_) => true,

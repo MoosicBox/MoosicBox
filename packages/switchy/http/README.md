@@ -303,11 +303,14 @@ actix underneath. TLS is `rustls` with the operating system's trust store
   `http2_prior_knowledge(true)` speaks h2c on cleartext `http` URLs.
 - `http3`: HTTP/3 for `native` (`switchy_quic` with the sans-IO
   `switchy_http_wire::h3`), and `http2`. A server that says it speaks HTTP/3
-  (`Alt-Svc`, remembered in memory only and for the host that said so) is asked
-  over it from then on: while there is a connection already, HTTP/3 connects
-  beside it and no request waits for that. If there is none, HTTP/2 is tried as
-  well if connecting takes over 300 ms, and where HTTP/3 fails, as behind a firewall that
+  (`Alt-Svc`, remembered for the host that said so) is asked over it from then
+  on: while there is a connection already, HTTP/3 connects beside it and no
+  request waits for that. If there is none, HTTP/2 is tried as well if
+  connecting takes over 300 ms (100 ms until HTTP/3 worked with some server, and
+  at once while it does not), and where HTTP/3 fails, as behind a firewall that
   drops UDP, it is left alone for five minutes, then twice as long each time.
+  Servers are remembered in memory; `Client::http3_servers` and
+  `restore_http3_servers` carry them over to the next run.
   Requests through a proxy never use it. `ClientBuilder::http3(false)` turns it
   off.
 - `cookies`: an RFC 6265bis cookie jar for `native`

@@ -585,6 +585,22 @@ impl Inner {
     }
 }
 
+/// A server that said it speaks HTTP/3 (see [`Client::http3_servers`]).
+#[cfg(feature = "http3")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Http3Server {
+    /// The host, and the port if it is not the usual one, of the server's URLs.
+    pub authority: String,
+    /// The UDP port it speaks HTTP/3 at.
+    pub port: u16,
+    /// How much longer it is believed.
+    pub lasts: Duration,
+    /// How often connecting to it over HTTP/3 failed since that worked.
+    pub failures: u32,
+    /// How much longer HTTP/3 is not tried because of that.
+    pub rests: Duration,
+}
+
 /// An async HTTP client. Cloning shares configuration and pooled connections.
 #[derive(Debug, Clone)]
 pub struct Client {
