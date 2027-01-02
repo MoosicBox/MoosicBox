@@ -1070,6 +1070,9 @@ enum Placement {
     SameGroup,
     /// A process group of its own, in its parent's session.
     NewGroup,
+    /// A process group of its own, which has its parent's terminal until the parent, which waits
+    /// for it, takes it back: a shell's foreground job. On Windows, its parent's group.
+    Foreground,
     /// A session of its own (Unix), detached from any terminal.
     NewSession,
 }
@@ -1713,6 +1716,13 @@ impl Kernel {
         if !waited {
             state.processes.remove(&pid);
         }
+        // Nobody is left to wait for its own children: each is gone once it has ended.
+        state.processes.retain(|_, process| {
+            if process.parent == Some(pid) {
+                process.waited = false;
+            }
+            process.parent != Some(pid) || process.state == ProcessState::Running
+        });
         drop(state);
         self.wake();
     }
@@ -2048,19 +2058,35 @@ impl Kernel {
             Origin::Host { .. } | Origin::Process { .. } => None,
         };
         let mut pipes = SpawnedPipes::default();
+        let in_front = matches!(
+            origin,
+            Origin::Process {
+                placement: Placement::Foreground,
+                ..
+            }
+        );
         let (group, session, streams, controlling, inherited) = match origin {
             Origin::Process {
                 pid: parent,
                 streams,
                 placement,
             } => {
+                let controlling = state.processes[&parent].controlling;
+                if placement == Placement::Foreground
+                    && !windows
+                    && let Some(t) = controlling.and_then(|t| state.terminals.get_mut(&t))
+                {
+                    t.foreground = Some(pid);
+                }
                 let parent = &state.processes[&parent];
                 match placement {
-                    Placement::SameGroup | Placement::NewGroup => (
-                        if placement == Placement::NewGroup {
-                            pid
-                        } else {
+                    Placement::SameGroup | Placement::NewGroup | Placement::Foreground => (
+                        if placement == Placement::SameGroup
+                            || (windows && placement == Placement::Foreground)
+                        {
                             parent.group
+                        } else {
+                            pid
                         },
                         parent.session,
                         streams,
@@ -2146,7 +2172,7 @@ impl Kernel {
                 dispositions: inherited,
                 caught: VecDeque::new(),
                 fatal: None,
-                waited: parent.is_none(),
+                waited: parent.is_none() || in_front,
                 signals: Vec::new(),
                 cwd: cwd.clone(),
             },
@@ -2459,6 +2485,18 @@ impl Process {
     ///
     /// * [`io::ErrorKind::NotFound`] when no program has that name
     pub fn spawn(&mut self, argv: &[&str], new_group: bool) -> io::Result<u32> {
+        self.start(
+            argv,
+            if new_group {
+                Placement::NewGroup
+            } else {
+                Placement::SameGroup
+            },
+        )
+    }
+
+    /// Start a child running `argv` with this process's standard streams, at `placement`.
+    fn start(&self, argv: &[&str], placement: Placement) -> io::Result<u32> {
         let mut command = SpawnCommand::new(argv.first().copied().unwrap_or_default());
         command.args(&argv[1..]).env_clear();
         for (name, value) in &self.env {
@@ -2471,16 +2509,49 @@ impl Process {
             Origin::Process {
                 pid: self.pid,
                 streams,
-                placement: if new_group {
-                    Placement::NewGroup
-                } else {
-                    Placement::SameGroup
-                },
+                placement,
             },
         );
         // Refused because a signal ended this process: end it now.
         self.check(&lock(&self.kernel.state));
         Ok(spawned?.0)
+    }
+
+    /// Run `argv` as a shell with job control runs a command, and return how it ended: it has this
+    /// process's standard streams and a process group of its own, which has the terminal (its
+    /// input, and the signals of its keys) until it ends. On Windows, which has no process groups,
+    /// it joins this one's.
+    ///
+    /// # Errors
+    ///
+    /// * [`io::ErrorKind::NotFound`] when no program has that name
+    /// * [`io::ErrorKind::WouldBlock`] under [`Faults::spawn`]
+    pub fn run_in_foreground(&mut self, argv: &[&str]) -> io::Result<ChildExit> {
+        let child = self.start(argv, Placement::Foreground)?;
+        let pid = self.pid;
+        // `None` if a signal ends this process first.
+        let ended = self.kernel.wait_for(None, |state| {
+            if state.processes.get(&pid).is_none_or(|p| p.fatal.is_some()) {
+                return Wait::Done(None);
+            }
+            let Some(exit) = backend::Child::reap(state, child) else {
+                return Wait::Again;
+            };
+            let (group, controlling) = {
+                let own = &state.processes[&pid];
+                (own.group, own.controlling)
+            };
+            if let Some(t) = controlling.and_then(|t| state.terminals.get_mut(&t))
+                && t.foreground == Some(child)
+            {
+                t.foreground = Some(group);
+            }
+            Wait::Done(Some(exit))
+        });
+        self.check(&lock(&self.kernel.state));
+        Ok(ended
+            .flatten()
+            .unwrap_or_else(|| unreachable!("only a fatal signal ends the wait without an exit")))
     }
 
     /// Start a child running `argv` detached, as a daemon does (`setsid` with its standard
@@ -3126,7 +3197,7 @@ pub(crate) mod backend {
             self.stderr.take()
         }
 
-        fn reap(state: &mut State, pid: u32) -> Option<ChildExit> {
+        pub(super) fn reap(state: &mut State, pid: u32) -> Option<ChildExit> {
             match state.processes.get(&pid).map(|p| p.state.clone()) {
                 Some(ProcessState::Zombie(exit)) => {
                     state.processes.remove(&pid);

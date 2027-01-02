@@ -737,6 +737,98 @@ fn a_terminal_forgets_its_session_when_the_leader_exits() {
     }
 }
 
+#[test]
+fn a_foreground_job_has_the_terminal_until_it_ends() {
+    for personality in [Personality::Linux, Personality::MacOs, Personality::Windows] {
+        for seed in 0..5 {
+            run(seed, personality, || {
+                simulator::register_program("jobs", |process| {
+                    let missing = process.run_in_foreground(&["no-such-program"]);
+                    assert_eq!(missing.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+                    let ended = process.run_in_foreground(&["sh-job"]).unwrap();
+                    let _ = process.write(format!("ended {}\n", ended.success()).as_bytes());
+                    process.sleep(Duration::from_secs(60));
+                    0
+                });
+                simulator::register_program("sh-job", |process| {
+                    let _ = process.write(format!("job {} in front\n", process.pid()).as_bytes());
+                    let mut line = [0_u8; 16];
+                    let _ = process.read(&mut line);
+                    1
+                });
+                let PtyPair { slave, master } = PtyPair::open(PtySize::new(80, 24)).unwrap();
+                let shell = slave.spawn(&SpawnCommand::new("jobs")).unwrap();
+                let mut reader = master.try_clone_reader().unwrap();
+                let mut writer = master.take_writer().unwrap();
+                let groups = !personality.is_windows();
+                if !groups {
+                    // What a console asks before it shows anything.
+                    writer.write_all(b"\x1b[1;1R").unwrap();
+                }
+                let said = read_until(&mut reader, b" in front\r\n");
+                let own = i32::try_from(shell.id()).unwrap();
+                let front = master.foreground_process_group();
+                if groups {
+                    let said = String::from_utf8_lossy(&said).into_owned();
+                    let job = said
+                        .split("job ")
+                        .nth(1)
+                        .unwrap()
+                        .split(' ')
+                        .next()
+                        .unwrap();
+                    assert_eq!(front, Some(job.parse().unwrap()), "{personality:?}");
+                }
+                writer.write_all(b"x\r").unwrap();
+                let _ = read_until(&mut reader, b"ended false\r\n");
+                if groups {
+                    assert_eq!(
+                        master.foreground_process_group(),
+                        Some(own),
+                        "{personality:?}"
+                    );
+                }
+                // It was waited for.
+                let left = simulator::snapshot().processes;
+                assert!(
+                    left.iter().all(|process| process.program != "sh-job"),
+                    "{left:?}"
+                );
+            });
+        }
+    }
+}
+
+#[test]
+fn a_job_whose_shell_is_killed_is_reaped_when_it_ends() {
+    for seed in 0..10 {
+        run(seed, Personality::Linux, || {
+            simulator::register_program("jobs", |process| {
+                let _ = process.run_in_foreground(&["ignore-hup"]);
+                0
+            });
+            let PtyPair { slave, master } = PtyPair::open(PtySize::new(80, 24)).unwrap();
+            let mut shell = slave.spawn(&SpawnCommand::new("jobs")).unwrap();
+            let mut reader = master.try_clone_reader().unwrap();
+            let _ = read_until(&mut reader, b"ignoring hangups\r\n");
+            shell.kill().unwrap();
+            shell.wait().unwrap();
+            let job = simulator::snapshot().processes;
+            let job = job
+                .iter()
+                .find(|process| process.program == "ignore-hup")
+                .unwrap();
+            simulator::signal_process(job.pid, Signal::Kill).unwrap();
+            let mut turns = 0;
+            while !simulator::snapshot().processes.is_empty() {
+                turns += 1;
+                assert!(turns < 1000, "{:?}", simulator::snapshot().processes);
+                switchy_thread::thread::sleep(Duration::from_millis(1));
+            }
+        });
+    }
+}
+
 /// Run `f` in a fresh simulation whose kernel has `faults`.
 fn run_with_faults<R>(
     seed: u64,
